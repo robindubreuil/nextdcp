@@ -544,15 +544,15 @@ test("archive notes surface only in unfiltered full search", () => {
   assert.deepEqual(search("tool output", documents, 10, "tools").map((hit) => hit.id), ["call-1"])
 })
 
-test("formatCall marks a recall original's output as an echo, never its input", () => {
+test("formatCall marks a whole recall original as an echo: its query only names what was sought, its output quotes another original", () => {
   const output = "Historical evidence, page 1\n- recall E1 page 1: quoted original evidence"
   const echoes = []
   const text = formatCall({ id: "call-r", name: "recall", input: { query: "needlequery" }, result: { type: "text", value: output } }, [], echoes)
-  assert.equal(echoes.length, 1)
-  assert.equal(text.slice(echoes[0][0], echoes[0][1]), output)
-  assert.deepEqual(search("Historical", [{ id: "call-r", text, echoes, layer: "tools" }], 10, "tools").map((hit) => hit.id), [], "a re-presentation never ranks")
-  assert.deepEqual(search("needlequery", [{ id: "call-r", text, echoes, layer: "tools" }], 10, "tools").map((hit) => hit.id), ["call-r"], "the call input stays findable")
-  assert.deepEqual(search("Historical", [{ id: "call-r", text, echoes, layer: "tools" }, { id: "E1", text: "Historical original evidence", layer: "conversation" }], 10, "full").map((hit) => hit.id), ["E1"])
+  assert.deepEqual(echoes, [[0, text.length]])
+  const call = { id: "call-r", text, echoes, layer: "tools" }
+  for (const query of ["Historical", "needlequery"])
+    assert.deepEqual(search(query, [call], 10, "tools").map((hit) => hit.id), [], `${query}: a re-presentation never ranks, not even by its own query`)
+  assert.deepEqual(search("Historical", [call, { id: "E1", text: "Historical original evidence", layer: "conversation" }], 10, "full").map((hit) => hit.id), ["E1"])
   const plain = []
   formatCall({ id: "call-1", name: "read", input: {}, result: { type: "text", value: output } }, [], plain)
   assert.deepEqual(plain, [], "only recall outputs are echoes")

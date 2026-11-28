@@ -10,7 +10,7 @@ test("the bundles keep only the host SDK, host renderer and Node built-ins exter
   assert.equal(manifest.dependencies, undefined)
   const source = await readFile(new URL("../dist/index.js", import.meta.url), "utf8")
   assert.deepEqual(new Set([...source.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map((match) => match[1])),
-    new Set(["@opencode/plugin", "node:crypto", "node:fs", "node:os", "node:path"]))
+    new Set(["@opencode/plugin", "node:crypto"]))
   assert.equal(plugin.id, "nextdcp")
   assert.equal(typeof plugin.setup, "function")
   const tui = await readFile(new URL("../dist/tui.js", import.meta.url), "utf8")

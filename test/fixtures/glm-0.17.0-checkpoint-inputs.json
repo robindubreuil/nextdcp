@@ -1,8 +1,8 @@
 [
   {
     "row": 22,
-    "fresh": "Archive note must begin with a 'Title: <episode name>' line",
-    "patch": "Archive note must begin with a 'Title: <episode name>' line",
+    "fresh": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Sanitized outcome note without a title line.",
       "working": {
@@ -35,7 +35,7 @@
   {
     "row": 23,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 23\nSanitized outcome note.",
       "working": {
@@ -67,7 +67,7 @@
   {
     "row": 83,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 83\nSanitized outcome note.",
       "working": {
@@ -100,13 +100,13 @@
   {
     "row": 187,
     "fresh": "generation",
-    "patch": "generation",
+    "structured": "generation",
     "input": {}
   },
   {
     "row": 322,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 322\nSanitized outcome note.",
       "working": {
@@ -142,7 +142,7 @@
   {
     "row": 323,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 323\nSanitized outcome note.",
       "working": {
@@ -175,13 +175,13 @@
   {
     "row": 324,
     "fresh": "generation",
-    "patch": "generation",
+    "structured": "generation",
     "input": {}
   },
   {
     "row": 355,
-    "fresh": "Handoff has an invalid handoff schema: working is missing objective, a complete state needs all five fields (use [] for empty lists)",
-    "patch": "ok",
+    "fresh": "Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 355\nSanitized outcome note.",
       "working": {
@@ -205,8 +205,8 @@
   },
   {
     "row": 356,
-    "fresh": "Handoff has an invalid handoff schema: working is missing objective, a complete state needs all five fields (use [] for empty lists)",
-    "patch": "ok",
+    "fresh": "Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 356\nSanitized outcome note.",
       "working": {
@@ -231,7 +231,7 @@
   {
     "row": 357,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 357\nSanitized outcome note.",
       "working": {
@@ -258,7 +258,7 @@
   {
     "row": 412,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 412\nSanitized outcome note.",
       "working": {
@@ -288,7 +288,7 @@
   {
     "row": 437,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 437\nSanitized outcome note.",
       "working": {
@@ -316,7 +316,7 @@
   {
     "row": 488,
     "fresh": "ok",
-    "patch": "ok",
+    "structured": "ok",
     "input": {
       "archive": "Title: Episode 488\nSanitized outcome note.",
       "working": {
@@ -343,8 +343,8 @@
   },
   {
     "row": 511,
-    "fresh": "Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation",
-    "patch": "Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation",
+    "fresh": "ok",
+    "structured": "ok",
     "input": {
       "working": {
         "constraints": [
@@ -371,8 +371,8 @@
   },
   {
     "row": 522,
-    "fresh": "Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation",
-    "patch": "Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation",
+    "fresh": "ok",
+    "structured": "ok",
     "input": {
       "working": {
         "objective": "Objective text for row 522.",
@@ -399,8 +399,8 @@
   },
   {
     "row": 523,
-    "fresh": "Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation",
-    "patch": "Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation",
+    "fresh": "ok",
+    "structured": "ok",
     "input": {
       "working": {
         "constraints": [

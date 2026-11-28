@@ -15,7 +15,10 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /no recap|not.*recap/i)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Admission is not completion/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /'Title: <name>' first line/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Never to close a completed task: finish your reply; that cut lands with the user's next message, steered by it/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /never to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
+  assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /finish your reply|steered by it/, "this wording made models end their turn after a staged checkpoint")
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /send archive \('Title: <name>' first line[^)]*; optional\) and only the changed working fields; omissions carry forward/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /constraints takes only NEW standing user rules.*standing rules persist unresent, unproven entries are dropped and reported/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens: no history, finished work, re-injected instructions, or detail that files or recall restore/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Never state an unverified claim as fact; label it unverified/)
 })
@@ -32,12 +35,12 @@ test("the compactor is asked for continuation state, never a quota-filling recap
   assert.doesNotMatch(value, /"users"|"previous"/)
 })
 
-test("the gate offers normal work or direct authorship, not a preliminary summary for the compactor", () => {
+test("the gate says the task continues after the cut: keep working, or author the state yourself", () => {
   const notice = budgetGateNotice(60_000, 50_000, 200_000)
   assert.ok(tokens(notice) <= 130)
-  assert.doesNotMatch(notice, /Name in-flight|anchors the working state/)
-  assert.match(notice, /actual history|already has|no recap/i)
-  assert.match(notice, /author the compact state directly, skipping the summary call/)
+  assert.doesNotMatch(notice, /Name in-flight|anchors the working state|Decide in THIS reply|steered by it/)
+  assert.match(notice, /A compaction lands right after this step; the task continues afterwards\./)
+  assert.match(notice, /Keep working \(the compactor writes the state from actual history; no recap needed\) or call checkpoint_now as the ONLY tool of this step to author the compact state yourself\./)
 })
 
 test("the automatic notice describes an overdue retained-conversation safeguard, not a cadence or physical capacity limit", () => {
@@ -61,13 +64,14 @@ test("checkpoint reminders are short optional guidance with continue as the free
     assert.match(text, /automated notice, not a user message/)
     assert.match(text, /checkpoint_now as the ONLY tool/)
     assert.doesNotMatch(text, /NextDCP|recap|summar/i)
+    assert.doesNotMatch(text, /finish (your|the) reply|steered by it|Decide in THIS reply/, "guidance never invites ending the turn")
   }
   assert.match(pause, /Paused after ~85k tokens since the last checkpoint\. If your conclusions cover what's next/)
   assert.match(pause, /raw outputs won't be needed again/)
-  assert.match(pause, /never to close a completed task: finish the reply; that cut lands with the user's next message, steered by it\. Else continue; nothing is queued\./)
+  assert.match(pause, /call checkpoint_now as the ONLY tool now, ideally authoring archive \+ working, then continue with your next step\. Else continue; nothing is queued\./)
   assert.doesNotMatch(pause, /safeguard/)
   assert.match(near, /; overdue safeguard ~200k is near\./)
   assert.match(capacity, /Projected input ~80k of ~91k safe tokens\. Avoid large new reads; at your next pause/)
-  assert.match(capacity, /compaction is forced regardless/)
+  assert.match(capacity, /call checkpoint_now as the ONLY tool, then carry on\. Past capacity, compaction is forced regardless/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /after stating conclusions.*not while raw results are still needed/)
 })

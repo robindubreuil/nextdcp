@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, parseHandoff, parsePatchHandoff, type Handoff, type WorkingMemory } from "./working.ts"
+import { HandoffError, parseHandoff, titleOf, type Handoff, type HandoffBase, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
@@ -16,7 +16,7 @@ export type Evidence = readonly (readonly [string, string])[]
 /** Main-model edits use the same canonical merger and constraint proof as generated
  *  handoffs. Resolve quotes against NEW user text and structured human question
  *  replies, never assistant statements or arbitrary tool output. */
-export function parseCheckpoint(input: CheckpointInput, previous: WorkingMemory | undefined, constraints: readonly string[], users: Users, ids: ReadonlySet<string>, priorSummary?: string): Handoff {
+export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, priorSummary?: string): Handoff {
   if (!object(input)) throw new HandoffError("Invalid checkpoint edit schema: input must be an object")
   const unknown = Object.keys(input).filter((key) => !["archive", "working", "retire"].includes(key))
   if (unknown.length) throw new HandoffError(`Invalid checkpoint edit schema: unknown ${unknown.join(", ")}; expect archive, working, retire`)
@@ -27,14 +27,14 @@ export function parseCheckpoint(input: CheckpointInput, previous: WorkingMemory 
         typeof item.constraint !== "string" || typeof item.quote !== "string" || !item.quote.trim())
       throw new HandoffError("Invalid constraint retirement: {constraint, quote} strings, quote non-empty")
   }
-  if (typeof input.archive !== "string" || !input.archive.trim())
-    throw new HandoffError("Archive note is required on a direct edit: 'Title: <episode name>' then 1–3 short outcome/search-cue sentences; use {} for compactor generation")
-  // A first seed reads an absent references list as none: nothing carried forward
-  // can be lost there, and models habitually omit an empty list.
-  const working = input.working === undefined ? {} : !previous && input.working.references === undefined ? { ...input.working, references: [] } : input.working
-  const raw = JSON.stringify({ archive: input.archive, working, retiredConstraints: input.retire ?? [] })
-  if (!previous && !input.working) throw new HandoffError("No structured working state yet; supply objective/constraints/state/next or call with {} to let the compactor seed it")
-  return previous ? parsePatchHandoff(raw, previous, users, ids) : parseHandoff(raw, { constraints }, users, ids, priorSummary)
+  if (input.archive !== undefined && typeof input.archive !== "string") throw new HandoffError("Invalid checkpoint edit schema: archive must be text")
+  const note = input.archive?.trim()
+  // A first seed needs only the objective: the other fields start empty, and models
+  // habitually omit an empty list. The placeholder clears the language check; an
+  // edit that brought no note is named by the objective it carries.
+  const handoff = parseHandoff(JSON.stringify({ archive: note || "Untitled", working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
+    base, users, ids, priorSummary)
+  return note ? handoff : { ...handoff, archive: `Title: ${titleOf(handoff.working.objective)}` }
 }
 
 /** Hash semantic evidence, not mutable timing, billing or provider bookkeeping.
@@ -83,12 +83,14 @@ const text = { type: "string", minLength: 1 } as const
 const list = { type: "array", items: text } as const
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
-    archive: { ...text, description: "Required on a direct edit: 'Title: <name>' then 1–3 short outcome/search-cue sentences. Cold note, not live state." },
+    archive: { ...text, description: "Optional: 'Title: <name>' first line, then 1–3 short search-cue sentences." },
     working: { type: "object", additionalProperties: false, properties: {
-      objective: text, constraints: { ...list, description: "Standing user rules: short self-contained exact quotes from new user text, pinned to the exact source span. Task requirements go in state/next. Remove old rules only via retire." }, state: list, next: list,
-      references: { type: "array", maxItems: 3, items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: text, why: text } } },
+      objective: text,
+      constraints: { ...list, description: "Only NEW standing user rules: short exact quotes from new user messages." },
+      state: list, next: list,
+      references: { type: "array", maxItems: 3, description: "Existing episode IDs such as E12, never paths, URLs or call ids.", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: text, why: text } } },
     } },
-    retire: { type: "array", description: "Explicit new-user withdrawal/misattribution correction: exact old constraint plus verbatim user quote.",
+    retire: { type: "array", description: "New-user withdrawal of a standing rule: exact old constraint plus verbatim user quote.",
       items: { type: "object", additionalProperties: false, required: ["constraint", "quote"], properties: { constraint: text, quote: text } } },
   },
 } as const

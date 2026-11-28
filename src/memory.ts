@@ -1,4 +1,4 @@
-import { episodeNote, renderWorking, type Anchor, type Handoff, type WorkingMemory } from "./working.ts"
+import { episodeNote, renderWorking, type Anchor, type Retirement, type WorkingMemory } from "./working.ts"
 import { formatSpan } from "./time.ts"
 
 export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number } }
@@ -12,7 +12,7 @@ export type Episode = {
   readonly start?: number
   readonly end?: number
 }
-export type Checkpoint = { readonly id: string; readonly parent: string | null; readonly episode: Episode; readonly author?: "main" | "compactor"; readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retiredConstraints?: Handoff["retiredConstraints"] }
+export type Checkpoint = { readonly id: string; readonly parent: string | null; readonly episode: Episode; readonly author?: "main" | "compactor"; readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retiredConstraints?: readonly Retirement[] }
 export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string }
 
 /** The episode ends at the selected checkpoint (default: running), not at native compaction's retained-tail cut. */

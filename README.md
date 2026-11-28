@@ -176,12 +176,13 @@ fresh snapshot. The same read-only surface is available through the
 
 ## Working-state checkpoints
 
-At a natural pause, choose one of two paths:
+At a natural pause — after stating conclusions, before more context-heavy work —
+choose one of two paths, then **continue with the next tool call**:
 
-- **`checkpoint_now({})`** lets the compactor use the conversation and prior state
-  it already receives. Do not write a preliminary recap for it.
-- **`checkpoint_now({ archive, working })`** lets the main model author the compact
-  state directly, without a second model rewriting it. For example:
+- **`checkpoint_now({})`** lets the compactor write the state from the conversation
+  and prior state it already receives. Do not write a preliminary recap for it.
+- **`checkpoint_now({ archive, working, retire })`** lets the main model author the
+  compact state directly, without a second model rewriting it. For example:
 
 ```js
 checkpoint_now({
@@ -194,61 +195,60 @@ checkpoint_now({
 ```
 
 - The base is the **latest canonical working state**, including earlier main-authored
-  edits. Omitted fields carry forward. A changed list replaces the old list, rather
-  than appending a growing notes log.
+  edits and the compactor's. Send only the changed fields: omitted fields carry
+  forward, and a changed list replaces the old list rather than appending to it.
+  With no prior state, supply `objective`; the other fields then start empty.
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
-  Replace stale `state`/`next` lists explicitly: an omitted field remains unchanged.
-- New standing constraints must **themselves be the shortest self-contained exact
-  quotes from new user text**, including human replies to the built-in `question`
+- `constraints` holds only **new standing user rules**, each a short exact quote
+  from a new user message, including human replies to the built-in `question`
   tool. A quote is a locator: the plugin resolves it to the exact span of the
-  matching user message — tolerating whitespace/typography drift — and stores that
-  source span, so every admitted rule is verbatim by construction. No duplicate
-  proof payload is needed. Task requirements live in `state`/`next` only while
-  that task is active.
-- Existing constraints, including legacy entries, survive omission. Explicit user
-  withdrawal or correction of a misattributed rule uses
-  `retire: [{ constraint: "exact old constraint", quote: "verbatim new-user evidence" }]`.
-  Quotes resolve only against actual new user text or completed `question` calls'
-  structured human answers — the whitelist is mechanical: tool prose/metadata,
-  attachments, skill bodies, queued hints and old archives hold no user spans.
-  Validation proves source text, not its intent;
-  the author must distinguish instructions from quotations and temporary requirements.
-- The short `archive` note is required for a direct edit. Its first line is
-  `Title: <episode name>`, followed by 1–3 brief new outcome/search-cue sentences:
-  cold search evidence, not a second copy of the working state.
-- With no structured prior state, supply the working fields (`objective`,
-  `constraints`, `state`, `next`; `references` may be omitted and then starts
-  empty) or call **`checkpoint_now({})`** to let the compactor seed it. After the
-  first seed the field stays strict: the compactor's handoff references are the
-  authoritative list. `{}` always requests compactor generation.
+  matching message — tolerating whitespace and typography drift — and stores that
+  source span, so every admitted rule is verbatim
+  by construction. Standing rules persist unresent: a cut-down or merged re-send of
+  them changes nothing, and any other entry that is not a new-user quote is
+  **dropped from the edit and named** — never kept on trust, never fatal. Task
+  requirements live in `state`/`next` only while that task is active.
+- A rule leaves only through
+  `retire: [{ constraint: "exact old constraint", quote: "verbatim new-user evidence" }]`:
+  explicit user withdrawal or correction of a misattributed rule. Quotes resolve
+  only against actual new user text or completed `question` calls' structured human
+  answers — tool prose/metadata, attachments, skill bodies, queued hints and old
+  archives hold no user spans. Validation proves source text, not its intent; the
+  author must distinguish instructions from quotations and temporary requirements.
+- `references` keeps at most three existing episode IDs (`E12`), each with a reason.
+  An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
+  and call IDs belong in the archive note.
+- The `archive` note is cold search evidence, not a second copy of the working
+  state: a `Title: <episode name>` first line, then 1–3 brief outcome/search-cue
+  sentences. It is optional. An untitled note takes its opening line as its title;
+  an edit without a note is named by its objective.
 - There is **no arbitrary edit-payload cap**. The entire merged state is measured
   against `memory.budget` as a **soft target**; the tool asks for under ~1k tokens
-  without history or detail that files or `recall` restore. A valid main-authored
-  over-budget state warns and commits without truncation or a second size-only rewrite.
+  without history or detail that files or `recall` restore. A valid over-budget
+  edit is kept whole and committed without truncation or a second size-only rewrite.
 
-Use the tool as the **only tool call in its step**. At the actual cut, originals
-are archived and the proposal is revalidated against its base and the evidence
-seen at the main-model build. New user input, other tool results, changed evidence,
-or a missing observation after reload selects safe compactor regeneration instead
-of committing stale state. Malformed edits are refused before admission. An
-uncommitted proposal is transient; a committed state and its authorship are durable.
+Use the tool as the **only tool call in its step**. At the actual cut the staged
+edit is revalidated against its base and against the evidence inside its own span:
+changed evidence there, or a missing observation after reload, selects compactor
+regeneration instead of committing stale state; work after the boundary simply rides
+live. Malformed edits are refused before admission. An uncommitted edit is transient;
+a committed state and its authorship are durable.
 
 **Admission is not completion.** The tool reports **Prepared**, **Already pending**,
 **Not admitted**, or **Failed**. Prepared means the cut is **staged at this step
-boundary**, not that an archive or replacement summary already exists: the model's
-next action decides where it lands. Tool work that continues the round applies the
-staged cut at its call-time boundary — the episode ends at the call itself, and
-newer work rides live beside the summary. A final reply that closes the round
-keeps the context intact and next-prompt scheduling re-makes the cut, steered by
-the user's message. A staged edit survives its hold; new user input forces its
-regeneration, and a refused apply is explicit and immediately re-stageable.
-Pending, duplicate-boundary and three-minute cooldown safeguards remain; there is
-**no once-per-round limit** after a successful cut moves the boundary. A duplicate
-cannot replace an already staged proposal, and a refused edit cannot leak into a
-later cut. Completion is observed separately through host outcomes and `/memory`;
-the tool never waits for the cut that needs its own step to finish.
+boundary**, not yet committed: the model's next action decides when it lands. Tool
+work that continues the round applies the staged cut at its call-time boundary — the
+episode ends at the call itself, and newer work rides live beside the summary. A
+final reply keeps the context intact; the cut then lands at the user's next message,
+still at the staged boundary and with its edit. A refused apply is explicit and
+immediately re-stageable. Pending, duplicate-boundary and three-minute cooldown
+safeguards remain; there is **no once-per-round limit** after a successful cut moves
+the boundary. A duplicate call shares the staged cut and cannot replace its edit,
+and a refused edit cannot leak into a later cut. Completion is observed separately
+through host outcomes and `/memory`; the tool never waits for the cut that needs
+its own step to finish.
 
 ## Checkpoint guidance and the overdue safeguard
 
@@ -273,12 +273,13 @@ offered mid-round when the latest completed step **paused**:
 A reply to a user message, a steering message, or a pending `question` answer
 is not a pause: human input comes first. A finished round is not one either:
 if compaction is due when a turn succeeds, it runs before the next message is
-admitted, steered by that message, without spending an extra full-context step.
+admitted, carrying that message as a relevance hint, without spending an extra
+full-context step.
 
 The ~70-token notice says how much work has accumulated, names a nearby
 overdue safeguard, and asks the model to checkpoint **only** if its conclusions
-cover what comes next and the raw outputs won't be needed again; otherwise it
-continues. Preferring a directly authored `archive` + `working` skips a second
+cover what comes next and the raw outputs won't be needed again, then continue
+with its next step; otherwise it just continues. Preferring a directly authored `archive` + `working` skips a second
 generation. Separately, when the complete projected request reaches 85% of
 safe capacity, one headroom warning per checkpoint advises avoiding large new
 reads and checkpointing at the next pause.
@@ -314,13 +315,13 @@ When the retained conversation exceeds the live threshold mid-round,
 compaction pauses for one evaluation step. The model receives one automated
 notice — appended as the final conversation message, labeled as automated rather
 than a human request (encoded with the provider's user role) — with the
-estimate, threshold and share of the model window, and decides in that reply:
+estimate, threshold and share of the model window. It fixes one thing: when the
+cut lands, and that the task goes on afterwards.
 
-- **Continue (default):** the next step still runs with full raw context; the
+- **Keep working (default):** the next step still runs with full raw context; the
   cut lands right after it. Any other tool call or plain text means continue.
-- **`checkpoint_now`:** supply working-state edits as the step's sole tool call.
-  A fresh valid edit avoids a second generation.
-- Delegate a suitable independent part to a subagent with its own window, if authorized.
+- **`checkpoint_now`:** author the compact state as the step's sole tool call.
+  A valid edit avoids a second generation.
 
 **No speculative compactor summary is generated.** Archiving and any required
 generation begin only at the actual host cut. An open gate is a schedule, not an
@@ -329,31 +330,11 @@ A crossing with no live round, a staged revert, or compaction already running
 or cooling down does not open a gate. A staged revert or running compaction is
 left alone; without a live round, an eligible crossing compacts silently. A
 round that ends before its next build repays the consumed crossing as a
-next-prompt marker, so the cut lands steered by the user's next message. A gate
+next-prompt marker, so the cut lands with the user's next message. A gate
 notice
 that would itself exceed capacity yields to capacity recovery. Gate, checkpoint
 and capacity outcomes are counted per session in plugin storage; deleting the
 session removes them.
-
-## Recurring one-shot nudge
-
-Re-typing the same code one-shot (`python3 -c '…'`, `bash -c '…'`) across
-sessions is pure token waste. The plugin pools model shell commands from the
-host database over the last 90 days and clusters code payloads by word
-similarity, so uses that are *similar enough* group together even when no two
-are identical; a payload repeated verbatim pools too, as the strongest signal
-of all. A family qualifies only when it spans at least three sessions and its
-observed retyping clearly outruns the nudge's own costs — the notice, the
-one-time script write, and the short wrapper that remains per call.
-
-When the live session's own commands match such a family, one automated tail
-notice — once per session, subagents excluded — names the recurring shape,
-its observed cost, and asks the model to persist it as a small script under
-`scripts/` and call it with arguments instead of re-typing the one-shot. Like
-reminders, it is request-scoped, rides the conversation tail, is omitted when
-it would not fit safe capacity (and retries later), and never queues a cut:
-it corrects behavior, it does not compact. The pool is rebuilt in the
-background every six hours; `nudge: false` disables the feature.
 
 ## Adaptive baseline
 
@@ -445,8 +426,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
-| `nudge` | enabled | One tail notice per session when this session's shell commands match a family of similar code one-shots retyped across ≥ 3 sessions in the last 90 days (host database, rescanned every 6 h), asking to persist the payload as a script. `false` disables. See [Recurring one-shot nudge](#recurring-one-shot-nudge). |
-| `memory.budget` | `2000` | Soft target for the complete rendered working state, including headings and references. Valid main-authored edits warn and commit above it without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Soft target for the complete rendered working state, including headings and references. Valid main-authored edits above it are noted in the tool result and commit whole, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless. |
 
 If the model's window is unavailable, the plugin does not guess it: the
@@ -464,16 +444,17 @@ so omitted details return through `recall`.
 
 A fresh validated `checkpoint_now` edit supplies the replacement state and cold
 archive note directly: **zero compaction-generation requests**. Automatic cuts,
-`checkpoint_now({})`, and stale-proposal fallback use the compactor. Its first
-request runs in **patch mode** when the current state is structured; it returns
-only changed fields, validated as the merged whole. This can reduce output tokens
-but is not a total-cost guarantee. **At most two generation attempts are shared
-across patch mode, full regeneration, repair and selected-model fallback.**
+`checkpoint_now({})`, and stale-edit fallback use the compactor: one prompt serves
+every cut, and when a structured prior state is supplied it may return only the
+changed fields, validated as the merged whole. **At most two generation attempts
+are shared across generation, repair and selected-model fallback.**
 Every retry carries its failure; a repeated hook reuses an already committed
 checkpoint rather than generating again. Only the current objective, standing constraints,
 relevant verified state, unfinished work, and at most three evidence references
-are kept visible. Completed work is archived, not appended to the handoff.
-Inline generation already sees the checkpoint and user text, so its prompt does
+are kept visible. Completed work is archived, not appended to the handoff. An
+unproven constraint or an unknown reference is dropped and disclosed by a
+warning rather than failing an otherwise valid handoff. Inline generation already sees
+the checkpoint and user text, so its prompt does
 not repeat the prior state or a directory of user-message snippets. A stateless
 compaction model still receives the complete prior state and readable new cut.
 The validator resolves retirement quotes to user IDs without asking the model to
@@ -518,11 +499,12 @@ then only records that soft-threshold compaction is due;
 it does not generate a summary. If you send another prompt, compaction runs
 before that message is admitted, leaving the new request verbatim after the
 checkpoint. The queued message's text is passed to the working-state model as a
-labeled relevance hint — evidence for what stays live, never instructions, and
-it cannot retire constraints (retirement requires an exact quote from a real
-user row). Merely reopening the session does nothing. The marker survives
-reloads and only applies to the same conversation boundary, not a staged revert,
-changed branch or subagent. Manual compaction is unchanged.
+labeled relevance hint — evidence for what stays live, never instructions. It
+is not a user row, so it can neither add nor retire a constraint: both need a
+quote that resolves to a real user row or a completed `question` answer. Merely
+reopening the session does nothing. The marker survives reloads and only
+applies to the same conversation boundary, not a staged revert, changed branch
+or subagent. Manual compaction is unchanged.
 
 This avoids paying for a summary of a conversation you never resume. The
 tradeoff is a pause when you resume and possibly a colder provider prompt cache;
@@ -581,7 +563,8 @@ and backups accordingly.
   the first archived original. Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
 - The memory budget is checked against the entire rendered state. Valid main
-  edits above the soft target commit unchanged with a warning and no generation.
+  edits above the soft target commit whole, noted once in the tool result, with
+  no generation.
   When generation is required, the plugin gets at most two attempts; unsupported-input checks
   conservatively consume an attempt too. Native host fallback can make its own
   request afterward. Constraints are never truncated to make the budget pass. A valid

@@ -8,6 +8,12 @@ const working = { objective: "Ship canonical working-state edits", constraints: 
   state: ["Seed state"], next: ["Run tests"], references: [{ id: "E1", why: "Prior decision" }] }
 const ids = new Set(["E1", "E2"])
 const edit = (fields = {}) => ({ archive: "Title: Direct edit\nVerified progress.", working: fields })
+/** The state an edit continues: a structured checkpoint, or only a native checkpoint's rules. */
+const base = { working }
+const native = { constraints: working.constraints }
+const refusal = (kind, value, reason) => ({ kind, value, reason })
+const UNQUOTED = "not a verbatim quote from a new user message, and no standing rule matches it"
+const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it/
 const pub = { messageID: "a2", id: "checkpoint-1" }
 const own = () => ({ id: pub.messageID, type: "assistant", content: [{ type: "text", text: "At a safe boundary." },
   { type: "tool", id: pub.id, name: "checkpoint_now", state: { status: "completed", input: edit(), content: [{ type: "text", text: "Requested" }] } }] })
@@ -16,66 +22,74 @@ const tool = () => ({ id: "a1", type: "assistant", content: [{ type: "tool", id:
   state: { status: "completed", input: { time: 1, tokens: 2 }, content: [{ type: "text", text: "Original tool evidence" }] } }] })
 
 test("minimal edits carry forward fields, replace lists, and use the latest merged state", () => {
-  const first = parseCheckpoint(edit({ state: ["New verified state"], next: [] }), working, working.constraints, [], ids)
+  const first = parseCheckpoint(edit({ state: ["New verified state"], next: [] }), base, [], ids)
   assert.deepEqual(first.working, { ...working, state: ["New verified state"], next: [] })
-  const second = parseCheckpoint(edit({ objective: "New objective" }), first.working, first.working.constraints, [], ids)
-  assert.deepEqual(second.working, { ...first.working, objective: "New objective" })
-  assert.deepEqual(parseCheckpoint({ archive: edit().archive }, second.working, [], [], ids).working, second.working, "an archive-only edit can retain a current state")
+  const latest = { working: first.working }
+  assert.deepEqual(parseCheckpoint(edit({ objective: "New objective" }), latest, [], ids).working, { ...first.working, objective: "New objective" })
+  assert.deepEqual(parseCheckpoint({ archive: edit().archive }, latest, [], ids).working, first.working, "an archive-only edit can retain a current state")
+  assert.deepEqual(parseCheckpoint(edit(null), latest, [], ids).working, first.working, "a null working field is an omission")
+  const resent = parseCheckpoint(edit(first.working), latest, [], ids)
+  assert.deepEqual(resent.working, first.working, "re-sending the whole state, standing rules included, changes nothing")
+  assert.deepEqual(resent.refused, [])
 })
 
 test("a main author can seed a full state, but cannot apply a partial edit to an unstructured checkpoint", () => {
-  assert.deepEqual(parseCheckpoint(edit(working), undefined, [], [user("u1", working.constraints[0])], ids).working, working)
-  assert.throws(() => parseCheckpoint({ archive: edit().archive }, undefined, [], [], ids), /No structured working state yet/)
-  assert.throws(() => parseCheckpoint(edit({ next: [] }), undefined, [], [], ids), /invalid handoff schema/)
-  const protectedSeed = parseCheckpoint(edit({ ...working, constraints: [] }), undefined, working.constraints, [], ids)
+  assert.deepEqual(parseCheckpoint(edit(working), undefined, [user("u1", working.constraints[0])], ids).working, working)
+  assert.throws(() => parseCheckpoint({ archive: edit().archive }, undefined, [], [], ids), OBJECTIVE_REQUIRED)
+  assert.throws(() => parseCheckpoint(edit({ next: [] }), native, [], ids), OBJECTIVE_REQUIRED, "a native checkpoint's rules supply no objective")
+  const protectedSeed = parseCheckpoint(edit({ ...working, constraints: [] }), native, [], ids)
   assert.deepEqual(protectedSeed.working.constraints, working.constraints, "native fallback's surviving constraints remain protected")
 })
 
-test("a first seed reads an omitted references list as none; a malformed one still fails closed", () => {
-  const seeded = parseCheckpoint(edit({ objective: "Ship", constraints: [], state: ["Sealed"], next: [] }), undefined, [], [], ids)
-  assert.deepEqual(seeded.working.references, [])
-  assert.throws(() => parseCheckpoint(edit({ objective: "Ship", constraints: [], state: [], next: [], references: null }), undefined, [], [], ids), /references must be \{id, why\} pairs/)
+test("a first seed needs only the objective; a malformed field still fails closed", () => {
+  assert.deepEqual(parseCheckpoint(edit({ objective: "Ship" }), undefined, [], [], ids).working,
+    { objective: "Ship", constraints: [], state: [], next: [], references: [] })
+  assert.throws(() => parseCheckpoint(edit({ objective: "Ship", references: null }), undefined, [], [], ids), /references must be a list of \{id, why\} pairs/)
 })
 
 test("rejections name the defect and the repair so a model recovers in one call", () => {
-  assert.throws(() => parseCheckpoint(edit({ extra: true }), working, working.constraints, [], ids), /unknown field extra/)
-  assert.throws(() => parseCheckpoint(edit({ state: "not a list" }), working, working.constraints, [], ids), /state must be a string list/)
+  assert.throws(() => parseCheckpoint(edit({ extra: true }), base, [], ids), /unknown field extra/)
+  assert.throws(() => parseCheckpoint(edit({ state: "not a list" }), base, [], ids), /state must be a string list/)
   assert.throws(() => parseCheckpoint(edit({ objective: "Ship", constraints: [], state: "not a list", next: [], references: [] }), undefined, [], [], ids), /state must be a string list/)
-  assert.throws(() => parseCheckpoint({ ...edit(), summary: "extra" }, working, working.constraints, [], ids), /unknown summary; expect archive, working, retire/)
-  assert.throws(() => parseCheckpoint({ ...edit(), retire: "no" }, working, working.constraints, [], ids), /retire must be an array/)
-  assert.throws(() => parseCheckpoint({ working: { state: ["Sealed"] } }, working, working.constraints, [], ids),
-    /Archive note is required on a direct edit.*use \{\} for compactor generation/)
+  assert.throws(() => parseCheckpoint({ ...edit(), summary: "extra" }, base, [], ids), /unknown summary; expect archive, working, retire/)
+  assert.throws(() => parseCheckpoint({ ...edit(), retire: "no" }, base, [], ids), /retire must be an array/)
+  // An edit that brought no note is named by the objective it carries; an untitled one by its opening line.
+  assert.equal(parseCheckpoint({ working: { state: ["Sealed"] } }, base, [], ids).archive, "Title: Ship canonical working-state edits")
+  assert.equal(parseCheckpoint({ working: { objective: "A fresh start" } }, undefined, [], ids).archive, "Title: A fresh start")
+  assert.equal(parseCheckpoint({ archive: "Sanitized outcome note without a title line." }, base, [], ids).archive, "Title: Sanitized outcome note without a title line.")
 })
 
 test("main-authored seeds may inherit native-summary language but not its authority to retire constraints", () => {
   const input = { archive: "Title: 验证修复\n继续验证修复结果。", working: { ...working, objective: "调查并修复对话层污染问题" } }
   const quote = "You may now discard my local changes."
   const summary = `${"调查并修复对话层污染问题。".repeat(4)}${quote}`
-  assert.equal(parseCheckpoint(input, undefined, working.constraints, [], ids, summary).archive, input.archive)
-  assert.throws(() => parseCheckpoint({ ...input, retire: [{ constraint: working.constraints[0], quote }] }, undefined, working.constraints, [], ids, summary), /verbatim quote from a new user/)
-  assert.throws(() => parseCheckpoint(input, undefined, working.constraints, [], ids, "Continue the English task."), /language/)
+  assert.equal(parseCheckpoint(input, native, [], ids, summary).archive, input.archive)
+  assert.throws(() => parseCheckpoint({ ...input, retire: [{ constraint: working.constraints[0], quote }] }, native, [], ids, summary), /verbatim quote from a new user/)
+  assert.throws(() => parseCheckpoint(input, native, [], ids, "Continue the English task."), /language/)
 })
 
 test("constraint omission is not retirement and retirement resolves only a new-user quote", () => {
-  assert.deepEqual(parseCheckpoint(edit({ constraints: ["New standing rule"] }), working, [], [user("u1", "New standing rule")], ids).working.constraints,
+  assert.deepEqual(parseCheckpoint(edit({ constraints: ["New standing rule"] }), base, [user("u1", "New standing rule")], ids).working.constraints,
     [...working.constraints, "New standing rule"])
   const quote = "You may now discard my local changes."
   const input = { ...edit({ constraints: [] }), retire: [{ constraint: working.constraints[0], quote }] }
-  const parsed = parseCheckpoint(input, working, [], [user("new", quote)], ids)
+  const parsed = parseCheckpoint(input, base, [user("new", quote)], ids)
   assert.deepEqual(parsed.working.constraints, [])
   assert.deepEqual(parsed.retiredConstraints, [{ constraint: working.constraints[0], quote, messageID: "new" }])
   for (const users of [[], [{ id: "tool", type: "assistant", text: quote }], [user("new", "Do not discard anything.")]])
-    assert.throws(() => parseCheckpoint(input, working, [], users, ids), /verbatim quote from a new user/)
-  assert.throws(() => parseCheckpoint({ ...input, retire: [{ ...input.retire[0], constraint: "Invented old rule" }] }, working, [], [user("new", quote)], ids), /Invalid constraint retirement/)
-  assert.throws(() => parseCheckpoint({ ...input, retire: [...input.retire, ...input.retire] }, working, [], [user("new", quote)], ids), /Invalid constraint retirement/)
+    assert.throws(() => parseCheckpoint(input, base, users, ids), /verbatim quote from a new user/)
+  assert.throws(() => parseCheckpoint({ ...input, retire: [{ ...input.retire[0], constraint: "Invented old rule" }] }, base, [user("new", quote)], ids), /Invalid constraint retirement/)
+  assert.throws(() => parseCheckpoint({ ...input, retire: [...input.retire, ...input.retire] }, base, [user("new", quote)], ids), /Invalid constraint retirement/)
 })
 
-test("malformed main edits and invented references fail without coercion or ignored fields", () => {
-  for (const input of [null, [], { keep: "obsolete API" }, { ...edit(), extra: true }, { working: {} },
-    edit(null), edit({ state: "not a list" }), edit({ state: [""] }), edit({ extra: true }), { ...edit(), retire: null },
+test("malformed main edits fail without coercion or ignored fields; an invented reference is refused", () => {
+  for (const input of [null, [], { keep: "obsolete API" }, { ...edit(), extra: true }, edit({ state: "not a list" }), edit({ state: [""] }),
+    edit({ extra: true }), { ...edit(), retire: null }, { archive: 7, working: {} },
     { ...edit(), retire: [{ constraint: working.constraints[0], quote: "yes", messageID: "spoof" }] },
-    edit({ references: [{ id: "E999", why: "Invented" }] }),
-  ]) assert.throws(() => parseCheckpoint(input, working, [], [], ids))
+  ]) assert.throws(() => parseCheckpoint(input, base, [], ids), /Invalid checkpoint edit schema|invalid handoff schema|Invalid constraint retirement/)
+  const invented = parseCheckpoint(edit({ references: [{ id: "E999", why: "Invented" }] }), base, [], ids)
+  assert.deepEqual(invented.working.references, [])
+  assert.deepEqual(invented.refused, [refusal("reference", "E999", "not an archived episode id")])
 })
 
 test("semantic fences ignore billing, reasoning, timing and non-evidence controls", () => {
@@ -132,22 +146,25 @@ test("only the proposal's sole publication is excluded, and it must succeed befo
 test("direct edits cannot promote host rules or assistant plans into protected user constraints", () => {
   const constraint = "Never start a subagent."
   const input = edit({ constraints: [constraint] })
-  for (const users of [[], [user("u", "Review this code.")], [{ id: "s", type: "system", text: constraint }]])
-    assert.throws(() => parseCheckpoint(input, working, [], users, ids), /New standing constraints.*verbatim.*new user/)
-  assert.deepEqual(parseCheckpoint(input, working, [], [user("u", constraint)], ids).working.constraints, [...working.constraints, constraint])
-  assert.deepEqual(parseCheckpoint(edit({ constraints: [] }), working, [], [], ids).working.constraints, working.constraints,
+  for (const users of [[], [user("u", "Review this code.")], [{ id: "s", type: "system", text: constraint }]]) {
+    const refused = parseCheckpoint(input, base, users, ids)
+    assert.deepEqual(refused.working.constraints, working.constraints, "a refused rule leaves the standing ones unchanged")
+    assert.deepEqual(refused.refused, [refusal("constraint", constraint, UNQUOTED)])
+  }
+  assert.deepEqual(parseCheckpoint(input, base, [user("u", constraint)], ids).working.constraints, [...working.constraints, constraint])
+  assert.deepEqual(parseCheckpoint(edit({ constraints: [] }), base, [], ids).working.constraints, working.constraints,
     "legacy and already-validated rules are not silently discarded")
 })
 
 test("an explicit user correction can remove a misattributed legacy rule without dropping other instructions", () => {
   const mistaken = "Use the elevation helper for administrator tasks."
-  const previous = { ...working, constraints: [...working.constraints, mistaken] }
+  const previous = { working: { ...working, constraints: [...working.constraints, mistaken] } }
   const quote = "That elevation rule came from AGENTS.md, not me; remove it from my remembered constraints."
   const input = { ...edit(), retire: [{ constraint: mistaken, quote }] }
-  const result = parseCheckpoint(input, previous, [], [user("correction", quote)], ids)
+  const result = parseCheckpoint(input, previous, [user("correction", quote)], ids)
   assert.deepEqual(result.working.constraints, working.constraints)
   assert.deepEqual(result.retiredConstraints, [{ constraint: mistaken, quote, messageID: "correction" }])
-  assert.throws(() => parseCheckpoint(input, previous, [], [{ id: "tool", type: "assistant", text: quote }], ids), /verbatim quote.*new user/)
+  assert.throws(() => parseCheckpoint(input, previous, [{ id: "tool", type: "assistant", text: quote }], ids), /verbatim quote.*new user/)
 })
 
 test("direct edits share question-answer proof for new constraints and retirement", () => {
@@ -155,18 +172,18 @@ test("direct edits share question-answer proof for new constraints and retiremen
   const correction = "You may now discard my local changes."
   const rows = [questionRow([[quote], [correction]])]
   const input = { ...edit({ constraints: [quote] }), retire: [{ constraint: working.constraints[0], quote: correction }] }
-  const result = parseCheckpoint(input, working, [], rows, ids)
+  const result = parseCheckpoint(input, base, rows, ids)
   assert.deepEqual(result.working.constraints, [quote])
   assert.deepEqual(result.retiredConstraints, [{ constraint: working.constraints[0], quote: correction, messageID: "call_question" }])
-  const seed = parseCheckpoint(edit({ ...working, constraints: [quote] }), undefined, [], rows, ids)
+  const seed = parseCheckpoint(edit({ ...working, constraints: [quote] }), undefined, rows, ids)
   assert.deepEqual(seed.working.constraints, [quote])
   rows[0].content[0].name = "read"
-  assert.throws(() => parseCheckpoint(input, working, [], rows, ids), /verbatim quote.*new user/)
+  assert.throws(() => parseCheckpoint(input, base, rows, ids), /verbatim quote.*new user/)
 })
 
 test("a main edit's quote is a locator pinned to the exact user span", () => {
   const span = "Keep the \u201cplugin\u201d safe."
-  const parsed = parseCheckpoint(edit({ constraints: ['Keep the "plugin" safe.'] }), working, [], [user("u1", `Note: ${span}`)], ids)
+  const parsed = parseCheckpoint(edit({ constraints: ['Keep the "plugin" safe.'] }), base, [user("u1", `Note: ${span}`)], ids)
   assert.deepEqual(parsed.working.constraints, [...working.constraints, span])
 })
 
@@ -191,21 +208,21 @@ test("semantic fences include structured human answers, even if the rendered que
 // Structural replicas of 16 checkpoint_now payloads captured from a GLM session
 // on 0.17.0 (debug bundle ses_e0108e5bbffeCpNFu6FvJyRb8N): keys, list lengths and
 // Title-line presence preserved, all prose replaced. Each entry pins the exact
-// outcome under both a fresh seed and a patch so the defect class stays fixed.
+// outcome without a prior state (fresh) and on a structured checkpoint, so the
+// admitted shapes stay admitted.
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/glm-0.17.0-checkpoint-inputs.json", import.meta.url), "utf8"))
 
-test("captured GLM checkpoint payloads keep their exact outcomes under fresh and patch modes", () => {
-  const previous = { objective: "o", constraints: ["c"], state: ["s"], next: ["n"], references: [] }
-  const rows = [{ id: "u1", type: "user", text: fixtures.flatMap((fixture) => fixture.input.working?.constraints ?? []).join("\n") }]
+test("captured GLM checkpoint payloads keep their exact outcomes fresh and on a structured checkpoint", () => {
+  const previous = { working: { objective: "o", constraints: ["c"], state: ["s"], next: ["n"], references: [] } }
+  const users = [{ id: "u1", type: "user", text: fixtures.flatMap((fixture) => fixture.input.working?.constraints ?? []).join("\n") }]
   for (const fixture of fixtures) {
-    for (const label of ["fresh", "patch"]) {
-      const prior = label === "patch" ? previous : undefined
+    for (const label of ["fresh", "structured"]) {
       if (fixture[label] === "generation") {
         assert.deepEqual(fixture.input, {}, `row ${fixture.row}: empty input routes to compactor generation`)
         continue
       }
       try {
-        parseCheckpoint(fixture.input, prior, prior?.constraints ?? [], rows, ids)
+        parseCheckpoint(fixture.input, label === "structured" ? previous : undefined, users, ids)
         assert.equal(fixture[label], "ok", `row ${fixture.row} ${label} parsed but a rejection was expected`)
       } catch (error) {
         assert.equal(error.message, fixture[label], `row ${fixture.row} ${label}`)

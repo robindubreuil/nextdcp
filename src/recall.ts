@@ -284,11 +284,12 @@ function callOutput(call: ArchivedCall, files: RecallFile[]): string {
 
 export function formatCall(call: ArchivedCall, files: RecallFile[] = [], echoes: [number, number][] = []): string {
   const outputFiles: RecallFile[] = []
-  const output = callOutput(call, outputFiles)
-  // A recall output re-presents evidence archived elsewhere: marked as echo so search never
-  // ranks it against the original it quotes, while pages stay byte-aligned with the fetch.
-  const mark = call.name === "recall" && output ? { echoes: [[0, output.length]] as [number, number][] } : {}
-  return render([{ text: `Tool call ${call.id}\nTool: ${call.name}\nInput:\n${pretty(call.input)}\nOutput:\n` }, { text: output, files: outputFiles, ...mark }], "", files, echoes)
+  const rendered = render([{ text: `Tool call ${call.id}\nTool: ${call.name}\nInput:\n${pretty(call.input)}\nOutput:\n` }, { text: callOutput(call, outputFiles), files: outputFiles }], "", files)
+  // A recall call re-presents evidence archived elsewhere: its query only names what was
+  // looked for and its output quotes the original. The whole call is marked as echo so
+  // search never ranks it against that original, while pages stay byte-aligned with the fetch.
+  if (call.name === "recall") echoes.push([0, rendered.length])
+  return rendered
 }
 
 const INLINE_TEXT_MIMES = ["text/plain", "application/x-directory"]
@@ -341,8 +342,12 @@ function toolPart(part: Record<string, unknown>, layer: Layer, resolve: Resolve 
   const id = text(part.id), name = text(part.name)
   const input = JSON.stringify(state.input) ?? "null"
   // In the conversation layer a call is only a runnable tag: its output — and, when heavy,
-  // its input — is one hop away, never inline.
-  if (layer === "conversation") return { text: `[Tool ${name} ${tagBody(input)} → recall id=${shortId(id)}]` }
+  // its input — is one hop away, never inline. A recall tag carries a query, not evidence:
+  // marked as echo so search never surfaces the search itself as a hit.
+  if (layer === "conversation") {
+    const tag = `[Tool ${name} ${tagBody(input)} → recall id=${shortId(id)}]`
+    return name === "recall" ? { text: tag, echoes: [[0, tag.length]] } : { text: tag }
+  }
   const outputFiles: RecallFile[] = []
   const original = resolve?.(id)
   let body: string
