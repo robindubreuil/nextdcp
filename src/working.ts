@@ -15,8 +15,9 @@ export type Retirement = { readonly constraint: string; readonly messageID: stri
 /** The state a handoff continues, in a checkpoint record's shape: its structured
  *  working state, or only the standing rules that survived a native checkpoint.
  *  The memory resolved at a cut is passed as is — a bare working state would
- *  read as constraints alone. */
-export type HandoffBase = { readonly working?: WorkingMemory; readonly constraints?: readonly string[] }
+ *  read as constraints alone. `retired` are rules an earlier edit of the same
+ *  round already withdrew: they stay withdrawn, and a re-send is refused. */
+export type HandoffBase = { readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retired?: readonly Retirement[] }
 export type Handoff = {
   readonly archive: string
   readonly working: WorkingMemory
@@ -223,27 +224,31 @@ const onlyRules = (key: string, rules: readonly string[]): boolean =>
 
 /** Standing rules outlive every handoff until retired. Each rule the author sends
  *  is judged on its own: an exact, cut-down or merged re-send of standing rules is
- *  those rules; a verbatim quote from new user text is pinned to its exact source
- *  span and added; anything else is refused and named, never fatal. A new protected
- *  rule is its own source quote: the author's quote is a locator, and the plugin
- *  pins the exact source span as the stored rule — no unchecked paraphrase can
- *  stick forever. */
-const mergeConstraints = (previous: readonly string[], retired: ReadonlySet<string>, next: readonly string[], users: readonly UserSource[], refused: Refused[]): string[] => {
+ *  those rules; a quote located in user text — the new cut's or the checkpoints'
+ *  archived sources — is pinned to the user's own span and added; anything else
+ *  is refused and named, never fatal. A new protected rule is its own source
+ *  quote: the author's quote is a locator, and the plugin pins the user's exact
+ *  words as the stored rule — no unchecked paraphrase can stick forever. A
+ *  source older than the cut keeps a rule reachable after its message left the
+ *  context; the cut's own rows still win when both match. */
+const mergeConstraints = (previous: readonly string[], retired: ReadonlySet<string>, next: readonly string[], corpus: readonly UserSource[], refused: Refused[]): string[] => {
   const standing = previous.filter((item) => !retired.has(item)), keys = standing.map(foldKey), gone = [...retired].map(foldKey)
   for (const item of next) {
-    const source = matchSource(users, item), key = foldKey(source?.text ?? item)
+    const source = matchSource(corpus, item), key = foldKey(source?.text ?? item)
     if (onlyRules(key, keys)) continue
     if (onlyRules(key, gone)) { refused.push({ kind: "constraint", value: item, reason: "retired in this handoff, so not kept" }); continue }
     if (source) { standing.push(source.text); keys.push(key) }
-    else refused.push({ kind: "constraint", value: item, reason: "not a verbatim quote from a new user message, and no standing rule matches it" })
+    else refused.push({ kind: "constraint", value: item, reason: "not a quote from a user message, and no standing rule matches it" })
   }
   return standing
 }
 
 /** Validate before committing. A malformed field fails the whole handoff; an
  *  omitted field continues its prior value, or starts empty without one — only
- *  the objective is required then; an unprovable entry is refused and reported. */
-export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, priorSummary?: string): Handoff {
+ *  the objective is required then; an unprovable entry is refused and reported.
+ *  `archived` are the user sources recorded along the checkpoint chain: they
+ *  locate new rules, never retirements, which need a message newer than the cut. */
+export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, priorSummary?: string, archived: readonly UserSource[] = []): Handoff {
   const value = parseShell(raw)
   const problems = fieldProblems(value.working)
   if (problems.length) throw new HandoffError(`Handoff has an invalid handoff schema: ${problems.join("; ")}`)
@@ -253,7 +258,8 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const users = userSources(rows)
   // An inherited native summary supplies language only, never retirement proof.
   const archive = shellArchive(value.archive, users, base, priorSummary)
-  const retiredConstraints = shellRetirements(value.retiredConstraints, base?.working?.constraints ?? base?.constraints ?? [], users)
+  const withdrawn = shellRetirements(value.retiredConstraints, base?.working?.constraints ?? base?.constraints ?? [], users)
+  const earlier = base?.retired ?? [], retiredConstraints = [...earlier, ...withdrawn]
   const refused: Refused[] = [], references: { id: string; why: string }[] = []
   // At most three references survive, and only to episodes that exist: an invented
   // id is dropped and named rather than failing an otherwise valid handoff.
@@ -265,7 +271,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   }
   const working: WorkingMemory = {
     objective,
-    constraints: mergeConstraints(base?.working?.constraints ?? base?.constraints ?? [], new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], users, refused),
+    constraints: mergeConstraints(base?.working?.constraints ?? base?.constraints ?? [], new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused),
     state: fields.state ?? prior?.state ?? [],
     next: fields.next ?? prior?.next ?? [],
     references,

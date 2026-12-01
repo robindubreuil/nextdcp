@@ -1,5 +1,6 @@
 import { episodeNote, renderWorking, type Anchor, type Retirement, type WorkingMemory } from "./working.ts"
 import { formatSpan } from "./time.ts"
+import type { UserSource } from "./user-sources.ts"
 
 export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number } }
 export type Episode = {
@@ -12,7 +13,10 @@ export type Episode = {
   readonly start?: number
   readonly end?: number
 }
-export type Checkpoint = { readonly id: string; readonly parent: string | null; readonly episode: Episode; readonly author?: "main" | "compactor"; readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retiredConstraints?: readonly Retirement[] }
+/** `users` are the user sources of the episode's span, recorded with the record so
+ *  a rule quoted from a message that left the context stays provable. A record
+ *  without them predates that, and a one-time archive read completes its chain. */
+export type Checkpoint = { readonly id: string; readonly parent: string | null; readonly episode: Episode; readonly author?: "main" | "compactor"; readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retiredConstraints?: readonly Retirement[]; readonly users?: readonly UserSource[] }
 export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string }
 
 /** The episode ends at the selected checkpoint (default: running), not at native compaction's retained-tail cut. */
@@ -25,7 +29,7 @@ export function planCut(rows: readonly Row[], checkpoint?: string): { checkpoint
 }
 
 /** A pending record preserves the old chain and archive boundary if generation fell back to native. */
-export function adoptNative(row: Row, episodeID: string, pending?: Pending, inherited?: Pick<Checkpoint, "working" | "constraints">): Checkpoint {
+export function adoptNative(row: Row, episodeID: string, pending?: Pending, inherited?: Pick<Checkpoint, "working" | "constraints">, users: readonly UserSource[] = []): Checkpoint {
   if (row.type !== "compaction" || row.status !== "completed" || typeof row.summary !== "string") throw new Error("Not a completed native checkpoint")
   if (pending && pending.id !== row.id) throw new Error("Pending checkpoint does not match")
   return {
@@ -36,6 +40,7 @@ export function adoptNative(row: Row, episodeID: string, pending?: Pending, inhe
     // Standing constraints survive independently until new user evidence retires them.
     ...((inherited?.working?.constraints ?? inherited?.constraints)?.length
       ? { constraints: inherited?.working?.constraints ?? inherited?.constraints } : {}),
+    users,
   }
 }
 
@@ -57,13 +62,17 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
     if (catalog.has(episode.id)) throw new Error("Duplicate episode id")
     catalog.set(episode.id, episode)
   }
-  for (const record of chain.reverse()) {
+  const lineage = chain.reverse()
+  for (const record of lineage) {
     add(record.episode)
     episodes.push(record.episode)
   }
   const latest = current === null ? undefined : records.get(current)
   return { episodes, catalog, working: latest?.episode.native ? undefined : latest?.working,
-    constraints: latest?.working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id }
+    constraints: latest?.working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id,
+    /** The chain's user sources, oldest first; complete only when every record brought its own. */
+    users: lineage.flatMap((record) => record.users ?? []),
+    usersComplete: lineage.every((record) => record.users !== undefined) }
 }
 
 /** Only the latest working state is visible; without one, adopted native summaries render as the bounded episode chain. */

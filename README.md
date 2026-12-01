@@ -69,23 +69,35 @@ opened with `node:sqlite` in read-only mode (Node >= 22.13; the plugin itself
 runs on older Node) and no code path writes, creates, or moves anything.
 
 ```
-ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--limit N | --all] [--json]
+ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 ocq messages  <session> [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
+ocq calls     <session> [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 ocq show      <session> [seq] [--part N] [--max-chars N] [--json]
 ```
 
 `<session>` is a full or shortened `ses_` id, a slug, or a unique prefix of
 either; an ambiguous prefix lists the candidates instead of guessing.
-`sessions` ranks by recency, total stored token columns, or cost, and greps
-titles and slugs. `messages` walks one conversation with per-message part
-counts, first-token and streaming timings, and `EST` — nextdcp's chars/4
-estimator run over the stored rows, including compaction summaries, so the
-numbers match what live metering would have counted. Providers do not store
-per-message usage in the database, so estimates are the honest ceiling
-available. `show` prints a message as labeled blocks (text, reasoning, tool
-input/output, compaction summary and recent transcript) with `--max-chars`
-clipping, or a single part with `--part N`; `--json` returns the stored JSON
-exactly as it lies in the database. `--db PATH` inspects another database.
+`sessions` ranks by recency, total stored token columns, or cost, greps
+titles and slugs, and with `--tool NAME` lists only the sessions that called
+that tool, each with a `CALLS` count. `messages` walks one conversation with
+per-message part counts, first-token and streaming timings, and `EST` —
+nextdcp's chars/4 estimator run over the stored rows, including compaction
+summaries, so the numbers match what live metering would have counted.
+Providers do not store per-message usage in the database, so estimates are
+the honest ceiling available. `calls` lists one session's tool calls in
+order with status, duration, estimated in/out tokens and the call's input,
+filtered in SQL by `--name`, `--status`, `--grep` (over the call's stored
+JSON) and `--seq`; `show <session> <seq> --part N` then prints one call's
+full input and output. `show` prints a message as labeled blocks (text,
+reasoning, tool input/output, compaction summary and recent transcript) with
+`--max-chars` clipping, or a single part with `--part N`; `--json` returns
+the message's stored JSON with its parts attached — the shape the host hands
+the plugin. `--db PATH` inspects another database.
+
+Since 2026-11-25 OpenCode stores an assistant message's parts as
+`session_part` rows; older messages keep them inline in the message JSON.
+`ocq` reads both alike and re-attaches the parts, so a message, its part
+count, its estimate and its calls come out the same whichever era wrote it.
 
 ## Compaction model
 
@@ -201,21 +213,28 @@ checkpoint_now({
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
-- `constraints` holds only **new standing user rules**, each a short exact quote
-  from a new user message, including human replies to the built-in `question`
-  tool. A quote is a locator: the plugin resolves it to the exact span of the
-  matching message — tolerating whitespace and typography drift — and stores that
-  source span, so every admitted rule is verbatim
+  `objective` is one sentence. `next` holds executable steps at named places, never an
+  unanalysed design: an unsettled approach is a `state` item marked `UNVERIFIED`, with
+  the check that would settle it as the first `next` step. Reference detail that lives
+  in a file (tables, payloads, geometry) is kept as its path, not copied.
+- `constraints` holds only **new standing user rules**, each a quote in the user's own
+  words from a user message — including human replies to the built-in `question`
+  tool — whether that message arrived since the last cut or was archived with an
+  earlier checkpoint. A quote is a locator: the plugin resolves it to the exact span
+  of the matching message — tolerating whitespace and typography drift, and as a last
+  resort locating its words inside the user's sentence — and stores the user's text
+  (the whole sentence on a loose match), so every admitted rule is verbatim
   by construction. Standing rules persist unresent: a cut-down or merged re-send of
-  them changes nothing, and any other entry that is not a new-user quote is
+  them changes nothing, and any other entry that is no user quote is
   **dropped from the edit and named** — never kept on trust, never fatal. Task
   requirements live in `state`/`next` only while that task is active.
 - A rule leaves only through
   `retire: [{ constraint: "exact old constraint", quote: "verbatim new-user evidence" }]`:
   explicit user withdrawal or correction of a misattributed rule. Quotes resolve
   only against actual new user text or completed `question` calls' structured human
-  answers — tool prose/metadata, attachments, skill bodies, queued hints and old
-  archives hold no user spans. Validation proves source text, not its intent; the
+  answers: an archived earlier message can admit a rule but never retire one. Tool
+  prose/metadata, attachments, skill bodies and queued hints hold no user spans.
+  Validation proves source text, not its intent; the
   author must distinguish instructions from quotations and temporary requirements.
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
   An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
@@ -226,7 +245,10 @@ checkpoint_now({
   an edit without a note is named by its objective.
 - There is **no arbitrary edit-payload cap**. The entire merged state is measured
   against `memory.budget` as a **soft target**; the tool asks for under ~1k tokens
-  without history or detail that files or `recall` restore. A valid over-budget
+  without history or detail that files or `recall` restore. The result reports what
+  the edit became — item counts, estimated size, each admitted rule with the text
+  pinned to the user's words — and, past the target, asks for reference detail to
+  move into a file. A valid over-budget
   edit is kept whole and committed without truncation or a second size-only rewrite.
 
 Use the tool as the **only tool call in its step**. At the actual cut the staged
@@ -245,8 +267,11 @@ final reply keeps the context intact; the cut then lands at the user's next mess
 still at the staged boundary and with its edit. A refused apply is explicit and
 immediately re-stageable. Pending, duplicate-boundary and three-minute cooldown
 safeguards remain; there is **no once-per-round limit** after a successful cut moves
-the boundary. A duplicate call shares the staged cut and cannot replace its edit,
-and a refused edit cannot leak into a later cut. Completion is observed separately
+the boundary. A later call in the same round **re-stages** instead of being turned
+away: the boundary moves to that call, omitted fields carry forward from the state
+the earlier edit staged, its archive note survives an edit without one, and its
+retirements stand. Only a concurrent duplicate of the same call shares the staging.
+A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
 its own step to finish.
 

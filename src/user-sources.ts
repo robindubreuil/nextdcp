@@ -49,9 +49,9 @@ function fold(text: string): { readonly chars: string; readonly spans: readonly 
 
 /** A quote is a locator, never trusted text: resolve it to the exact span of a
  *  user source — an exact substring first, then a whitespace/typography-folded
- *  match — and return the source's own span as the pinned quote. The latest
- *  matching source wins; messageID restricts resolution to one durable row or
- *  question call. */
+ *  match, then the author's words located loosely in the user's sentence — and
+ *  return the source's own text as the pinned quote. The latest matching source
+ *  wins; messageID restricts resolution to one durable row or question call. */
 export function matchSource(sources: readonly UserSource[], quote: string, messageID?: string): UserSource | undefined {
   const locator = quote.trim()
   if (!locator) return undefined
@@ -70,5 +70,89 @@ export function matchSource(sources: readonly UserSource[], quote: string, messa
     const hit = body.chars.indexOf(pattern.chars)
     if (hit >= 0) return { id: source.id, text: source.text.slice(body.spans[hit][0], body.spans[hit + pattern.chars.length - 1][1]) }
   }
+  const words = wordsOf(locator).text
+  if (!words.length) return undefined
+  for (let at = sources.length - 1; at >= 0; at--) {
+    const source = sources[at]
+    if (inScope(source)) {
+      const body = wordsOf(source.text), hit = contained(body, words) ?? near(body, words)
+      if (hit) return { id: source.id, text: sentence(source.text, body.spans, hit[0], hit[1]) }
+    }
+  }
   return undefined
+}
+
+type Words = { readonly text: readonly string[]; readonly spans: readonly (readonly [number, number])[] }
+const WORD = /[\p{L}\p{N}_']+/gu
+/** Lowercased words with their [start, end) spans in the source text. */
+const wordsOf = (text: string): Words => {
+  const list: string[] = [], spans: [number, number][] = []
+  for (const match of text.matchAll(WORD)) {
+    const start = match.index ?? 0
+    list.push(match[0].toLowerCase())
+    spans.push([start, start + match[0].length])
+  }
+  return { text: list, spans }
+}
+
+/** Every candidate word in order inside one window of at most max(12, 3n)
+ *  source words — a quote with words dropped or skipped — as the shortest such
+ *  [first, last] word span. A lone word locates only when long enough to be
+ *  distinctive. */
+const contained = (source: Words, candidate: readonly string[]): readonly [number, number] | undefined => {
+  const [lead, ...rest] = candidate
+  if (lead === undefined || rest.length === 0 && lead.length < 4) return undefined
+  const limit = Math.max(12, 3 * candidate.length)
+  let best: [number, number] | undefined
+  for (let first = source.text.indexOf(lead); first >= 0; first = source.text.indexOf(lead, first + 1)) {
+    let last = first, missed = false
+    for (const word of rest) {
+      const found = source.text.indexOf(word, last + 1)
+      if (found < 0 || found - first >= limit) { missed = true; break }
+      last = found
+    }
+    if (!missed && (!best || last - first < best[1] - best[0])) best = [first, last]
+  }
+  return best
+}
+
+/** A window of exactly n source words sharing at least four fifths of its words
+ *  with the candidate (multiset Dice, n ≥ 4) — a quote with a word substituted.
+ *  The first such window; a shorter quote is too easily confused to count. */
+const near = (source: Words, candidate: readonly string[]): readonly [number, number] | undefined => {
+  const n = candidate.length
+  if (n < 4) return undefined
+  const count = new Map<string, number>()
+  for (const word of candidate) count.set(word, (count.get(word) ?? 0) + 1)
+  for (let start = 0; start + n <= source.text.length; start++) {
+    const seen = new Map<string, number>()
+    let common = 0
+    for (const word of source.text.slice(start, start + n)) {
+      const times = seen.get(word) ?? 0
+      seen.set(word, times + 1)
+      if (times < (count.get(word) ?? 0)) common++
+    }
+    if (common * 5 >= n * 4) return [start, start + n - 1]
+  }
+  return undefined
+}
+
+/** A sentence ends at . ! ? ; before a space or the end, and at a line that
+ *  opens a list item, a quote or a new paragraph; a wrapped line continues it. */
+const BOUNDARY = /[.!?;](?=\s|$)|\n\s*(?:>|[-*+]\s|\d+[.)]\s)|\n\s*\n/g
+const CLAUSE = /[,;:\n]|—/g
+const SENTENCE_MAX = 240
+
+/** The user's own sentence around a word span — the text a loose hit pins, so
+ *  the author's wording never becomes the rule. A sentence longer than 240
+ *  characters yields the hit's own clauses, cut at the nearest commas. */
+function sentence(text: string, spans: readonly (readonly [number, number])[], first: number, last: number): string {
+  const from = spans[first]?.[0] ?? 0, to = spans[last]?.[1] ?? text.length
+  const marks = [0, ...[...text.matchAll(BOUNDARY)].map((match) => (match.index ?? 0) + match[0].length), text.length]
+  const open = marks.filter((mark) => mark <= from).pop() ?? 0, close = marks.find((mark) => mark >= to) ?? text.length
+  if (close - open <= SENTENCE_MAX) return text.slice(open, close).replace(/^(?:>\s*|[-*+]\s+|\d+[.)]\s+)+/, "").trim()
+  const starts = [...text.slice(open, from).matchAll(CLAUSE)].map((match) => open + (match.index ?? 0) + match[0].length).filter((mark) => from - mark <= SENTENCE_MAX)
+  const start = starts.pop() ?? from
+  const ends = [...text.slice(to, close).matchAll(CLAUSE)].map((match) => to + (match.index ?? 0))
+  return text.slice(start, ends.find((mark) => mark - start <= SENTENCE_MAX) ?? Math.max(to, start)).replace(/^(?:>\s*|[-*+]\s+|\d+[.)]\s+)+/, "").trim()
 }

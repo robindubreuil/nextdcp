@@ -38,6 +38,30 @@ test("memory appends without rewriting previous episodes and reverts follow the 
   assert.deepEqual(resolveMemory(null, records).episodes, [])
 })
 
+test("resolved memory carries the chain's user sources oldest first, complete only when every record brought its own", () => {
+  const e1 = ep("E1", "First summary", ["u1"]), e2 = ep("E2", "Second summary", ["u2"]), e3 = ep("E3", "New branch", ["u3"])
+  const first = { id: "u1", text: "First request." }, second = { id: "u2", text: "Second request." }
+  const records = new Map([
+    ["c1", { ...record("c1", null, e1), users: [first] }],
+    ["c2", { ...record("c2", "c1", e2), users: [second] }],
+    ["c3", record("c3", "c1", e3)],
+  ])
+  const complete = resolveMemory("c2", records)
+  assert.deepEqual(complete.users, [first, second])
+  assert.equal(complete.usersComplete, true)
+  const legacy = resolveMemory("c3", records)
+  assert.deepEqual(legacy.users, [first], "a record without sources adds none and keeps what its ancestors recorded")
+  assert.equal(legacy.usersComplete, false, "the archive read still has something to find")
+  const empty = resolveMemory(null, new Map())
+  assert.deepEqual(empty.users, [])
+  assert.equal(empty.usersComplete, true, "nothing archived, nothing to backfill")
+  // A native record carries its span's sources — the field is present even when empty, so the chain stays complete.
+  const checkpoint = row("native", "compaction", "completed", { summary: "Native summary" })
+  const adopted = adoptNative(checkpoint, "E2", { id: "native", parent: null, rowIDs: ["a1"], archived: true }, undefined, [{ id: "call_q", text: "Human answer." }])
+  assert.deepEqual(resolveMemory("native", new Map([["native", adopted]])).users, [{ id: "call_q", text: "Human answer." }])
+  assert.deepEqual(adoptNative(checkpoint, "E2").users, [])
+})
+
 test("the episode header takes its title from the Title line without repeating it", () => {
   const titled = ep("E1", "Title: Repair search\nUser requests:\n- Find it\nCurrent state and next step:\n- Test it")
   assert.equal(renderMemory([titled]), "## Episode E1 — Repair search\nUser requests:\n- Find it\nCurrent state and next step:\n- Test it")

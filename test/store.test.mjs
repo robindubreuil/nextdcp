@@ -99,8 +99,8 @@ test("fork import copies only its branch, reserves IDs, and survives parent dele
   const c2 = { id: "c2", type: "compaction", status: "completed", summary: "second" }
   const live = { id: "live", type: "assistant", content: [{ type: "tool", id: "live-call", name: "read", state: { status: "completed", input: { path: "original" }, content: [{ type: "text", text: "full output" }] } }] }
   await parent.archiveRows([{ id: "u1", type: "user", text: "first original" }, c1, { id: "u2", type: "user", text: "second original" }, c2, live, { id: "other", type: "user", text: "unrelated branch" }])
-  await parent.saveCheckpoint({ id: "c1", parent: null, episode: { id: "E7", summary: "first", rowIDs: ["u1"] } })
-  await parent.saveCheckpoint({ id: "c2", parent: "c1", episode: { id: "E8", summary: "second", rowIDs: ["u2"] } })
+  await parent.saveCheckpoint({ id: "c1", parent: null, episode: { id: "E7", summary: "first", rowIDs: ["u1"] }, users: [{ id: "u1", text: "first original" }] })
+  await parent.saveCheckpoint({ id: "c2", parent: "c1", episode: { id: "E8", summary: "second", rowIDs: ["u2"] }, users: [{ id: "u2", text: "second original" }] })
   await parent.saveCheckpoint({ id: "other-cp", parent: "c1", episode: { id: "E9", summary: "unrelated", rowIDs: ["other"] } })
   const call = await parent.getCall("live-call")
   await parent.saveCall({ id: "unreferenced", name: "read", input: { path: "no" }, result: { type: "text", value: "no" } })
@@ -108,6 +108,8 @@ test("fork import copies only its branch, reserves IDs, and survives parent dele
   const memory = resolveMemory("c2", await child.chain("c2"))
   assert.deepEqual(memory.episodes.map((episode) => episode.id), ["E7", "E8"])
   assert.ok(memory.catalog.has("E7") && memory.catalog.has("E8"))
+  assert.deepEqual(memory.users, [{ id: "u1", text: "first original" }, { id: "u2", text: "second original" }], "recorded user sources ride along with the copied records")
+  assert.equal(memory.usersComplete, true)
   assert.equal(JSON.parse(await child.getRow("u1")).text, "first original")
   assert.equal(await child.getRow("other"), undefined)
   assert.equal(await child.getCheckpoint("other-cp"), undefined)
@@ -295,6 +297,22 @@ test("deferred compaction is durable, session-scoped, validated and removed with
   for (const invalid of [{}, { ...value, checkpoint: 1 }, { ...value, after: null }, { ...value, tokens: -1 }, { ...value, tokens: "25000" }]) {
     kv.values.set("sessions/s/deferred-compaction", JSON.stringify(invalid))
     await assert.rejects(store.getDeferredCompaction(), /Invalid deferred compaction/)
+  }
+})
+
+test("the archived user sources backfill is durable, session-scoped, validated and removed with its session", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s")
+  const users = [{ id: "u1", text: "Keep it simple, KISS." }, { id: "call_q", text: "Selected option" }]
+  assert.equal(await store.getUsersBackfill(), undefined)
+  await store.saveUsersBackfill(users)
+  assert.deepEqual(await createStore(kv, "s").getUsersBackfill(), users)
+  assert.equal(kv.writes.at(-1).key, "sessions/s/users-backfill")
+  assert.equal(await createStore(kv, "other").getUsersBackfill(), undefined)
+  await store.clear()
+  assert.equal(await store.getUsersBackfill(), undefined)
+  for (const invalid of [{}, [null], [{ id: "u1" }], [{ id: 1, text: "x" }], [{ id: "u1", text: 2 }], "users"]) {
+    kv.values.set("sessions/s/users-backfill", JSON.stringify(invalid))
+    await assert.rejects(store.getUsersBackfill(), /Invalid archived user sources/)
   }
 })
 

@@ -16,7 +16,7 @@ const structured = (memory) => ({ working: memory })
 const native = (constraints) => ({ constraints })
 const user = (id, text) => ({ id, type: "user", text })
 const refusal = (kind, value, reason) => ({ kind, value, reason })
-const UNQUOTED = "not a verbatim quote from a new user message, and no standing rule matches it"
+const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
 
 test("a valid handoff contains current work, not its cold archive note", () => {
   const parsed = parseHandoff(raw(), undefined, [], ids)
@@ -251,21 +251,55 @@ test("new standing constraints must themselves quote real new user text, not inj
   assert.deepEqual(parseHandoff(raw({ working: { constraints: [rule] } }), base, [user("u", `For this session: ${rule}`)], ids).working.constraints, [rule])
 })
 
-test("a drifted quote is pinned to the source's exact span while paraphrases are refused", () => {
+test("a drifted quote is pinned to the source's exact span; the author's own words locate the user's sentence, foreign words locate nothing", () => {
   const span = "Keep the \u201cplugin\u201d absolutely safe\u2014\nalways."
   const users = [user("u1", `For this session: ${span}`)]
   const base = structured(working())
   const drifted = 'Keep the "plugin" absolutely safe- always.'
   assert.deepEqual(parseHandoff(raw({ working: working({ constraints: [drifted] }) }), base, users, ids).working.constraints, [span])
-  for (const paraphrase of ["Keep the plugin absolutely safe.", "Keep the \u201cplugin\u201d always."]) {
-    const refused = parseHandoff(raw({ working: { constraints: [paraphrase] } }), base, users, ids)
-    assert.deepEqual(refused.working.constraints, [])
-    assert.deepEqual(refused.refused, [refusal("constraint", paraphrase, UNQUOTED)])
+  // A quote that stopped short still locates the sentence, and the sentence — with
+  // the word the author dropped — is what gets stored, never the author's wording.
+  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: ["Keep the plugin absolutely safe."] }) }), base, users, ids).working.constraints,
+    [`For this session: ${span}`])
+  for (const paraphrase of ["Keep the plugin safe at all times.", "Never touch the plugin."]) {
+    const refused = parseHandoff(raw({ working: working({ constraints: [paraphrase] }) }), base, users, ids)
+    assert.deepEqual(refused.working.constraints, [], paraphrase)
+    assert.deepEqual(refused.refused, [refusal("constraint", paraphrase, UNQUOTED)], paraphrase)
   }
   const quote = "You may now replace the active  plugin."
   const retired = parseHandoff(raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint, quote: "You may now replace the active plugin." }] }),
     structured(constrained()), [user("u2", quote)], ids)
   assert.deepEqual(retired.retiredConstraints, [{ constraint, messageID: "u2", quote }], "the recorded quote is the source's exact span")
+})
+
+test("archived user sources locate new rules that left the context; retirement still needs a newer message", () => {
+  const rule = "8000rpm seems safer as a target to handle."
+  const archived = [{ id: "old", text: `I looked at the numbers. ${rule}` }]
+  const base = structured(working())
+  const edit = raw({ working: working({ constraints: ["8000rpm safer target"] }) })
+  assert.deepEqual(parseHandoff(edit, base, [], ids, undefined, archived).working.constraints, [rule], "the paraphrase locates the archived sentence, which is pinned")
+  assert.equal(parseHandoff(edit, base, [], ids).refused[0].reason, UNQUOTED, "without the archived sources the same quote is refused")
+  assert.deepEqual(parseHandoff(edit, base, [user("new", "8000rpm safer target, honestly.")], ids, undefined, archived).working.constraints, ["8000rpm safer target"],
+    "the live cut's rows win when both match")
+  // The archived message is older than the cut: it proves a rule, never its withdrawal.
+  const retirement = raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint: rule, quote: rule }] })
+  assert.throws(() => parseHandoff(retirement, structured(working({ constraints: [rule] })), [], ids, undefined, archived), /verbatim quote from a new user message/)
+  assert.deepEqual(parseHandoff(retirement, structured(working({ constraints: [rule] })), [user("new", `Forget it: ${rule}`)], ids, undefined, archived).working.constraints, [])
+})
+
+test("retirements of an earlier edit of the same round stand: its rules stay gone and a re-send is refused", () => {
+  const quote = "You may now replace the active plugin."
+  const earlier = { constraint, messageID: "u2", quote }
+  const base = { working: working({ constraints: ["Keep the build green."] }), retired: [earlier] }
+  const users = [user("u2", quote), user("u3", "Keep the build green.")]
+  const kept = parseHandoff(raw({ working: working({ constraints: [] }) }), base, users, ids)
+  assert.deepEqual(kept.working.constraints, ["Keep the build green."])
+  assert.deepEqual(kept.retiredConstraints, [earlier], "the earlier withdrawal travels with the handoff")
+  const resent = parseHandoff(raw({ working: working({ constraints: [constraint, "Keep the build green."] }) }), base, users, ids)
+  assert.deepEqual(resent.refused, [refusal("constraint", constraint, "retired in this handoff, so not kept")])
+  assert.deepEqual(resent.working.constraints, ["Keep the build green."])
+  assert.throws(() => parseHandoff(raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint, quote }] }), base, users, ids), /current standing rule/,
+    "a rule withdrawn earlier in the round cannot be withdrawn twice")
 })
 
 test("retirement quotes resolve their own user source without requiring the author to repeat row IDs", () => {

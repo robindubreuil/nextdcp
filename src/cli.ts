@@ -1,28 +1,35 @@
 #!/usr/bin/env node
 // ocq — read-only inspector for the local OpenCode session database.
 //
-//   ocq sessions [--sort date|tokens|cost] [--grep TEXT] [--limit N | --all] [--json]
+//   ocq sessions [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 //   ocq messages <session> [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-//   ocq show <session> [seq] [--part N] [--max-chars N] [--json]
+//   ocq calls    <session> [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq show     <session> [seq] [--part N] [--max-chars N] [--json]
 //
 // Complements nextdcp's curated recall archive with raw facts straight from
 // the live database. Strictly read-only: sqlite opens the file with
 // readOnly and no code path here writes, creates or moves anything.
+//
+// Assistant parts moved to session_part on 2026-11-25; older rows keep them
+// inline in the message JSON. Both are read alike, so every message is
+// handled in the host's row shape: its JSON with `content` re-attached.
 
 import { existsSync } from "node:fs"
 import { object } from "./guards.ts"
 import { durableTokens } from "./estimate.ts"
-import { tokens } from "./tokens.ts"
+import { partTokens, tokens, type Part } from "./tokens.ts"
 import { defaultDatabase } from "./host.ts"
 import type { Row } from "./memory.ts"
+import { rowCalls } from "./store.ts"
 
 const PROGRAM = "ocq"
 
 const USAGE = `ocq — read-only inspector for the local OpenCode session database
 
 usage:
-  ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--limit N | --all] [--json]
+  ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
   ocq messages  <session> [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq calls     <session> [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
   ocq show      <session> [seq] [--part N] [--max-chars N] [--json]
 
   <session>  a full or shortened ses_ id, or a slug prefix
@@ -30,7 +37,11 @@ usage:
 
 The database is only ever opened read-only. EST figures are nextdcp's
 chars/4 estimator, not provider counts — providers do not store
-per-message usage in the database.`
+per-message usage in the database. Assistant parts live in session_part
+for current rows and inline in the message JSON for older ones; both are
+shown the same way. 'ocq calls' lists tool calls — filter by --name to
+follow one tool across a session, then 'ocq show <session> <seq> --part N'
+for a call's full input and output.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -39,7 +50,7 @@ function fail(message: string): never {
 
 // --- arguments -----------------------------------------------------------------
 
-const VALUE_OPTIONS = new Set(["db", "sort", "grep", "limit", "type", "seq", "part", "max-chars"])
+const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "part", "max-chars"])
 const FLAG_OPTIONS = new Set(["all", "json", "help"])
 
 type Options = Record<string, string | true>
@@ -89,6 +100,30 @@ function bounded<T>(rows: readonly T[], total: number, options: Options): readon
   if (limit < 1) fail("--limit expects a positive integer")
   if (rows.length > limit) console.error(`${PROGRAM}: showing ${limit} of ${total} — pass --all or --limit N`)
   return rows.slice(0, limit)
+}
+
+/** A comma-separated list option; empty entries are ignored, an empty list fails. */
+function list(options: Options, name: string): string[] | undefined {
+  const raw = value(options, name)
+  if (raw === undefined) return undefined
+  const entries = raw.split(",").map((entry) => entry.trim()).filter(Boolean)
+  if (!entries.length) fail(`--${name} expects a comma-separated list, got "${raw}"`)
+  return entries
+}
+
+/** Every placeholder is numbered, so a fixed ?1 session parameter and the
+ *  filters that follow never renumber each other. */
+function binder(params: SQLInputValue[]) {
+  return (entry: SQLInputValue) => { params.push(entry); return `?${params.length}` }
+}
+
+/** --seq A, A:B, :B or A: → SQL conditions and their parameters. */
+function seqFilter(options: Options, where: string[], bind: ReturnType<typeof binder>) {
+  const range = value(options, "seq")
+  if (range !== undefined && !/^\d*(?::\d*)?$/.test(range)) fail(`--seq expects A, A:B, :B or A:, got "${range}"`)
+  const [from, to] = (range?.split(":") ?? []).map((part) => (part === "" || part === undefined ? undefined : Number(part)))
+  if (from !== undefined) where.push(`seq >= ${bind(from)}`)
+  if (to !== undefined) where.push(`seq <= ${bind(to)}`)
 }
 
 // --- formatting ----------------------------------------------------------------
@@ -184,19 +219,35 @@ const ORDERS = {
   cost: "IFNULL(cost,0) DESC",
 } as const
 
+// A tool by name across both storage eras, as a condition on session_v2 alias s
+// and as a call count; P is the bound placeholder of the name.
+const TOOL_IN_SESSIONS = (p: string) => `s.id IN (SELECT session_id FROM session_part WHERE type = 'tool' AND json_extract(data, '$.name') = ${p})
+    OR s.id IN (SELECT m.session_id FROM session_message m, json_each(m.data, '$.content') j
+                WHERE json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${p})`
+const TOOL_COUNT = (p: string) => `(SELECT COUNT(*) FROM session_part p WHERE p.session_id = s.id AND p.type = 'tool' AND json_extract(p.data, '$.name') = ${p})
+    + (SELECT COUNT(*) FROM session_message m, json_each(m.data, '$.content') j
+       WHERE m.session_id = s.id AND json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${p})`
+
 function sessionsCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length) fail(`sessions takes no arguments (got ${args.map((a) => `"${a}"`).join(", ")})`)
   const sort = value(options, "sort") ?? "date"
   if (!Object.hasOwn(ORDERS, sort)) fail(`--sort expects date, tokens or cost, got "${sort}"`)
+  const conditions: string[] = [], params: SQLInputValue[] = [], bind = binder(params)
   const grep = value(options, "grep")
-  const where = grep === undefined ? "" : "WHERE title LIKE ?1 ESCAPE '\\' OR slug LIKE ?1 ESCAPE '\\'"
-  const params = grep === undefined ? [] : [`%${escapeLike(grep)}%`]
+  if (grep !== undefined) {
+    conditions.push(`(title LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\' OR slug LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\')`)
+  }
+  const tool = value(options, "tool")
+  const placeholder = tool === undefined ? "" : bind(tool)
+  if (tool !== undefined) conditions.push(`(${TOOL_IN_SESSIONS(placeholder)})`)
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""
   const rows = database
     .prepare(`SELECT id, slug, title, directory, cost, tokens_input, tokens_output, tokens_reasoning,
                      tokens_cache_read, tokens_cache_write, time_created, time_updated,
                      (SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id) AS msgs
+                     ${tool === undefined ? "" : `, ${TOOL_COUNT(placeholder)} AS calls`}
               FROM session_v2 s ${where} ORDER BY ${ORDERS[sort as keyof typeof ORDERS]}`)
-    .all(...params) as unknown as SessionRow[]
+    .all(...params) as unknown as (SessionRow & { calls?: number })[]
   const total = rows.length
   const limited = bounded(rows, total, options)
   const now = Date.now()
@@ -207,6 +258,7 @@ function sessionsCommand(args: readonly string[], options: Options, database: Da
       title: row.title,
       directory: row.directory,
       messages: row.msgs,
+      ...(tool === undefined ? {} : { calls: row.calls ?? 0 }),
       cost: numeric(row.cost) ?? null,
       tokens: {
         input: numeric(row.tokens_input) ?? null, output: numeric(row.tokens_output) ?? null,
@@ -219,12 +271,14 @@ function sessionsCommand(args: readonly string[], options: Options, database: Da
     })), null, 2))
     return
   }
+  const calls = tool === undefined ? [] : ["CALLS"]
   printTable(
-    ["ID", "TITLE", "MSGS", "IN", "OUT", "RSN", "RD", "COST", "UPDATED"],
+    ["ID", "TITLE", "MSGS", ...calls, "IN", "OUT", "RSN", "RD", "COST", "UPDATED"],
     limited.map((row) => [
       row.id.slice(0, 13),
       clip(oneline(row.title) || row.slug || row.id, 40).body,
       String(row.msgs),
+      ...(tool === undefined ? [] : [String(row.calls ?? 0)]),
       compact(numeric(row.tokens_input) ?? 0),
       compact(numeric(row.tokens_output) ?? 0),
       compact(numeric(row.tokens_reasoning) ?? 0),
@@ -232,7 +286,7 @@ function sessionsCommand(args: readonly string[], options: Options, database: Da
       money(numeric(row.cost) ?? 0),
       since(numeric(row.time_updated), now),
     ]),
-    [false, false, true, true, true, true, true, true, true],
+    [false, false, true, ...calls.map(() => true), true, true, true, true, true, true],
   )
 }
 
@@ -240,14 +294,15 @@ function sessionsCommand(args: readonly string[], options: Options, database: Da
 
 const compactJson = (input: unknown) => JSON.stringify(input) ?? "undefined"
 
-type MessageRow = { seq: number; type: string; time_created: unknown; data: unknown }
+type StoredMessage = { id: string; seq: number; type: string; time_created: number; data: unknown }
 
-type MessageData = {
-  time?: { created?: unknown; firstToken?: unknown; streamed?: unknown; completed?: unknown }
-  agent?: unknown
-  model?: { id?: unknown; providerID?: unknown; variant?: unknown }
-  content?: unknown
-  text?: unknown
+/** One message in the shape the host hands rows to the plugin: its stored JSON
+ *  with the assistant parts attached — session_part rows for current messages,
+ *  the inline content of rows written before the host split the table. */
+type Message = {
+  readonly seq: number; readonly type: string; readonly time_created: number
+  readonly data: Record<string, unknown>
+  readonly content: readonly unknown[]
 }
 
 const rawJson = (input: unknown): unknown => {
@@ -255,32 +310,52 @@ const rawJson = (input: unknown): unknown => {
   try { return JSON.parse(input) } catch { return undefined }
 }
 
-function parseData(raw: unknown): MessageData {
-  const source = rawJson(raw)
-  if (!object(source)) return {}
-  const time = object(source.time) ? source.time : {}
-  return {
-    time: { created: time.created, firstToken: time.firstToken, streamed: time.streamed, completed: time.completed },
-    agent: source.agent, model: object(source.model) ? source.model : undefined, content: source.content, text: source.text,
+function reader(database: Database) {
+  const parts = database.prepare("SELECT data FROM session_part WHERE message_id = ?1 ORDER BY ordinal")
+  return (stored: StoredMessage): Message => {
+    const parsed = rawJson(stored.data), data = object(parsed) ? parsed : {}
+    const detached = (parts.all(stored.id) as { data: unknown }[]).map((part) => rawJson(part.data))
+    if (detached.length) return { seq: stored.seq, type: stored.type, time_created: stored.time_created, data: { ...data, content: detached }, content: detached }
+    const content = Array.isArray(data.content) ? data.content : []
+    return { seq: stored.seq, type: stored.type, time_created: stored.time_created, data, content }
   }
 }
 
-function modelLabel(model: MessageData["model"]): string | null {
-  if (!model || typeof model.id !== "string") return null
-  return model.variant === undefined || typeof model.variant !== "string" || model.variant === "" ? model.id : `${model.id}#${model.variant}`
+type MessageData = {
+  time?: { created?: unknown; firstToken?: unknown; streamed?: unknown; completed?: unknown }
+  agent?: unknown
+  model?: { id?: unknown; providerID?: unknown; variant?: unknown }
 }
 
-/** The plugin's own estimator over the stored row shape, for parity with live metering. */
-function estimate(type: string, raw: unknown): number {
-  const source = rawJson(raw)
-  const data = parseData(source)
-  let total = durableTokens([{ type, content: data.content, text: data.text } as unknown as Row])
-  if (type === "compaction" && object(source)) {
-    if (typeof source.summary === "string") total += tokens(source.summary)
-    const metadata = object(source.metadata) && typeof source.metadata.recent === "string" ? source.metadata.recent : undefined
-    if (metadata !== undefined) total += tokens(metadata)
+const messageData = (message: Message): MessageData => {
+  const { data } = message
+  return { time: object(data.time) ? data.time : {}, agent: data.agent, model: object(data.model) ? data.model : undefined }
+}
+
+const modelLabel = (model: MessageData["model"]): string | null =>
+  !model || typeof model.id !== "string" ? null
+    : typeof model.variant === "string" && model.variant !== "" ? `${model.id}#${model.variant}` : model.id
+
+/** The plugin's own estimator over the host row shape, for parity with live metering. */
+function estimate(message: Message): number {
+  let total = durableTokens([{ ...message.data, type: message.type, content: message.content } as unknown as Row])
+  const { data } = message
+  if (message.type === "compaction") {
+    if (typeof data.summary === "string") total += tokens(data.summary)
+    const metadata = object(data.metadata) ? data.metadata : undefined
+    if (metadata !== undefined && typeof metadata.recent === "string") total += tokens(metadata.recent)
   }
   return total
+}
+
+/** One line of what a message says: its text and the tools it called, or a
+ *  compaction's summary. */
+function preview(message: Message): string {
+  const { data } = message
+  if (message.type !== "assistant") return typeof data.summary === "string" ? data.summary : typeof data.text === "string" ? data.text : ""
+  const texts = message.content.flatMap((part) => object(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [])
+  const names = message.content.flatMap((part) => object(part) && part.type === "tool" && typeof part.name === "string" ? [part.name] : [])
+  return [texts.join(" "), names.length ? `[${names.join(",")}]` : ""].filter(Boolean).join(" ")
 }
 
 function timings(data: MessageData): { ttft: number | undefined; stream: number | undefined } {
@@ -294,49 +369,112 @@ function timings(data: MessageData): { ttft: number | undefined; stream: number 
 }
 
 function messagesCommand(args: readonly string[], options: Options, database: Database) {
-  if (args.length !== 1) fail(`messages takes exactly one session reference`)
+  if (args.length !== 1) fail("messages takes exactly one session reference")
   const id = resolveSession(database, args[0]!)
-  const where = ["session_id = ?1"], params: SQLInputValue[] = [id]
-  const types = value(options, "type")?.split(",").map((entry) => entry.trim()).filter(Boolean)
-  if (types !== undefined) {
-    if (!types.length) fail(`--type expects a comma-separated list, got "${value(options, "type")}"`)
-    where.push(`type IN (${types.map(() => "?").join(",")})`)
-    params.push(...types)
-  }
-  const range = value(options, "seq")
-  if (range !== undefined && !/^\d*(?::\d*)?$/.test(range)) fail(`--seq expects A, A:B, :B or A:, got "${range}"`)
-  const [from, to] = (range?.split(":") ?? []).map((part) => (part === "" || part === undefined ? undefined : Number(part)))
-  if (from !== undefined) { where.push("seq >= ?"); params.push(from) }
-  if (to !== undefined) { where.push("seq <= ?"); params.push(to) }
-  const rows = database
-    .prepare(`SELECT seq, type, time_created, data FROM session_message WHERE ${where.join(" AND ")} ORDER BY seq`)
-    .all(...params) as MessageRow[]
-  const limited = bounded(rows, rows.length, options)
+  const where = ["session_id = ?1"], params: SQLInputValue[] = [id], bind = binder(params)
+  const types = list(options, "type")
+  if (types !== undefined) where.push(`type IN (${types.map((entry) => bind(entry)).join(",")})`)
+  seqFilter(options, where, bind)
+  const stored = database
+    .prepare(`SELECT id, seq, type, time_created, data FROM session_message WHERE ${where.join(" AND ")} ORDER BY seq`)
+    .all(...params) as unknown as StoredMessage[]
+  const limited = bounded(stored, stored.length, options)
+  const read = reader(database)
   const view = limited.map((row) => {
-    const data = parseData(row.data)
-    return { row, data, parts: Array.isArray(data.content) ? data.content.length : null, timings: timings(data), est: estimate(row.type, row.data) }
+    const message = read(row), data = messageData(message)
+    return { message, data, parts: message.type === "assistant" ? message.content.length : null, timing: timings(data), est: estimate(message) }
   })
   if (options.json === true) {
-    console.log(JSON.stringify(view.map(({ row, data, parts, timings: timing, est }) => ({
-      seq: row.seq, type: row.type,
+    console.log(JSON.stringify(view.map(({ message, data, parts, timing, est }) => ({
+      seq: message.seq, type: message.type,
       agent: typeof data.agent === "string" ? data.agent : null,
       model: data.model ?? null,
-      parts, estTokens: est,
+      parts, estTokens: est, preview: clip(oneline(preview(message)), 60).body,
       ttftMs: timing.ttft ?? null, streamMs: timing.stream ?? null,
-      created: numeric(row.time_created) ?? null,
+      created: numeric(message.time_created) ?? null,
     })), null, 2))
     return
   }
   printTable(
-    ["SEQ", "TYPE", "AGENT", "MODEL", "PARTS", "EST", "TTFT", "STREAM"],
-    view.map(({ row, data, parts, timings: timing, est }) => [
-      String(row.seq), row.type,
+    ["SEQ", "TYPE", "AGENT", "MODEL", "PARTS", "EST", "TTFT", "STREAM", "PREVIEW"],
+    view.map(({ message, data, parts, timing, est }) => [
+      String(message.seq), message.type,
       typeof data.agent === "string" ? data.agent : "-",
       modelLabel(data.model) ?? "-",
       parts === null ? "-" : String(parts),
       compact(est), duration(timing.ttft), duration(timing.stream),
+      clip(oneline(preview(message)), 60).body,
     ]),
-    [true, false, false, false, true, true, true, true],
+    [true, false, false, false, true, true, true, true, false],
+  )
+}
+
+// --- calls ----------------------------------------------------------------------
+
+// Tool calls of one session across both storage eras: session_part rows, and
+// the inline content of assistant rows written before the host split the table.
+// ?1 is the session id; name and status are extracted so the filters run in
+// SQL without loading the calls' payloads.
+const CALLS = `SELECT m.seq, p.ordinal, p.time_created, p.time_updated, p.data,
+       json_extract(p.data, '$.name') AS name, json_extract(p.data, '$.state.status') AS status
+     FROM session_part p JOIN session_message m ON m.id = p.message_id
+     WHERE m.session_id = ?1 AND p.type = 'tool'
+     UNION ALL
+     SELECT m.seq, j.key, m.time_created, m.time_updated, j.value,
+       json_extract(j.value, '$.name'), json_extract(j.value, '$.state.status')
+     FROM session_message m, json_each(m.data, '$.content') j
+     WHERE m.session_id = ?1 AND m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'`
+
+type CallRow = { seq: number; ordinal: number; time_created: number; time_updated: number; data: unknown; name: unknown; status: unknown }
+
+type Call = {
+  seq: number; ordinal: number; id: string | null; name: string; status: string; ms: number
+  input: unknown; output: unknown; error: unknown; inTokens: number; outTokens: number; created: number
+}
+
+/** Metered as the plugin meters a row: the arguments as a tool call, the result
+ *  as the host converts it for the provider. A running call has no result yet. */
+function toCall(row: CallRow): Call {
+  const parsed = rawJson(row.data), part = object(parsed) ? parsed : {}
+  const state = object(part.state) ? part.state : {}
+  const call = rowCalls({ id: "", type: "assistant", content: [part] })[0]
+  const name = typeof part.name === "string" ? part.name : "?"
+  return {
+    seq: row.seq, ordinal: row.ordinal, id: typeof part.id === "string" ? part.id : null, name,
+    status: typeof row.status === "string" ? row.status : "?",
+    ms: row.time_updated - row.time_created, created: row.time_created,
+    input: state.input ?? null, output: state.content ?? null, error: state.error ?? null,
+    inTokens: partTokens({ type: "tool-call", name, input: state.input } as Part),
+    outTokens: call ? partTokens({ type: "tool-result", ...call } as Part) : 0,
+  }
+}
+
+function callsCommand(args: readonly string[], options: Options, database: Database) {
+  if (args.length !== 1) fail("calls takes exactly one session reference")
+  const id = resolveSession(database, args[0]!)
+  const where: string[] = [], params: SQLInputValue[] = [id], bind = binder(params)
+  for (const [option, column] of [["name", "name"], ["status", "status"]] as const) {
+    const entries = list(options, option)
+    if (entries !== undefined) where.push(`${column} IN (${entries.map((entry) => bind(entry)).join(",")})`)
+  }
+  const grep = value(options, "grep")
+  if (grep !== undefined) where.push(`data LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\'`)
+  seqFilter(options, where, bind)
+  const rows = database
+    .prepare(`SELECT * FROM (${CALLS}) ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq, ordinal`)
+    .all(...params) as unknown as CallRow[]
+  const calls = bounded(rows, rows.length, options).map(toCall)
+  if (options.json === true) {
+    console.log(JSON.stringify(calls, null, 2))
+    return
+  }
+  printTable(
+    ["SEQ", "ORD", "NAME", "STATUS", "MS", "IN", "OUT", "INPUT"],
+    calls.map((call) => [
+      String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
+      compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body,
+    ]),
+    [true, true, false, false, true, true, true, false],
   )
 }
 
@@ -365,15 +503,16 @@ function partBlock(part: unknown, index: number): Block {
   return { label: `#${index} ${typeof part.type === "string" ? part.type : "?"}`, body: compactJson(part) }
 }
 
-/** Blocks over the raw stored object — summary and compaction metadata included. */
-function blocksFor(source: Record<string, unknown>): Block[] {
+/** Blocks over the stored object — summary and compaction metadata included. */
+function blocksFor(message: Message): Block[] {
+  const { data } = message
   const blocks: Block[] = []
-  if (Array.isArray(source.content)) source.content.forEach((part, index) => blocks.push(partBlock(part, index)))
-  else if (typeof source.text === "string") blocks.push({ label: "text", body: source.text })
-  if (typeof source.summary === "string") blocks.push({ label: "summary", body: source.summary })
-  const metadata = object(source.metadata) ? source.metadata : undefined
+  if (message.content.length) message.content.forEach((part, index) => blocks.push(partBlock(part, index)))
+  else if (typeof data.text === "string") blocks.push({ label: "text", body: data.text })
+  if (typeof data.summary === "string") blocks.push({ label: "summary", body: data.summary })
+  const metadata = object(data.metadata) ? data.metadata : undefined
   if (metadata !== undefined && typeof metadata.recent === "string") blocks.push({ label: "recent", body: metadata.recent })
-  if (!blocks.length) blocks.push({ label: "data", body: compactJson(source) })
+  if (!blocks.length) blocks.push({ label: "data", body: compactJson(data) })
   return blocks
 }
 
@@ -382,40 +521,40 @@ function showCommand(args: readonly string[], options: Options, database: Databa
   const [reference, seq] = args
   if (seq !== undefined && !/^\d+$/.test(seq)) fail(`seq must be a non-negative integer, got "${seq}"`)
   const id = resolveSession(database, reference!)
-  const selector = "SELECT seq, type, time_created, data FROM session_message WHERE session_id = ?1"
+  const selector = "SELECT id, seq, type, time_created, data FROM session_message WHERE session_id = ?1"
   const row = seq !== undefined
-    ? database.prepare(`${selector} AND seq = ?2`).get(id, Number(seq)) as MessageRow | undefined
-    : database.prepare(`${selector} ORDER BY seq DESC LIMIT 1`).get(id) as MessageRow | undefined
+    ? database.prepare(`${selector} AND seq = ?2`).get(id, Number(seq)) as StoredMessage | undefined
+    : database.prepare(`${selector} ORDER BY seq DESC LIMIT 1`).get(id) as StoredMessage | undefined
   if (!row) fail(`no ${seq !== undefined ? `message ${seq} ` : "messages "}in ${id}`)
-  const source = rawJson(row.data)
-  const data = parseData(source)
+  const message = reader(database)(row)
+  const data = messageData(message)
   const part = count(options, "part")
+  const { content } = message
   if (options.json === true) {
-    // Raw fidelity: the stored JSON exactly as it lies in the database.
-    const content = object(source) && Array.isArray(source.content) ? source.content : undefined
-    const output = part === undefined ? source
-      : content === undefined ? fail(`--part ${part}: this message has no parts array (its text is shown directly)`)
-        : part < content.length ? content[part] : fail(`--part ${part}: this message has ${content.length} parts`)
-    console.log(JSON.stringify(output ?? row.data, null, 2))
+    // Raw fidelity: the stored JSON as it lies in the database, with parts
+    // re-attached from session_part where the host keeps them.
+    console.log(JSON.stringify(part === undefined ? message.data
+      : content.length === 0 ? fail(`--part ${part}: this message has no parts array (its text is shown directly)`)
+      : part < content.length ? content[part] : fail(`--part ${part}: this message has ${content.length} parts`), null, 2))
     return
   }
   const maxChars = count(options, "max-chars") ?? 600
   if (maxChars < 1) fail("--max-chars expects a positive integer")
   const timing = timings(data), model = modelLabel(data.model)
-  const created = numeric(row.time_created) ?? numeric(data.time?.created)
+  const created = numeric(message.time_created) ?? numeric(data.time?.created)
   console.log([
-    id, `#${row.seq}`, row.type,
+    id, `#${message.seq}`, message.type,
     typeof data.agent === "string" ? data.agent : "-",
     model ?? "-",
     created === undefined ? "-" : new Date(created).toISOString().slice(0, 19) + "Z",
     `ttft ${duration(timing.ttft)}`,
     `stream ${duration(timing.stream)}`,
-    `est ${compact(estimate(row.type, row.data))}`,
+    `est ${compact(estimate(message))}`,
   ].join("  "))
-  const blocks = blocksFor(object(source) ? source : {})
+  const blocks = blocksFor(message)
   if (part !== undefined) {
-    if (!Array.isArray(data.content)) fail(`--part ${part}: this message has no parts array (its text is shown directly)`)
-    if (part >= blocks.length) fail(`--part ${part}: this message has ${blocks.length} parts`)
+    if (!content.length) fail(`--part ${part}: this message has no parts array (its text is shown directly)`)
+    if (part >= content.length) fail(`--part ${part}: this message has ${content.length} parts`)
   }
   for (const block of part === undefined ? blocks : [blocks[part]!]) {
     console.log(block.label)
@@ -437,11 +576,13 @@ const { options, positionals } = parseArgs(process.argv.slice(2))
 if (options.help === true) { console.log(USAGE); process.exit(0) }
 const [command = "", ...args] = positionals
 const commands: Record<string, (args: readonly string[], options: Options, database: Database) => void> = {
-  sessions: sessionsCommand, messages: messagesCommand, show: showCommand,
+  sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, show: showCommand,
 }
 const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
-const specific: readonly string[] = { sessions: ["sort", "grep"], messages: ["type", "seq"], show: ["part", "max-chars"] }[command]!
+const specific: readonly string[] = {
+  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq"], show: ["part", "max-chars"],
+}[command]!
 for (const name of Object.keys(options)) {
   if (name !== "db" && name !== "limit" && name !== "all" && name !== "json" && !specific.includes(name)) {
     fail(`--${name} is not valid for ${command} (see ${PROGRAM} --help)`)

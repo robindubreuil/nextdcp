@@ -5,7 +5,9 @@ import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { tokens } from "../src/tokens.ts"
 
 test("always-present tool instructions stay small without hiding recall addressing or checkpoint modes", () => {
-  assert.ok(tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) <= 900)
+  // 0.23.0: admission now covers archived sources and a same-round re-stage, so the
+  // descriptions grew past 900; the cap only guards against runaway growth.
+  assert.ok(tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) <= 1000)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -17,6 +19,12 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /'Title: <name>' first line/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /never to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /finish your reply|steered by it/, "this wording made models end their turn after a staged checkpoint")
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round re-stages on top of the earlier edit/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /each a quote in the user's own words, new or archived/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
+  assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
+  assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
+  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "One sentence.")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /send archive \('Title: <name>' first line[^)]*; optional\) and only the changed working fields; omissions carry forward/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /constraints takes only NEW standing user rules.*standing rules persist unresent, unproven entries are dropped and reported/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens: no history, finished work, re-injected instructions, or detail that files or recall restore/)
@@ -24,12 +32,17 @@ test("always-present tool instructions stay small without hiding recall addressi
 })
 
 test("the compactor is asked for continuation state, never a quota-filling recap", () => {
-  assert.ok(tokens(WORKING_PROMPT) <= 600)
+  assert.ok(tokens(WORKING_PROMPT) <= 700)
   assert.match(WORKING_PROMPT, /pins each quote to its exact source span/)
   assert.match(WORKING_PROMPT, /verbatim|exact quotes/)
   assert.match(WORKING_PROMPT, /task.*state\/next|state\/next.*task/i)
   assert.match(WORKING_PROMPT, /next decision|next action/)
   assert.match(WORKING_PROMPT, /label every unverified claim or inference unverified — later turns take state as truth/)
+  // The pollution guard: executable steps, one-sentence objective, UNVERIFIED approaches, paths for reference detail.
+  assert.match(WORKING_PROMPT, /objective: one sentence\. next: executable steps only/)
+  assert.match(WORKING_PROMPT, /unsettled approach is state marked UNVERIFIED, its check the first next step/)
+  assert.match(WORKING_PROMPT, /Reference detail .* is its path, not a copy/)
+  assert.match(WORKING_PROMPT, /archived earlier messages count too/)
   const value = workingPrompt({ through: "E2", budget: 2000, archives: ["E1", "E2"] }, undefined, true)
   assert.match(value, /not a quota/)
   assert.doesNotMatch(value, /"users"|"previous"/)

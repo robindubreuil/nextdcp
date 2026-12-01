@@ -12,7 +12,7 @@ const edit = (fields = {}) => ({ archive: "Title: Direct edit\nVerified progress
 const base = { working }
 const native = { constraints: working.constraints }
 const refusal = (kind, value, reason) => ({ kind, value, reason })
-const UNQUOTED = "not a verbatim quote from a new user message, and no standing rule matches it"
+const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
 const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it/
 const pub = { messageID: "a2", id: "checkpoint-1" }
 const own = () => ({ id: pub.messageID, type: "assistant", content: [{ type: "text", text: "At a safe boundary." },
@@ -185,6 +185,16 @@ test("a main edit's quote is a locator pinned to the exact user span", () => {
   const span = "Keep the \u201cplugin\u201d safe."
   const parsed = parseCheckpoint(edit({ constraints: ['Keep the "plugin" safe.'] }), base, [user("u1", `Note: ${span}`)], ids)
   assert.deepEqual(parsed.working.constraints, [...working.constraints, span])
+})
+
+test("a main edit's rule may quote an archived user source, pinned to its sentence; a retirement may not", () => {
+  const rule = "8000rpm seems safer as a target to handle."
+  const archived = [{ id: "old", text: `I looked at the numbers. ${rule}` }]
+  const input = edit({ constraints: ["8000rpm safer target"] })
+  assert.deepEqual(parseCheckpoint(input, base, [user("u", "Continue.")], ids, undefined, archived).working.constraints, [...working.constraints, rule])
+  assert.deepEqual(parseCheckpoint(input, base, [], ids).refused, [refusal("constraint", "8000rpm safer target", UNQUOTED)], "without the archive the same quote is refused")
+  const retirement = { ...edit(), retire: [{ constraint: working.constraints[0], quote: rule }] }
+  assert.throws(() => parseCheckpoint(retirement, base, [], ids, undefined, archived), /verbatim quote.*new user/)
 })
 
 test("semantic fences include structured human answers, even if the rendered question result is unchanged", () => {

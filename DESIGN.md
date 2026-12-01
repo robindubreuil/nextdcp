@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.16**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.23**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -74,7 +74,8 @@ sessions/<sessionID>/
   rows/<rowID>                  original persisted row as compact JSON
   calls/<callID>                complete tool input/result, first original wins
   pending/<checkpointID>        parent, ordered row IDs, archive status, reserved E ID
-  checkpoints/<checkpointID>    parent, episode note, author, working state or native summary
+  checkpoints/<checkpointID>    parent, episode note, author, working state or native summary, the span's user sources
+  users-backfill                archived user sources from before checkpoints recorded theirs; written once, on demand
   episode-counter               monotonic E<n> allocation
   deferred-compaction           branch-specific next-prompt marker
   gate-stats                    advisory telemetry only
@@ -146,11 +147,12 @@ of a readable episode chain.
 including earlier main-authored edits, not a frozen compactor seed. Omitted fields
 carry forward; present lists replace their predecessors. Standing constraints
 remain protected until explicitly retired with new-user evidence. Each rule the
-author sends is judged on its own (section 4): a verbatim quote from actual new
-user text is added, a re-send of standing rules changes nothing, and anything
-else is dropped and named. The submitted quote is only a locator — the validator
-pins and stores the exact source span, so unchecked paraphrases cannot become
-protected entries. No additional model-authored provenance envelope is needed. A
+author sends is judged on its own (section 4): a quote located in user text — the
+new cut's rows or the user sources archived along the checkpoint chain — is
+added, a re-send of standing rules changes nothing, and anything else is dropped
+and named. The submitted quote is only a locator — the validator pins and stores
+the user's own source span, so unchecked paraphrases cannot become protected
+entries. No additional model-authored provenance envelope is needed. A
 short cold note may accompany each direct edit; there is no appended notes log.
 
 Validate the merged edit before admission. Without structured prior state, only
@@ -158,7 +160,14 @@ the objective is required; the other fields start empty, or `{}` requests
 compactor seeding. `{}` always chooses generation. No obsolete `keep` input or
 once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
-merged state is measured against a soft size target.
+merged state is measured against a soft size target. The result carries a
+digest of what the edit became — item counts, estimated size, each admitted
+rule with the text pinned to the user's words — and, past the target, the
+request to move reference detail into a file and keep its path. The prompt and
+the input schema ask for the same discipline: a one-sentence objective, `next`
+items that are executable steps at named places, an unsettled approach as a
+`state` item marked `UNVERIFIED` with the check that would settle it first in
+`next`.
 
 Each context build captures ordered semantic row hashes: user/injected/media
 evidence, assistant text/tool inputs/results/errors, structured human question
@@ -178,8 +187,11 @@ Revalidate with the same parser at the cut; an entry that revalidation refuses i
 dropped and disclosed. A missing observation, changed evidence inside the span or
 a changed base selects compactor regeneration, never a stale commit.
 
-The staging claim is synchronous within the call: concurrent duplicates share it
-and cannot replace its edit. A staging whose boundary left the cycle — cut over,
+The staging claim is synchronous within the call: a concurrent duplicate of the
+same publication shares it. A later call in the same round re-stages instead of
+being turned away: the boundary moves to that call, omitted fields carry forward
+from the state the earlier edit staged, its archive note survives an edit without
+one, and its retirements stand. A staging whose boundary left the cycle — cut over,
 or gone from the transcript once its round ended — is no staging and blocks
 nothing; a refused apply clears it explicitly. Uncommitted proposals and evidence
 hashes are in-memory only, so reload safely regenerates. Committed working state
@@ -210,7 +222,10 @@ make its own request afterward; it is outside this plugin attempt bound.
 Main-model generation uses `ctx.session.generate`, preserving native request
 projection and media handling. Its checkpoint and user text are already in that
 context: the prompt does not copy them again or add a user-snippet directory.
-Retirement quotes resolve to durable user-row or question-call IDs in the shared validator; authors
+Constraint quotes from either author resolve against the new cut's user rows
+and the chain's archived sources alike (section 4), which is why no directory of
+earlier user messages rides in a prompt. Retirement quotes resolve to durable
+user-row or question-call IDs in the shared validator; authors
 need not copy IDs (older explicit-ID handoffs remain valid), and the recorded quote
 is the exact resolved source span. After native fallback,
 separately protected constraints are still supplied if its summary omitted them.
@@ -243,11 +258,18 @@ fatal to the rest.
   named by its objective. A note is never refused for its shape.
 - **Constraints.** Prior standing constraints the author omits are carried
   forward, including legacy rules without source metadata. Each sent rule is
-  judged on its own. A quote resolving to a span of a real user row's text or a
-  completed built-in `question` call's structured `state.metadata.answers` in the
-  new cut is added: the quote is a locator, exact match first, then
-  whitespace/typography-normalized resolution, and the stored rule is the source's
-  exact span. An exact, cut-down or merged re-send of standing rules *is* those
+  judged on its own. The corpus is the user sources of the new cut's rows
+  followed by those recorded along the checkpoint chain, oldest first, so the
+  cut's own rows win when both match. A quote resolving to a span of a real
+  user row's text or a completed built-in `question` call's structured
+  `state.metadata.answers` is added: the quote is a locator, exact match first,
+  then whitespace/typography-normalized resolution, then a loose location of
+  the author's words in the user's sentence — every candidate word in order
+  inside one window of at most `max(12, 3n)` source words, or else a window of
+  `n ≥ 4` source words sharing four fifths of its words with the candidate.
+  The stored rule is the user's own text: the exact span, or on a loose hit the
+  whole sentence around it (its clauses when the sentence exceeds 240
+  characters). An exact, cut-down or merged re-send of standing rules *is* those
   rules and changes nothing. Anything else is dropped and named, so unchecked
   paraphrases cannot become protected entries. Only that human-answer envelope is
   normalized as user evidence; question input, rendered tool prose, other tools'
@@ -256,7 +278,9 @@ fatal to the rest.
 - **Retirement.** Requires an exact prior constraint and a quote from such a new
   human source: explicit withdrawal or correction of a misattributed rule. Unlike
   an unproven addition it fails the handoff, because a wrong retirement would
-  erase a standing rule. A rule retired in this handoff and re-sent is refused.
+  erase a standing rule. The archived corpus plays no part: a rule leaves only on
+  a message newer than the cut. A rule retired in this handoff and re-sent is
+  refused.
 - **References.** At most three `{ id, why }` pairs naming existing episodes.
   Duplicates collapse; an unknown ID or a fourth is dropped and named; a present
   list replaces and an omitted one carries forward.
@@ -265,6 +289,17 @@ These are source checks, **not proof** of semantic intent; the author must
 distinguish quoted evidence from actual standing instructions. Legacy rules are
 not silently erased. Task-local requirements belong in state/next, not an
 ever-growing permanent list.
+
+Each checkpoint record carries the user sources of its span (`users`), written
+when a handoff is saved and when a native cut is adopted, and memory resolution
+accumulates them along the chain: a rule quoted from a message that has since
+left the context stays provable. Records written before a record carried its
+sources are completed lazily. Only when a rule is refused against the recorded
+chain, and only while that chain is incomplete, are the archived rows read once;
+the result is cached per session under `users-backfill` and placed ahead of the
+recorded sources, so a later match still wins. Nothing is scanned while every
+rule resolves or none is proposed, and an unreadable cache is rebuilt rather
+than trusted.
 
 Refusals are disclosed where they happen: a main edit reports them in its tool
 result (`Dropped from the edit: …`), a compactor handoff and a revalidated staged
@@ -280,6 +315,18 @@ parse. In the session with the most calls the compactor also fell back to
 native twice, once on that constraint refusal and once on a missing field: the
 two whole-handoff failures that per-item judgement and carry-forward now admit.
 That is an observation of one installation, not a benchmark.
+
+Per-item judgement exposed the next loss in a later sample from the same
+installation: ten refused results over three days, every dropped rule either a
+paraphrase or a fragment of a standing rule or a real rule whose source message
+predated the last cut, because the corpus was the new cut's user rows matched
+exactly; and seventeen calls turned away as already pending, each carrying an
+edit written for nothing. The archived corpus, the loose location and re-staging
+answer those three. Main-authored states in that sample were never bounded —
+the 52 edits that came in above the target carried about 111k output tokens
+between them — which is why the
+result now returns counts and size instead of only a kept-whole note. The same
+caveat applies.
 
 The author keeps only information needed for the next decision or action, an
 unresolved uncertainty, or expensive rediscovery. Host/project instructions stay
@@ -301,7 +348,8 @@ it; a staged cut applied at its call-time boundary instead names the row after
 it, keeping that newer work live. System instructions, tool schemas, and later
 conversation are **additional**.
 For a **valid main-authored edit**, exceeding this target is noted in the tool
-result and the edit commits whole: no truncation and no generation merely to
+result — with the digest of counts, size and pinned rules — and the edit
+commits whole: no truncation and no generation merely to
 shrink it. For **compactor generation**,
 if neither attempt fits but a structurally valid oversized handoff exists, commit
 the shortest valid candidate with a warning. Never slice constraints to meet the
@@ -445,7 +493,8 @@ capacity check.
   a schedule: the call answers it, staging the edit normally and clearing the
   gate. No once-per-round restriction; a completed cut moves the boundary,
   permitting another edit. Pending, duplicate-boundary and cooldown safeguards
-  apply at staging; a duplicate shares the staging and cannot replace its edit;
+  apply at staging; a concurrent duplicate of the same publication shares the
+  staging, while a later call in the round re-stages on top of the earlier edit;
   a refused apply is explicit and re-stageable.
 
 All admission paths share one session guard. Context hooks never await the
@@ -682,11 +731,11 @@ src/
   index.ts       registration, owned event subscription and cleanup
   runtime.ts     serialized cuts, hooks/tools, scheduling and recall assembly
   lifecycle.ts   task admission, cancellation, write fence and tombstones
-  store.ts       session/project persistence, imports and graduation
-  memory.ts      cut planning, native adoption, checkpoint chains and rendering
+  store.ts       session/project persistence, imports, graduation and the archived user-source backfill
+  memory.ts      cut planning, native adoption, checkpoint chains with their user sources, and rendering
   working.ts      handoff shell and parser, constraint evidence, titles and rendered size
   checkpoint.ts   direct-edit input over the same parser, evidence hashes and the staged-span fence
-  user-sources.ts user-row and question-answer spans that constraint quotes resolve against
+  user-sources.ts user-row and question-answer spans; exact, folded and loose location of constraint quotes
   estimate.ts    retained/growth/evidence/request meters and calibration
   thermostat.ts  versioned adaptive baseline bounds and +50%/−20% updates
   safeguard.ts   fresh-evidence allowance, pause detection and reminder spacing

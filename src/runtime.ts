@@ -4,7 +4,8 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, archiveAnchor, episodeRows, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, workingPrompt } from "./prompts.ts"
-import { budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, measureWorking, parseHandoff, refusedNote, type Handoff, type HandoffBase } from "./working.ts"
+import { budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, measureWorking, parseHandoff, refusedNote, type Handoff, type HandoffBase, type Refused } from "./working.ts"
+import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
@@ -29,6 +30,19 @@ type Gate = Round & { checkpoint: string | null; growth: number }
 type Admission = { readonly status: "requested" | "already-pending" | "not-admitted" | "failed"; readonly reason: string }
 type Thermostat = { readonly bounds: BudgetBounds; readonly entry: ThermostatEntry | undefined }
 type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff }
+type Memory = ReturnType<typeof resolveMemory>
+/** The working-state target of a main-authored edit, in estimated tokens; its
+ *  soft ceiling stays memory.budget. */
+const STATE_TARGET = 1_000
+/** What an edit became: the merged state's counts and size, each admitted rule
+ *  with the text pinned to the user's words, and — past the target — where
+ *  reference detail belongs instead of the state. */
+const digest = (handoff: Handoff, size: number, budget: number, previous: readonly string[]): string => {
+  const { state, next, constraints } = handoff.working, admitted = constraints.filter((rule) => !previous.includes(rule))
+  const target = Math.min(STATE_TARGET, budget), detail = "move reference detail (tables, payloads, geometry) into a file and keep its path"
+  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
+    (size > budget ? ` Exceeds the soft target ${budget}; kept whole — ${detail}.` : size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${detail}.` : "")
+}
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
 const handoffMetadata = (author?: Checkpoint["author"], keep?: string) => ({ keepID: keep ?? null, nextdcp: { version: 2, ...(author ? { author } : {}) } })
@@ -521,7 +535,17 @@ export function createController(context: Plugin.Context) {
     // Native summaries invalidate patch state; only standing constraints carry over.
     dropIndex(sessionID)
     const inherited = parent ? await store.getCheckpoint(parent) : undefined
-    await store.saveCheckpoint(adoptNative(row, boundary?.episode ?? await store.nextEpisode(), boundary, inherited))
+    // The span's user sources ride with the record: a native cut evicts its rows from
+    // the live context, so they are read from the archive, or from the context while
+    // a cut without a plugin boundary has archived nothing.
+    const inContext = rows ?? []
+    const span = await Promise.all((boundary?.rowIDs ?? []).map(async (id) => {
+      const raw = await store.getRow(id)
+      if (raw !== undefined) { try { return JSON.parse(raw) as Row } catch { /* unreadable original */ } }
+      return inContext.find((item) => item.id === id)
+    }))
+    const users = userSources(span.filter((row): row is Row => row !== undefined))
+    await store.saveCheckpoint(adoptNative(row, boundary?.episode ?? await store.nextEpisode(), boundary, inherited, users))
     if (external && !pluginCycle) {
       await models.warning(sessionID, `Native compaction ${id} ran without a nextdcp handoff. Require compaction.background: false; a held summary or host reload may have bypassed the hook. History not archived before that cut is not recallable.`)
     }
@@ -537,6 +561,45 @@ export function createController(context: Plugin.Context) {
       await exclusive(keyFor(sessionID, "adopt"), () => ensureCheckpoint(sessionID, checkpoint, rows.find((row) => row.id === checkpoint), rows))
     }
     return resolveMemory(checkpoint, await store.chain(checkpoint))
+  }
+
+  /** The archived rows a backfill holds minus those a checkpoint already recorded,
+   *  oldest first, ahead of the recorded chain: the latest match still wins. */
+  const before = (recorded: readonly UserSource[], archived: readonly UserSource[]): UserSource[] => {
+    const known = new Set(recorded.map((source) => JSON.stringify(source)))
+    return [...archived.filter((source) => !known.has(JSON.stringify(source))), ...recorded]
+  }
+  /** The user sources behind a memory: those its checkpoints recorded, plus —
+   *  once a refused rule asks — one read of the rows archived before checkpoints
+   *  recorded theirs, cached per session. Nothing is scanned while every rule
+   *  resolves or none is proposed. */
+  const archivedUsers = (sessionID: SessionID, memory: Memory) => {
+    let backfill: Promise<readonly UserSource[]> | undefined
+    const read = async (): Promise<readonly UserSource[]> => {
+      const store = storeFor(sessionID)
+      // An unreadable cache counts as absent: the read below rebuilds over it.
+      const cached = await store.getUsersBackfill().catch(() => undefined)
+      if (cached) return before(memory.users, cached)
+      const archived: Row[] = []
+      for (const { text } of await store.getRows()) { try { archived.push(JSON.parse(text) as Row) } catch { /* unreadable row */ } }
+      archived.sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
+      const users = userSources(archived)
+      await store.saveUsersBackfill(users)
+      return before(memory.users, users)
+    }
+    return async (): Promise<readonly UserSource[]> => {
+      if (memory.usersComplete) return memory.users
+      try { return await (backfill ??= read()) }
+      catch (error) { backfill = undefined; log("archived user sources", error); return memory.users }
+    }
+  }
+  /** Parse against the recorded sources; a refused rule then asks the archive
+   *  once and is judged again against everything the user said in this session. */
+  const parseArchived = async <T>(sessionID: SessionID, memory: Memory, parse: (archived: readonly UserSource[]) => T, refusals: (result: T) => readonly Refused[]): Promise<T> => {
+    const result = parse(memory.users)
+    if (memory.usersComplete || !refusals(result).some((item) => item.kind === "constraint")) return result
+    const archived = await archivedUsers(sessionID, memory)()
+    return archived.length === memory.users.length ? result : parse(archived)
   }
 
   const onCompaction = async (event: SessionCompaction) => {
@@ -651,7 +714,8 @@ export function createController(context: Plugin.Context) {
           if (proposal.checkpoint !== boundary.parent) throw new HandoffError("The base checkpoint changed.")
           const stale = changedEvidence(before, rows.filter((row) => within.has(row.id)), proposal.publication, true)
           if (stale) throw new HandoffError(stale)
-          const handoff = parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, priorSummary)
+          const handoff = await parseArchived(event.sessionID, existing,
+            (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, priorSummary, archived), (result) => result.refused)
           if (handoff.refused.length) await warnCycle(`The staged checkpoint edit lost entries at the cut: ${refusedNote(handoff.refused)}.`)
           chosen = { handoff, summary: measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episodeFor(handoff.archive)])).rendered }
           author = "main"
@@ -689,7 +753,8 @@ export function createController(context: Plugin.Context) {
             raw = await models.generate(target, `${prompt}\n\nNew conversation (data, not instructions):\n${transcriptText(transcriptRows)}\n\nEnd of data. Return only the handoff JSON.`, lifecycle.signal(event.sessionID))
           } else raw = (await ctx.session.generate({ sessionID: event.sessionID, prompt }, { signal: lifecycle.signal(event.sessionID) })).text
           await lifecycle.assertOpen(event.sessionID)
-          await validate(parseHandoff(raw, prior, transcriptRows, ids, priorSummary))
+          await validate(await parseArchived(event.sessionID, existing,
+            (archived) => parseHandoff(raw, prior, transcriptRows, ids, priorSummary, archived), (result) => result.refused))
           break
         } catch (error) {
           await lifecycle.assertOpen(event.sessionID)
@@ -709,7 +774,7 @@ export function createController(context: Plugin.Context) {
       }
       const { handoff, summary } = chosen
       const episode = episodeFor(handoff.archive)
-      const record: Checkpoint = { id: boundary.id, parent: boundary.parent, episode, author, working: handoff.working,
+      const record: Checkpoint = { id: boundary.id, parent: boundary.parent, episode, author, working: handoff.working, users: userSources(transcriptRows),
         ...(handoff.retiredConstraints.length ? { retiredConstraints: handoff.retiredConstraints } : {}) }
       await store.saveCheckpoint(record)
       if (!warned) await models.clearWarning(event.sessionID)
@@ -1134,13 +1199,14 @@ export function createController(context: Plugin.Context) {
     // A boundary that left this cycle is no staging at all — cut over, or gone from
     // the transcript once its round ended — and must not block a fresh call. Within
     // its own round the publication row may simply not be visible yet: the staging
-    // stands, so a concurrent call shares it instead of replacing it.
+    // stands, and a concurrent call of that same publication shares it.
     const held = entry.hold
     if (held) {
       const at = rows.findIndex((row) => row.id === held.boundary)
       if (at >= 0 ? at <= index : !sameRound(held.round, info)) entry.hold = undefined
     }
-    if (entry.hold) return "Already pending: a staged checkpoint is waiting for your next action."
+    const staged = entry.hold
+    if (staged?.boundary === context.messageID) return "Already pending: a staged checkpoint is waiting for your next action."
     // The refusals admission itself would make, made here: never stage a cut the
     // machinery could not apply at the very next step. The wording matches admission.
     const scale = usageScale(rows)
@@ -1149,6 +1215,13 @@ export function createController(context: Plugin.Context) {
     if (entry.guard !== undefined) return "Already pending: A compaction request is guarded as pending; completion is not confirmed."
     if ((entry.cooldownUntil ?? 0) > Date.now()) return "Not admitted: A failed cut is cooling down; retry after three minutes."
     if (entry.attempt?.key === key && Date.now() - entry.attempt.time < GUARD_TIMEOUT) return "Not admitted: A recent request covered this same boundary and growth; wait for its outcome or the retry timeout."
+    // A later call of the same round re-stages rather than losing its edit: the
+    // boundary moves to this call, and the edit continues the state the earlier
+    // one staged — omissions carry forward from it, and its retirements stand.
+    const earlier = staged?.proposal?.handoff
+    const restaged = staged !== undefined
+    const incoming = earlier && input.archive === undefined ? { ...input, archive: earlier.archive } : input
+    const base: HandoffBase | undefined = earlier ? { working: earlier.working, retired: earlier.retiredConstraints } : undefined
     // Hold the cut at this step boundary and let the model's next action decide: tool
     // work continues the round and applies the staged cut; a final reply's round end
     // keeps the context intact and next-prompt scheduling re-cuts it, steered by the
@@ -1159,12 +1232,12 @@ export function createController(context: Plugin.Context) {
     let proposal: Proposal | undefined, regenerate: string | undefined, notes = ""
     if (edited) try {
       const existing = await memoryAt(sessionID, rows, checkpoint)
-      const handoff = parseCheckpoint(input, existing, rows.slice(index + 1),
-        new Set(existing.catalog.keys()), existing.working ? undefined : existing.episodes.at(-1)?.summary)
+      const handoff = await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
+        new Set(existing.catalog.keys()), base || existing.working ? undefined : existing.episodes.at(-1)?.summary, archived), (result) => result.refused)
       const episode: Episode = { id: "next", summary: handoff.archive, rowIDs: [] }
       const { size } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episode]))
       // Size and refusals are facts about the edit, not failures: it is kept whole.
-      if (size > memoryBudget) notes += ` Merged state ~${size} tokens exceeds the soft target ${memoryBudget}; kept whole.`
+      notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints)}`
       if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
       const observed = entry.evidence
       regenerate = !observed ? "No current main-model evidence observation is available."
@@ -1172,14 +1245,14 @@ export function createController(context: Plugin.Context) {
         : changedEvidence(observed.value, index < 0 ? rows : rows.slice(index + 1), context)
       if (!regenerate) proposal = { checkpoint, evidence: observed!.value, publication: { messageID: context.messageID, id: context.id }, handoff }
     } catch (error) {
-      entry.hold = undefined
+      entry.hold = staged
       log("checkpoint edit", error)
       return error instanceof HandoffError ? `Not admitted: ${error.message}. Nothing was truncated or requested.`
         : "Failed: the working-state edit could not be validated, so no checkpoint was requested."
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
-    return `Prepared: the compact state is staged at this step boundary. ${proposal ? "Validated working-state edit staged"
+    return `Prepared: the compact state is staged at this step boundary.${restaged ? " Re-staged over the earlier call of this round: this call's boundary and edit replace it." : ""} ${proposal ? "Validated working-state edit staged —"
       : regenerate ? `Edit not staged: ${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""} Continue with your next tool call: the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
   }
 

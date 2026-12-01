@@ -14,9 +14,10 @@ export type Publication = { readonly messageID: string; readonly id: string }
 export type Evidence = readonly (readonly [string, string])[]
 
 /** Main-model edits use the same canonical merger and constraint proof as generated
- *  handoffs. Resolve quotes against NEW user text and structured human question
- *  replies, never assistant statements or arbitrary tool output. */
-export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, priorSummary?: string): Handoff {
+ *  handoffs. Resolve quotes against user text — the new rows and the archived
+ *  sources of the checkpoint chain — and structured human question replies, never
+ *  assistant statements or arbitrary tool output. */
+export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, priorSummary?: string, archived: Parameters<typeof parseHandoff>[5] = []): Handoff {
   if (!object(input)) throw new HandoffError("Invalid checkpoint edit schema: input must be an object")
   const unknown = Object.keys(input).filter((key) => !["archive", "working", "retire"].includes(key))
   if (unknown.length) throw new HandoffError(`Invalid checkpoint edit schema: unknown ${unknown.join(", ")}; expect archive, working, retire`)
@@ -33,7 +34,7 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   // habitually omit an empty list. The placeholder clears the language check; an
   // edit that brought no note is named by the objective it carries.
   const handoff = parseHandoff(JSON.stringify({ archive: note || "Untitled", working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
-    base, users, ids, priorSummary)
+    base, users, ids, priorSummary, archived)
   return note ? handoff : { ...handoff, archive: `Title: ${titleOf(handoff.working.objective)}` }
 }
 
@@ -85,9 +86,10 @@ export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
     archive: { ...text, description: "Optional: 'Title: <name>' first line, then 1–3 short search-cue sentences." },
     working: { type: "object", additionalProperties: false, properties: {
-      objective: text,
-      constraints: { ...list, description: "Only NEW standing user rules: short exact quotes from new user messages." },
-      state: list, next: list,
+      objective: { ...text, description: "One sentence." },
+      constraints: { ...list, description: "Only NEW standing user rules in the user's own words; task requirements go in state/next." },
+      state: { ...list, description: "Verified facts. An unsettled approach: UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
+      next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first." },
       references: { type: "array", maxItems: 3, description: "Existing episode IDs such as E12, never paths, URLs or call ids.", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: text, why: text } } },
     } },
     retire: { type: "array", description: "New-user withdrawal of a standing rule: exact old constraint plus verbatim user quote.",

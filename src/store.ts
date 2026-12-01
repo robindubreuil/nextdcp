@@ -2,6 +2,7 @@ import type { ArchivedCall } from "./tokens.ts"
 import { planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { object } from "./guards.ts"
 import { episodeNote } from "./working.ts"
+import type { UserSource } from "./user-sources.ts"
 import { closeCycle, effectiveBudget, thermostatModels, type BudgetBounds, type ThermostatEntry, type ThermostatModels } from "./thermostat.ts"
 
 // The v2 storage domain accepts JSON; storing serialized records also keeps rows as plain text.
@@ -248,6 +249,17 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     return owner
   }
   const saveOwner = (owner: SessionOwner) => put(`${root}owner`, owner)
+  const backfillKey = `${root}users-backfill`
+  /** The user sources of rows archived before checkpoints recorded theirs with
+   *  each record: read from the archive once, when a rule needs them, then cached. */
+  const getUsersBackfill = async (): Promise<UserSource[] | undefined> => {
+    const value = await get<unknown>(backfillKey)
+    if (value === undefined) return undefined
+    if (!Array.isArray(value) || !value.every((item) => object(item) && typeof item.id === "string" && typeof item.text === "string"))
+      throw new Error("Invalid archived user sources")
+    return value as UserSource[]
+  }
+  const saveUsersBackfill = (users: readonly UserSource[]) => put(backfillKey, users)
   /** Count one gate event and return the new totals. Failures are reported, never thrown:
    *  telemetry must not break a trigger. A stored record that no longer matches the
    *  shape — corrupt, or from before a field swap — restarts from zero rather than
@@ -540,5 +552,5 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     } while (after !== undefined)
     for (const key of keys) await storage.remove(key)
   }
-  return { getRow, getRows, getCall, getCalls, matchingIDs, saveCall, archiveRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getDeferredCompaction, saveDeferredCompaction, countGate, getGateStats, clear }
+  return { getRow, getRows, getCall, getCalls, matchingIDs, saveCall, archiveRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getUsersBackfill, saveUsersBackfill, getDeferredCompaction, saveDeferredCompaction, countGate, getGateStats, clear }
 }
