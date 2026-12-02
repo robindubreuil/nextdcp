@@ -59,6 +59,11 @@ separate terminal configuration is needed unless terminal plugins were disabled.
 Inspect the project's explicit Location: the server's default directory may differ
 from the terminal's. A local API client can pass `{ location: { directory: projectPath } }`.
 
+Add the working rules in `examples/AGENTS.md` to your global
+`~/.config/opencode/AGENTS.md` or a project's `AGENTS.md`: they have the model
+state conclusions visibly at decision points — which the pause detector keys on —
+and say when to query the thinking layer.
+
 To publish a version on GitHub, run `npm run release:gh -- --commit <sha>` (default
 `HEAD`). The version comes from that commit's `package.json`. The title is the
 commit subject, which must start with `<version>: `, and the notes are `# nextdcp
