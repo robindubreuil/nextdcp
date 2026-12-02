@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, paginate, parseTarget, recallPage, resolveHandle, search, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS } from "../src/recall.ts"
+import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, paginate, parseTarget, recallPage, resolveHandle, search, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatSpan, recencyBoost } from "../src/time.ts"
 
 test("graduated originals have stable provenance bytes and search pages fetch the matching text", (t) => {
@@ -329,6 +329,44 @@ test("the thinking layer renders a step's reasoning alone, labeled by the calls 
   assert.equal(address("E57", 2, "thinking"), "E57 layer thinking page 2")
 })
 
+test("a step's reasoning ranks by its settled tail alone, so a hit's page is the page the thinking fetch returns", () => {
+  const head = "headword explore ".repeat(600), filler = "filler words here ".repeat(300), tail = "settled on tailword ".repeat(200)
+  const rows = [
+    { id: "a1", type: "assistant", content: [
+      { type: "reasoning", text: head + filler + tail },
+      { type: "tool", id: "call-1", name: "read", state: { status: "completed", input: { path: "a.ts" } } },
+      { type: "tool", id: "call-2", name: "edit", state: { status: "completed", input: { path: "b.ts" } } },
+    ] },
+    { id: "a2", type: "assistant", content: [{ type: "reasoning", text: "brief closing thought" }] },
+  ].map((row) => ({ id: row.id, text: JSON.stringify(row) }))
+  const echoes = []
+  const rendered = formatTranscript("E9", rows, { layer: "thinking", echoes })
+  // Echo: the 81-char header; then, in a 4,900-token step whose body starts at 113, the
+  // 30-char label and everything but its last 1,000 tokens (4000 chars); a short step's label alone.
+  assert.deepEqual(echoes, [[0, 81], [83, 15_713], [19_715, 19_727]])
+  assert.equal(rendered.slice(113, 15_713), head + filler, "the head and the filler are echo")
+  assert.equal(rendered.slice(15_713, 113 + 19_600), tail, "the shortest suffix at 1,000 tokens is the settled tail")
+  const document = thinkingDocument("E9", { text: rendered, echoes })
+  assert.equal(document.boost, THINKING_BOOST, "tails rank below equal evidence")
+  for (const query of ["headword", "filler", "Thinking", "Episode", "before", "edit", "unverified"])
+    assert.deepEqual(search(query, [document]), [], `${query}: the head, the filler and every label are echo`)
+  for (const layer of LAYERS) for (const hit of search("tailword", [document], 10, layer)) {
+    assert.equal(hit.thinking, true, layer)
+    assert.match(paginate(rendered, hit.page).content, /settled on tailword/, `${layer}: a hit's page is the page its address fetches`)
+  }
+  assert.deepEqual(search("tailword", [document], 10, "thinking").map((hit) => hit.page), [3, 4])
+  const [brief] = search("brief", [document])
+  assert.match(paginate(rendered, brief.page).content, /brief closing thought/, "a short step ranks whole")
+  assert.deepEqual(parseTarget(address("E9", brief.page, "thinking")), { kind: "episode", handle: "E9", layer: "thinking", page: brief.page }, "every rendered address parses back to its layer")
+  // The same bytes as a tool original: a tail never merges with the evidence it reasons about.
+  const twin = { id: "call-1", text: paginate(rendered, 3).content, layer: "tools" }
+  assert.deepEqual(search("tailword", [document, twin], 10, "full").map((hit) => [hit.id, hit.page, !!hit.thinking, hit.also ?? []]).sort(),
+    [["E9", 3, true, []], ["E9", 4, true, []], ["call-1", 1, false, []]])
+  const bare = []
+  const none = formatTranscript("E3", [{ id: "u1", text: JSON.stringify({ id: "u1", type: "user", text: "settled on tailword in user words" }) }], { layer: "thinking", echoes: bare })
+  assert.equal(thinkingDocument("E3", { text: none, echoes: bare }), undefined, "an episode without reasoning yields no document and joins no corpus")
+})
+
 test("layer matrix: conversation renders runnable tags, tools the originals, full interleaves both", () => {
   const rows = [
     { id: "u1", type: "user", text: "exact user question", time: { created: 1 } },
@@ -556,19 +594,25 @@ test("formatRow renders the exact tools-layer bytes an opaque row fetch pages th
   assert.equal(formatRow("corrupt not json {"), "[Invalid archived row; recall gap]", "a row that cannot parse degrades to the gap marker, not an error")
 })
 
-test("archive notes rank at every depth, labeled; thinking is never a searchable home", () => {
+test("archive notes and thinking tails rank at every depth, labeled; a thinking-layer query ranks tails alone", () => {
   const documents = [
     { id: "E1", text: "conversation text", layer: "conversation" },
     { id: "E1#note", note: true, text: "author conclusions with selector keyword" },
     { id: "call-1", text: "tool output home", layer: "tools" },
+    { id: "E2", text: "settled reasoning with selector keyword", thinking: true, boost: THINKING_BOOST },
   ]
   // The note is the author's written conclusions: the most curated text in the archive.
+  // A tail is past model reasoning: ranked beside it at every depth, labeled, below equal evidence.
   for (const layer of ["conversation", "tools", "full"]) {
-    const [note] = search("selector", documents, 10, layer)
-    assert.equal(note.id, "E1#note", layer)
-    assert.equal(note.note, true, layer)
+    const hits = search("selector", documents, 10, layer)
+    assert.deepEqual(hits.map((hit) => hit.id), ["E1#note", "E2"], layer)
+    assert.equal(hits[0].note, true, layer)
+    assert.equal(hits[1].thinking, true, layer)
+    assert.ok(Math.abs(hits[1].score / hits[0].score - THINKING_BOOST) < 1e-9, `${layer}: the boost reaches the hit`)
   }
-  assert.deepEqual(search("selector", documents, 10, "thinking"), [], "thinking is fetched, never ranked")
+  assert.deepEqual(search("selector", documents, 10, "thinking").map((hit) => hit.id), ["E2"], "the thinking layer ranks tails alone")
+  for (const query of ["conversation", "tool output"])
+    assert.deepEqual(search(query, documents, 10, "thinking"), [], `${query}: dialogue and originals stay in their homes at the thinking layer`)
   assert.deepEqual(search("conversation", documents, 10, "conversation").map((hit) => hit.id), ["E1"])
   assert.deepEqual(search("conversation", documents, 10, "tools"), [], "a layer's originals still hold to their home")
   assert.deepEqual(search("tool output", documents, 10, "tools").map((hit) => hit.id), ["call-1"])

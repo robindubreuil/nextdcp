@@ -253,34 +253,53 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { query: "episcope", episode: "E2", layer: "full" }), /No episode "E2" in the active archive/, "a reverted episode cannot masquerade as an active scope")
 })
 
-test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and never searched", async () => {
+test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and ranked by each step's settled tail alone", async () => {
   const h = harness()
   h.state.handoff.archive = "Title: Thinking task\nthinkingtask archive conclusions"
+  // A long step: its settled tail is the last ~1,000 tokens; the exploration before it is echo.
+  const thought = "thinkingtask private reasoning " + "explore the layout ".repeat(700) + "settled on tailword"
+  const step = (suffix, first) => ({ id: `a${suffix}`, type: "assistant", content: [
+    { type: "reasoning", text: thought, providerMetadata: { signature: "hidden-signature" } },
+    { type: "text", text: "visible answer" },
+    { type: "tool", id: `call-${first}`, name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "thinkingtask tool output" }] } },
+    { type: "reasoning", text: "after the read" },
+    { type: "tool", id: `call-${first + 1}`, name: "edit", state: { status: "completed", input: { path: "b.ts" } } },
+  ] })
   const cut = await compactRows(h, [
     user("u1", "thinkingtask user words"),
-    { id: "a1", type: "assistant", content: [
-      { type: "reasoning", text: "thinkingtask private reasoning", providerMetadata: { signature: "hidden-signature" } },
-      { type: "text", text: "visible answer" },
-      { type: "tool", id: "call-1", name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "thinkingtask tool output" }] } },
-      { type: "reasoning", text: "after the read" },
-      { type: "tool", id: "call-2", name: "edit", state: { status: "completed", input: { path: "b.ts" } } },
-    ] },
+    step(1, 1),
     { id: "sh1", type: "shell", command: "node test", output: { output: "thinkingtask shell output" } },
     running("c1"),
   ])
-  h.state.rows = [completed("c1", cut)]
+  // A second episode reasons identically: its tail is the same evidence, so it merges as a location.
+  const second = await compactRows(h, [completed("c1", cut), user("u2", "second task user words"), step(2, 3), running("c2")])
+  h.state.rows = [completed("c2", second)]
   const thinking = await h.controller.recall("s", { id: "E1", layer: "thinking" })
-  assert.equal(thinking, "recall id=E1 layer thinking (whole output)\nEpisode E1 — Thinking task — model thinking (past reasoning, unverified; not evidence of results)\n\n[Thinking before read, edit]:\nthinkingtask private reasoning\nafter the read",
-    "reasoning alone: dialogue, tool output and provider metadata stay in their own layers")
+  const header = "recall id=E1 layer thinking (whole output)\nEpisode E1 — Thinking task — model thinking (past reasoning, unverified; not evidence of results)\n\n"
+  assert.ok(thinking.startsWith(`${header}[Thinking before read, edit]:\nthinkingtask private reasoning `), "reasoning alone: dialogue, tool output and provider metadata stay in their own layers")
+  assert.ok(thinking.endsWith("settled on tailword\nafter the read"), "a step's blocks join under one label naming the calls it precedes")
+  assert.doesNotMatch(thinking, /hidden-signature/)
   assert.equal(await h.controller.recall("s", { id: "E1 layer thinking" }), thinking, "the address parses to the same fetch")
   for (const layer of ["conversation", "tools", "full"]) {
-    assert.doesNotMatch(await h.controller.recall("s", { id: "E1", layer }), /private reasoning|after the read/, `${layer}: only the thinking layer renders reasoning`)
+    assert.doesNotMatch(await h.controller.recall("s", { id: "E1", layer }), /private reasoning|tailword|after the read/, `${layer}: only the thinking layer renders reasoning`)
   }
   assert.match(await h.controller.recall("s", { id: "E1" }), /visible answer/, "the default layer still carries the dialogue")
-  const guard = "Model thinking is fetched, not searched: recall id=E<n> layer thinking (paged, reasoning only), e.g. E57 layer thinking."
-  assert.equal(await h.controller.recall("s", { query: "private reasoning", layer: "thinking" }), guard)
-  assert.equal(await h.controller.recall("s", { query: "private reasoning", layer: "thinking", episode: "E1" }), guard, "an episode scope does not make thinking searchable")
-  assert.match(await h.controller.recall("s", { query: "private reasoning" }), /No matching snippets/, "no depth ranks reasoning")
+  // The tail ranks at every depth, labeled; the exploration before it never ranks anywhere.
+  const hit = "- recall id=E1 layer thinking page 3 (also E2 layer thinking page 3) (model thinking, unverified; not evidence of results): "
+  const snippet = "…the layout explore the layout explore the layout explore the layout explore the layout explore the layout explore the layout explore the layout settled on tailword after the read"
+  assert.equal(await h.controller.recall("s", { query: "tailword", layer: "thinking" }), `Historical evidence, page 1 of 1 (1 hit)\n${hit}${snippet}`)
+  for (const layer of [undefined, "full"]) {
+    assert.match(await h.controller.recall("s", { query: "tailword", ...(layer ? { layer } : {}) }), new RegExp(`^Historical evidence, page 1 of 1 \\(1 hit\\)\\n${hit.replace(/[()]/g, "\\$&")}`), `${layer ?? "default"}: tails rank below equal evidence, never merged with it`)
+  }
+  for (const layer of ["conversation", "tools", "full", "thinking"]) {
+    assert.match(await h.controller.recall("s", { query: "private reasoning", layer }), /No matching snippets/, `${layer}: a long step's exploration is echo, never ranked`)
+  }
+  const [, target] = /- recall id=(E1 layer thinking page \d+)/.exec(await h.controller.recall("s", { query: "tailword", layer: "thinking" }))
+  const page = await h.controller.recall("s", { id: target })
+  assert.match(page, /^recall id=E1 layer thinking page 3 \(page 3 of 3\)\n/)
+  assert.match(page, /settled on tailword/, "a hit's page is the page its address fetches")
+  assert.match(await h.controller.recall("s", { id: "E2 layer thinking page 3" }), /settled on tailword/, "an also-location carries the layer, so it fetches reasoning, not dialogue")
+  assert.equal(await h.controller.recall("s", { query: "tailword", episode: "E1", layer: "thinking" }), `Historical evidence in E1, page 1 of 1 (1 hit)\n- recall id=E1 layer thinking page 3 (model thinking, unverified; not evidence of results): ${snippet}`, "an episode scope ranks that episode's tails alone")
   assert.match(await h.controller.recall("s", { query: "thinkingtask" }), /Historical evidence, page 1 of 1 \(\d+ hits\)/)
   assert.doesNotMatch(await h.controller.recall("s", { query: "thinkingtask", layer: "full" }), /private reasoning/)
   assert.equal(await h.controller.recall("s", { query: "thinkingtask", layer: "reasoning" }), "layer must be one of: conversation, tools, thinking, full.")

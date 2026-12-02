@@ -1,11 +1,11 @@
-import type { ArchivedCall } from "./tokens.ts"
+import { tokens, type ArchivedCall } from "./tokens.ts"
 import type { Result } from "@opencode/plugin/promise/tool"
 import { formatSpan } from "./time.ts"
 import { object } from "./guards.ts"
 
 /** The depth within a chapter (episode) to read or search. `conversation` is the default everywhere.
  *  `thinking` is a model's past reasoning alone: archived with its row, fetched by episode,
- *  never indexed — too long and too noisy to rank against curated evidence. */
+ *  and ranked by the settled tail of each step alone — too long and noisy to rank whole. */
 export type Layer = "conversation" | "tools" | "thinking" | "full"
 export const LAYERS: readonly Layer[] = ["conversation", "tools", "thinking", "full"]
 export type SearchDocument = {
@@ -16,6 +16,10 @@ export type SearchDocument = {
   /** An archive-note doc: the author's written conclusions. A labeled summary, ranked
    *  at every depth — never an original, but the most curated text in the archive. */
   readonly note?: boolean
+  /** One episode's thinking transcript: only the settled tail of each step's reasoning
+   *  scores (the rest is echo), so a hit's page is the page a fetch returns. Labeled
+   *  model thinking and ranked at every depth like a note, below equal evidence. */
+  readonly thinking?: boolean
   /** A multiplicative score prior (default 1), applied after BM25 — e.g. the recency
    *  decay of graduated notes. It re-ranks; it cannot rescue a zero match. */
   readonly boost?: number
@@ -28,12 +32,20 @@ export type SearchDocument = {
   readonly echoes?: readonly (readonly [number, number])[]
 }
 type Location = { readonly id: string; readonly page: number }
-export type SearchHit = { readonly id: string; readonly page: number; readonly score: number; readonly snippet: string; readonly note?: boolean; readonly graduated?: { readonly session: string; readonly end: number }; readonly outsideChain?: boolean; readonly also?: readonly Location[] }
+export type SearchHit = { readonly id: string; readonly page: number; readonly score: number; readonly snippet: string; readonly note?: boolean; readonly thinking?: boolean; readonly graduated?: { readonly session: string; readonly end: number }; readonly outsideChain?: boolean; readonly also?: readonly Location[] }
 export const RECALL_PAGE_CHARS = 6_000
 /** Whole-original recall returns up to five pages in one call; only larger originals page. */
 export const RECALL_ALL_CHARS = 5 * RECALL_PAGE_CHARS
 export const SEARCH_PAGE_HITS = 4
 export const MAX_SEARCH_HITS = 40
+/** A step's reasoning ranks by its settled tail alone: the shortest suffix estimated at
+ *  this many tokens. The exploration before it is echo — too long and noisy to rank. */
+export const THINKING_TAIL_TOKENS = 1_000
+/** Tails rank below equal evidence: the hit budget buys curated evidence first, and a
+ *  doubt about a step is settled by the labeled fetch the hit points at. Measured on a real
+ *  archive (12 queries): at 0.025 the first page is all evidence wherever evidence suffices
+ *  and tails fill it only where evidence runs thin; 0.6 made thinking 56% of the first page. */
+export const THINKING_BOOST = 0.025
 export type RecallFile = { readonly offset: number; readonly file: { readonly type: "file"; readonly uri: string; readonly mime: string; readonly name?: string } }
 export type RecallContent = NonNullable<Result["content"]>
 type Fragment = { readonly text: string; readonly files?: readonly RecallFile[]; readonly echoes?: readonly (readonly [number, number])[] }
@@ -61,6 +73,15 @@ const words = (text: string): Word[] => Array.from(text.matchAll(/[\p{L}\p{M}\p{
 const high = (unit: number) => unit >= 0xd800 && unit <= 0xdbff
 const low = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff
 const splitsPair = (text: string, index: number) => index > 0 && index < text.length && high(text.charCodeAt(index - 1)) && low(text.charCodeAt(index))
+/** Where a reasoning block's settled tail begins: the shortest suffix estimated at
+ *  THINKING_TAIL_TOKENS or more. A block within the budget is all tail. */
+function tailStart(body: string): number {
+  if (tokens(body) <= THINKING_TAIL_TOKENS) return 0
+  let start = body.length
+  while (start > 0 && tokens(body.slice(start)) < THINKING_TAIL_TOKENS) start = Math.max(0, start - 100)
+  if (splitsPair(body, start)) start--
+  return start
+}
 
 const normalized = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ")
 type Literal = { readonly text: string; readonly terms: readonly string[] }
@@ -133,14 +154,15 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const identifiers = [...new Set([...query.matchAll(/[\p{L}\p{M}\p{N}_]+(?:[./\\:#-][\p{L}\p{M}\p{N}_]+)*/gu)]
     .map((match) => match[0]).filter((word) => /[_./\\:#-]|\p{N}|[a-z][A-Z]/u.test(word)))].map(literal)
   const literalStarts = new Set([...phrases, ...identifiers].flatMap((needle) => needle.terms.slice(0, 1)))
-  // Archive notes are the author's conclusions: they rank at every depth, labeled. Thinking
-  // has no searchable home at all — a thinking-layer query ranks nothing.
-  const homes = layer === "thinking" ? [] : documents.filter((document) => layer === "full" || document.note === true || document.layer === layer)
+  // Archive notes are the author's conclusions and thinking tails the model's settled
+  // reasoning: both rank at every depth, labeled. A thinking-layer query ranks tails alone.
+  const homes = documents.filter((document) => layer === "thinking" ? document.thinking === true
+    : layer === "full" || document.note === true || document.thinking === true || document.layer === layer)
   if (!terms.length || !homes.length) return []
   const termSet = new Set(terms)
   const corpus = homes.flatMap((document) => {
     const pages = pagesOf(document).map((parsed, index) => ({ id: document.id, page: index + 1, text: document.text,
-      parsed, counts: new Map<string, number>(), note: !!document.note, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: document.outsideChain, echoes: document.echoes ?? [] }))
+      parsed, counts: new Map<string, number>(), note: !!document.note, thinking: !!document.thinking, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: document.outsideChain, echoes: document.echoes ?? [] }))
     for (const item of pages) for (const word of item.parsed) if (termSet.has(word.text)) item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
     return pages
   })
@@ -153,7 +175,7 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const idealSpan = terms.reduce((sum, term) => sum + term.length + 1, 0)
   const k = 1.2, b = 0.75
   type Draft = { readonly hit: SearchHit; readonly core: string; readonly size: number }
-  const drafts = corpus.flatMap(({ id, page, text, parsed, counts, note, boost, graduated, outsideChain, echoes }): Draft[] => {
+  const drafts = corpus.flatMap(({ id, page, text, parsed, counts, note, thinking, boost, graduated, outsideChain, echoes }): Draft[] => {
     let score = 0
     for (const term of terms) {
       const count = counts.get(term) ?? 0
@@ -204,15 +226,16 @@ export function search(query: string, documents: readonly SearchDocument[], limi
     if (preferred) { index = preferred.index; end = preferred.end }
     // The matched core is what identifies the evidence; its surroundings differ per transcript.
     const core = words(text.slice(index, end)).map((word) => word.text)
-    return [{ hit: { id, page, score: score * boost, snippet: snippet(text, index), ...(note ? { note: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}) }, core: core.join(" "), size: core.length }]
+    return [{ hit: { id, page, score: score * boost, snippet: snippet(text, index), ...(note ? { note: true } : {}), ...(thinking ? { thinking: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}) }, core: core.join(" "), size: core.length }]
   })
   drafts.sort((a, b) => b.hit.score - a.hit.score || (a.hit.id < b.hit.id ? -1 : a.hit.id > b.hit.id ? 1 : a.hit.page - b.hit.page))
   // Repeated reads of one region come back as near-identical excerpts across episodes. Collapse
   // them into one hit and list the duplicates as fetchable locations, so the hit budget buys
-  // distinct evidence. A short core is not distinctive enough to merge distinct snippets.
+  // distinct evidence. A short core is not distinctive enough to merge distinct snippets,
+  // and a thinking tail never merges with the evidence it reasons about.
   const kept: (Draft & { also: Location[] })[] = []
   for (const draft of drafts) {
-    const twin = kept.find((other) => draft.hit.note === other.hit.note && draft.hit.outsideChain === other.hit.outsideChain &&
+    const twin = kept.find((other) => draft.hit.note === other.hit.note && draft.hit.thinking === other.hit.thinking && draft.hit.outsideChain === other.hit.outsideChain &&
       (draft.hit.snippet === other.hit.snippet || (draft.size >= 8 && draft.core === other.core)))
     if (twin) twin.also.push({ id: draft.hit.id, page: draft.hit.page })
     else kept.push({ ...draft, also: [] })
@@ -371,19 +394,23 @@ function toolPart(part: Record<string, unknown>, layer: Layer, resolve: Resolve 
 
 /** A step's reasoning alone. The thinking layer is the one place past model reasoning
  *  is rendered: labeled by the calls it precedes, so a doubt about a step is settled at
- *  the right page without paging through that step's tool output. */
-function thinkingPart(content: readonly unknown[]): string {
+ *  the right page without paging through that step's tool output. Only the block's settled
+ *  tail scores: its label and head are echo, so fetch and search agree on pages. */
+function thinkingPart(content: readonly unknown[], echoes: [number, number][]): string {
   const thoughts = content.flatMap((part) => object(part) && part.type === "reasoning" && text(part.text) ? [text(part.text)] : [])
   if (!thoughts.length) return ""
   const calls = content.flatMap((part) => object(part) && part.type === "tool" && text(part.name) ? [text(part.name)] : [])
-  return `[Thinking${calls.length ? ` before ${calls.join(", ")}` : ""}]:\n${thoughts.join("\n")}`
+  const label = `[Thinking${calls.length ? ` before ${calls.join(", ")}` : ""}]:\n`
+  const body = thoughts.join("\n")
+  echoes.push([0, label.length + tailStart(body)])
+  return `${label}${body}`
 }
 
 /** Render the useful contents of a stored row at a given layer, without transport or provider metadata. */
 function transcriptRow(row: unknown, layer: Layer, resolve: Resolve | undefined, files: RecallFile[], echoes: [number, number][] = []): string {
   if (!object(row) || typeof row.type !== "string") throw new Error("Invalid archived row")
   // The thinking layer is reasoning alone: no dialogue, skill or attachment rides along.
-  if (layer === "thinking") return row.type === "assistant" && Array.isArray(row.content) ? thinkingPart(row.content) : ""
+  if (layer === "thinking") return row.type === "assistant" && Array.isArray(row.content) ? thinkingPart(row.content, echoes) : ""
   const dialogue = layer !== "tools"
   if (row.type === "user") {
     const pointer = text(row.id) ? shortId(text(row.id)) : ""
@@ -430,18 +457,28 @@ export type TranscriptOptions = {
  *  the collectors for attachments, echoes, and call originals. */
 export function formatTranscript(id: string, rows: readonly { readonly id: string; readonly text?: string }[], options: TranscriptOptions = {}): string {
   const { layer = "full", gap = false, title, files = [], echoes = [], call } = options
+  // At the thinking layer only model words score: the header and every gap marker is echo.
+  const frame = (text: string): Fragment => ({ text, ...(layer === "thinking" ? { echoes: [[0, text.length]] as [number, number][] } : {}) })
   const head = `Episode ${id}${title ? ` — ${title}` : ""}`
-  const parts: Fragment[] = [{ text: layer === "tools" ? `${head} — tool output` : layer === "conversation" ? `${head} — conversation`
-    : layer === "thinking" ? `${head} — model thinking (past reasoning, unverified; not evidence of results)` : `${head}: raw transcript` }]
-  if (gap) parts.push({ text: "Recall gap: some raw history was not archived." })
+  const parts: Fragment[] = [frame(layer === "tools" ? `${head} — tool output` : layer === "conversation" ? `${head} — conversation`
+    : layer === "thinking" ? `${head} — model thinking (past reasoning, unverified; not evidence of results)` : `${head}: raw transcript`)]
+  if (gap) parts.push(frame("Recall gap: some raw history was not archived."))
   for (const row of rows) {
-    if (row.text === undefined) { parts.push({ text: "[Unavailable archived row; recall gap]" }); continue }
+    if (row.text === undefined) { parts.push(frame("[Unavailable archived row; recall gap]")); continue }
     try {
       const local: RecallFile[] = [], rowEchoes: [number, number][] = []
       parts.push({ text: transcriptRow(JSON.parse(row.text), layer, call, local, rowEchoes), files: local, echoes: rowEchoes })
-    } catch { parts.push({ text: "[Invalid archived row; recall gap]" }) }
+    } catch { parts.push(frame("[Invalid archived row; recall gap]")) }
   }
   return render(parts, "\n\n", files, echoes)
+}
+
+/** One episode's thinking as a search document: the exact bytes `layer thinking` fetches,
+ *  with only each step's settled tail left to score, so a hit's page is the page a fetch
+ *  returns. An episode without reasoning yields no document and joins no corpus. */
+export function thinkingDocument(id: string, rendered: { readonly text: string; readonly echoes?: readonly (readonly [number, number])[] }): SearchDocument | undefined {
+  const document: SearchDocument = { id, text: rendered.text, echoes: rendered.echoes, thinking: true, boost: THINKING_BOOST }
+  return pagesOf(document).some((page) => page.length) ? document : undefined
 }
 
 /** Render one stored row (its raw JSON) as a standalone tools-layer document:

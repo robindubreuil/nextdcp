@@ -6,7 +6,7 @@ import { adoptNative, archiveAnchor, episodeRows, noted, planCut, renderHandoff,
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, workingPrompt } from "./prompts.ts"
 import { anchored, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
-import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1070,9 +1070,6 @@ export function createController(context: Plugin.Context) {
       if (input.episode !== undefined && id) return "episode applies only to a query, not an id fetch."
       if (input.episode !== undefined && (scope === undefined || !/^E[1-9]\d*$/.test(scope))) return "episode must be an exact episode label, such as E57."
       if (!(LAYERS as readonly string[]).includes(layer)) return `layer must be one of: ${LAYERS.join(", ")}.`
-      // Thinking is archived, not indexed: too long and too noisy to rank against curated
-      // evidence. It is fetched by episode when a doubt is specific enough to pay for it.
-      if (query && layer === "thinking") return "Model thinking is fetched, not searched: recall id=E<n> layer thinking (paged, reasoning only), e.g. E57 layer thinking."
       if (query.length > 2_000) return "Use a query of at most 2,000 characters; prefer exact identifiers and a few task keywords."
       if (id.length > 2_000) return "Use an id of at most 2,000 characters; addresses are short handles like E57, call_01HZ2a3 or catalog."
       if (page !== undefined && (!Number.isSafeInteger(page) || page < 1)) return "Page must be a positive safe integer."
@@ -1155,8 +1152,9 @@ export function createController(context: Plugin.Context) {
       }
 
       // One home per fact: dialogue and tool/shell tags in the episode's conversation home,
-      // tool output in its call original, shell output in its row; summaries surface only as
-      // labeled pointer hits. Every search page therefore lands on fetchable text.
+      // reasoning in its thinking home, tool output in its call original, shell output in its
+      // row; summaries surface only as labeled pointer hits. Every search page therefore lands
+      // on fetchable text.
       const cached = indexes.get(sessionID)
       if (cached !== undefined) { // refresh the LRU position, as transcripts do
         indexes.delete(sessionID)
@@ -1177,6 +1175,10 @@ export function createController(context: Plugin.Context) {
         for (const episode of memory.catalog.values()) {
           const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", facts.byID)
           documents.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id] })
+          // Thinking is its own home, ranked by each step's settled tail: the same bytes the
+          // thinking layer fetches, so a hit's page is the page the fetch returns.
+          const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID))
+          if (thinking) documents.push({ ...thinking, episodes: [episode.id] })
           const { title, body } = episodeNote(episode.summary)
           if (title || body) documents.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
             text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
@@ -1210,9 +1212,12 @@ export function createController(context: Plugin.Context) {
       const hits = search(query, corpus, MAX_SEARCH_HITS, layer), at = page ?? 1, start = (at - 1) * SEARCH_PAGE_HITS
       if (start >= hits.length) return at === 1 ? "No matching snippets. Try broader keywords or exact identifiers." : "No more search results."
       const lines = hits.slice(start, start + SEARCH_PAGE_HITS).map((hit) => {
-        const target = `recall id=${hit.note ? `catalog ${hit.id.split("#")[0]} page ${hit.page}` : address(hit.id, hit.page)}`
-        const also = hit.also?.length ? ` (also ${hit.also.map((location) => (hit.note ? `catalog ${location.id.split("#")[0]} page ${location.page}` : address(location.id, location.page))).join(", ")})` : ""
+        // A thinking hit addresses the thinking layer, the fetch that returns its page.
+        const depth: Layer | undefined = hit.thinking ? "thinking" : undefined
+        const target = `recall id=${hit.note ? `catalog ${hit.id.split("#")[0]} page ${hit.page}` : address(hit.id, hit.page, depth)}`
+        const also = hit.also?.length ? ` (also ${hit.also.map((location) => (hit.note ? `catalog ${location.id.split("#")[0]} page ${location.page}` : address(location.id, location.page, depth))).join(", ")})` : ""
         const label = hit.note ? " (archive note, not original evidence)"
+          : hit.thinking ? " (model thinking, unverified; not evidence of results)"
           : hit.graduated ? ` (graduated session note, ${shortId(hit.graduated.session)}, ${formatDuration(Math.max(0, Date.now() - hit.graduated.end))} ago)`
           : hit.outsideChain ? " (archived evidence outside the active episode chain; may be from a reverted branch)"
           : ""

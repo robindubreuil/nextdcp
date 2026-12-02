@@ -5,16 +5,16 @@ import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { tokens } from "../src/tokens.ts"
 
 test("always-present tool instructions stay small without hiding recall addressing or checkpoint modes", () => {
-  // 0.25.0: conclusions are required and a thinking layer exists, paid for by
-  // tightening elsewhere; the total stays under 1000. The cap only guards against
-  // runaway growth.
+  // 0.25.0: conclusions are required, a thinking layer exists and its settled tails are
+  // searchable, paid for by tightening elsewhere; the total stays under 1000. The cap only
+  // guards against runaway growth.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
   assert.ok(total <= 1000, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
   assert.match(RECALL_DESCRIPTION, /Copy returned addresses into id/)
-  assert.match(RECALL_DESCRIPTION, /thinking \(past model reasoning only; fetched by episode, never searched\)/)
+  assert.match(RECALL_DESCRIPTION, /thinking \(past model reasoning alone, ranked by each step's settled tail\)/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /\{\}/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /already has|already receives/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /no recap|not.*recap/i)

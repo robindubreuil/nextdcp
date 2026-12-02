@@ -156,7 +156,8 @@ entries. No additional model-authored provenance envelope is needed. Each
 direct edit carries its archive conclusions — a `Title:` line, then what the
 author concluded and why, ruled out, and is still unsure. It is the one
 whole-edit refusal left to a main author: a thinking model's reasoning is
-neither replayed after the cut nor searched, so what it worked out must be
+not replayed after the cut, and only its settled tails are searchable —
+labeled, unverified, ranked below evidence — so what it worked out must be
 written where the archive keeps it. `{}` is not an edit: it delegates to the
 compactor, whose handoff already requires a note. There is no appended notes log.
 
@@ -263,11 +264,12 @@ an empty one: a model that sent nothing to change meant exactly that.
   `标题` and either colon read the same, in any casing — is canonicalized to
   `Title:`, then what the author concluded and why, what it ruled out and what
   is still unsure (the prompt asks for at most 150 words), with distinctive paths
-  and symbols as search cues. A thinking model's reasoning is neither replayed
-  after the cut nor searched, so this is where its work survives: a main-authored
-  edit whose archive is missing or holds a title alone is refused whole, named,
-  and nothing is staged. `{}` is not an edit and needs no note. Otherwise a note
-  is never refused for its shape: a bare label names nothing and the note stays
+  and symbols as search cues. A thinking model's reasoning is not replayed after
+  the cut, and only its settled tails are searchable — labeled, unverified, ranked
+  below evidence — so this is where its conclusions live: a main-authored edit
+  whose archive is missing or holds a title alone is refused whole, named, and
+  nothing is staged. `{}` is not an edit and needs no note. Otherwise a note is
+  never refused for its shape: a bare label names nothing and the note stays
   as written, and a note without a title line is named by its opening line, cut
   to a label at a word boundary; when the title is cut from a longer line, that
   line stays in the body, so a label shortens a note without dropping its text.
@@ -645,10 +647,10 @@ ranges are rejected before allocating a missing-ID list.
 
 | Layer | Fetch an episode | Search |
 |---|---|---|
-| `conversation` (default) | Dialogue and lean tool/shell/skill/attachment tags | Dialogue homes, labeled archive notes |
-| `tools` | Full calls, shell output, injected skill/attachment text | Call/row originals, labeled archive notes |
-| `thinking` | Past model reasoning alone, labeled by the calls it precedes | Never searched |
-| `full` | Dialogue and tools interleaved | All homes, labeled archive notes, project graduated notes |
+| `conversation` (default) | Dialogue and lean tool/shell/skill/attachment tags | Dialogue homes, labeled archive notes and thinking tails |
+| `tools` | Full calls, shell output, injected skill/attachment text | Call/row originals, labeled archive notes and thinking tails |
+| `thinking` | Past model reasoning alone, labeled by the calls it precedes | Each step's settled tail alone, labeled; ranks tails only |
+| `full` | Dialogue and tools interleaved | All homes, labeled archive notes and thinking tails, project graduated notes |
 
 Heavy tool arguments/results live in call originals. Shell output, activated
 skills, and decoded inline attachment text live in row originals. Dialogue tags
@@ -656,9 +658,16 @@ point there rather than duplicating their bodies. Archive notes are the author's
 written conclusions — the most curated text in the archive — and rank at every
 depth, labeled as summaries. Hidden reasoning is stored with its raw row and
 rendered at the thinking layer alone, as past reasoning that is unverified and
-not evidence of results; too long and noisy to rank against curated evidence, it
-is never indexed, and a query at that layer is turned away with the fetch
-address. Provider metadata is stored with raw rows and never rendered.
+not evidence of results. Each step's head is too long and noisy to rank, so it
+is echo; only its settled tail — the shortest suffix estimated at 1,000 tokens,
+a whole step when it is shorter — is indexed, from the same bytes the thinking
+layer fetches, so a hit's page is the page the fetch returns. A tail's score is
+scaled by `THINKING_BOOST` (0.025), measured on a real archive: the first page
+stays all evidence wherever evidence suffices, and tails fill it only where
+evidence runs thin. Tails rank at every depth beside archive notes, below equal
+evidence, labeled, and never merge with the evidence they reason about; a query
+at the thinking layer ranks tails alone. Provider metadata is stored with raw
+rows and never rendered.
 Search indexes archived data, not already visible live history. Recall-output
 echoes are excluded from ranking while retaining fetchable text/page alignment.
 

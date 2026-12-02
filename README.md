@@ -263,12 +263,13 @@ checkpoint_now({
   `Title: <episode name>` first line (`标题` and either colon read the same), then
   up to 150 words on what you concluded and why, what you ruled out, and what is
   still unsure, with distinctive paths and symbols as search cues. Your reasoning
-  is neither replayed after the cut nor searchable, so this is where it survives:
-  an edit without a note, or with a title alone, is **not admitted** and nothing is
-  staged (`{}` needs none — the compactor writes the note). An untitled note
-  takes its opening line as its title. A note in CJK prose needs a user message
-  in that script — what the user wrote in this cut or in one an earlier cut
-  archived; never a summary a model wrote. A main edit whose note drifts is
+  is not replayed after the cut, and only its settled tails are searchable —
+  labeled, unverified, ranked below evidence — so this is where your conclusions
+  live: an edit without a note, or with a title alone, is **not admitted** and
+  nothing is staged (`{}` needs none — the compactor writes the note). An untitled
+  note takes its opening line as its title. A note in CJK prose needs a user
+  message in that script — what the user wrote in this cut or in one an earlier
+  cut archived; never a summary a model wrote. A main edit whose note drifts is
   refused by name; a compactor's is repaired once, then reduced to its episode
   name — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
@@ -547,11 +548,15 @@ searchable, including common CJK substrings. Rendered opaque addresses use full
 IDs; unambiguous input prefixes are still accepted. Searchable tool/row originals
 outside the active checkpoint chain are labeled as such (for example after a
 revert), not silently presented as current-branch evidence. A query's `layer`
-selects the depth: `conversation` (default), `tools`, or `full` (both). Provider
-metadata is never rendered. Past model reasoning is archived but never searched:
-fetch it alone with `recall({ id: "E16", layer: "thinking" })`, which returns only
+selects the depth: `conversation` (default), `tools`, `thinking` (tails alone),
+or `full` (everything). Provider metadata is never rendered. Past model reasoning
+is fetched whole with `recall({ id: "E16", layer: "thinking" })`, which returns only
 each step's reasoning, labeled by the tool calls it precedes and marked as past
-reasoning, not evidence of results. OpenCode still controls the compaction cut. A working
+reasoning, not evidence of results. Search ranks only each step's settled tail
+(its last ~1,000 tokens), from those same bytes, so a thinking hit's address
+fetches the page it ranks; such hits are labeled `(model thinking, unverified;
+not evidence of results)`, rank below equal evidence at every depth, and never
+merge with the evidence they reason about. OpenCode still controls the compaction cut. A working
 state replaces the whole cut, so it sets `metadata.keepID: null` and OpenCode
 keeps no verbatim recent tail beside it (the host tail walks back to the latest
 user message regardless of `compaction.keep.tokens` and would duplicate the
