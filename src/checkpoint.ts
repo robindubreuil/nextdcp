@@ -10,31 +10,29 @@ export type CheckpointInput = {
   readonly retire?: readonly { readonly constraint: string; readonly quote: string }[]
 }
 type Users = Parameters<typeof parseHandoff>[2]
+type Archived = Parameters<typeof parseHandoff>[4]
 export type Publication = { readonly messageID: string; readonly id: string }
 export type Evidence = readonly (readonly [string, string])[]
 
 /** Main-model edits use the same canonical merger and constraint proof as generated
  *  handoffs. Resolve quotes against user text — the new rows and the archived
  *  sources of the checkpoint chain — and structured human question replies, never
- *  assistant statements or arbitrary tool output. */
-export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, priorSummary?: string, archived: Parameters<typeof parseHandoff>[5] = []): Handoff {
+ *  assistant statements or arbitrary tool output. An unprovable retirement is
+ *  refused like any other entry, and a drifting note comes back as `drift`: the
+ *  caller refuses it once the archive has had its say. */
+export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, archived: Archived = []): Handoff {
   if (!object(input)) throw new HandoffError("Invalid checkpoint edit schema: input must be an object")
   const unknown = Object.keys(input).filter((key) => !["archive", "working", "retire"].includes(key))
   if (unknown.length) throw new HandoffError(`Invalid checkpoint edit schema: unknown ${unknown.join(", ")}; expect archive, working, retire`)
   if (input.retire !== undefined && !Array.isArray(input.retire))
     throw new HandoffError("Invalid checkpoint edit schema: retire must be an array of {constraint, quote}")
-  for (const item of input.retire ?? []) {
-    if (!object(item) || Object.keys(item).some((key) => !["constraint", "quote"].includes(key)) ||
-        typeof item.constraint !== "string" || typeof item.quote !== "string" || !item.quote.trim())
-      throw new HandoffError("Invalid constraint retirement: {constraint, quote} strings, quote non-empty")
-  }
   if (input.archive !== undefined && typeof input.archive !== "string") throw new HandoffError("Invalid checkpoint edit schema: archive must be text")
   const note = input.archive?.trim()
   // A first seed needs only the objective: the other fields start empty, and models
   // habitually omit an empty list. The placeholder clears the language check; an
   // edit that brought no note is named by the objective it carries.
   const handoff = parseHandoff(JSON.stringify({ archive: note || "Untitled", working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
-    base, users, ids, priorSummary, archived)
+    base, users, ids, archived)
   return note ? handoff : { ...handoff, archive: `Title: ${titleOf(handoff.working.objective)}` }
 }
 

@@ -5,8 +5,8 @@ import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { tokens } from "../src/tokens.ts"
 
 test("always-present tool instructions stay small without hiding recall addressing or checkpoint modes", () => {
-  // 0.23.0: admission now covers archived sources and a same-round re-stage, so the
-  // descriptions grew past 900; the cap only guards against runaway growth.
+  // 0.24.0: recall now says search is lexical and untranslated, so the
+  // descriptions sit just under 1000; the cap only guards against runaway growth.
   assert.ok(tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) <= 1000)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)

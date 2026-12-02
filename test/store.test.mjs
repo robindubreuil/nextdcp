@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { adoptNative, resolveMemory } from "../src/memory.ts"
+import { adoptNative, archiveAnchor, noted, renderHandoff, resolveMemory } from "../src/memory.ts"
 import { createProjectStore, createStore } from "../src/store.ts"
+import { renderWorking } from "../src/working.ts"
 
 class MemoryStorage {
   values = new Map()
@@ -168,6 +169,21 @@ test("a hidden native checkpoint retains its original summary without fabricatin
   const snapshot = await store.forkSnapshot({ messageID: "c1", type: "through" }, [])
   assert.equal(snapshot.at(-1).summary, row.summary)
   assert.equal(await store.getRow("c1"), undefined, "Matching metadata is not an original transcript row")
+})
+
+test("a hidden structured checkpoint is re-rendered from its record alone, the cut's findings included", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "hidden-structured")
+  const working = { objective: "Ship it", constraints: [], state: ["Sealed"], next: ["Release"], references: [] }
+  const note = 'Dropped at the cut: reference "E9" (not an archived episode id).'
+  const pending = await store.prepareArchive([{ id: "u1", type: "user", text: "original" }, { id: "c1", type: "compaction", status: "running" }])
+  const episode = { id: "E1", summary: "Title: Sealed\nNote body.", rowIDs: pending.rowIDs }
+  await store.saveCheckpoint({ id: "c1", parent: pending.parent, episode, working, note })
+  const snapshot = await store.forkSnapshot({ messageID: "c1", type: "through" }, [])
+  assert.deepEqual(snapshot.map((row) => row.id), ["u1", "c1"], "the archived span precedes the re-rendered checkpoint")
+  const state = renderWorking(working, "E1", false, "Sealed", archiveAnchor([episode]))
+  assert.equal(snapshot.at(-1).summary, `${state}\n\nLast cut: ${note}`)
+  assert.equal(noted(state, note), snapshot.at(-1).summary)
+  assert.doesNotMatch(snapshot.at(-1).summary, /Note body/, "the archive note itself stays cold")
 })
 
 test("the first complete original wins; conflicting rewrites are logged and rejected", async () => {

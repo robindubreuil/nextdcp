@@ -70,13 +70,17 @@ runs on older Node) and no code path writes, creates, or moves anything.
 
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
-ocq messages  <session> [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-ocq calls     <session> [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
-ocq show      <session> [seq] [--part N] [--max-chars N] [--json]
+ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
+ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
+ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--limit N | --all] [--json]
+ocq state     [session|all] [--limit N | --all] [--json]
 ```
 
 `<session>` is a full or shortened `ses_` id, a slug, or a unique prefix of
-either; an ambiguous prefix lists the candidates instead of guessing.
+either; an ambiguous prefix lists the candidates instead of guessing. It is
+optional: inside an OpenCode session (`OPENCODE_SESSION_ID` set) the current
+session is used, so `ocq state` with no argument shows where you stand.
 `sessions` ranks by recency, total stored token columns, or cost, greps
 titles and slugs, and with `--tool NAME` lists only the sessions that called
 that tool, each with a `CALLS` count. `messages` walks one conversation with
@@ -98,6 +102,17 @@ Since 2026-11-25 OpenCode stores an assistant message's parts as
 `session_part` rows; older messages keep them inline in the message JSON.
 `ocq` reads both alike and re-attaches the parts, so a message, its part
 count, its estimate and its calls come out the same whichever era wrote it.
+
+`ocq cuts` lists every compaction row with its author — `main` (the session
+model wrote the state), `compactor` (a selected compaction model, named in
+`MODEL`), `legacy` (an older nextdcp build) or `native` (the host compacted
+on its own: the fallback nextdcp reports as a warning, and the one to look
+for first) — with the row's status, estimated size and summary; `--author`
+and `--seq` narrow the list. `ocq state` reads nextdcp's own records: the
+checkpoint chain with the latest working state (objective, constraints,
+state, next, references, and the note the last cut left), and the fallback
+warnings kept per session. `cuts all` and `state all` sweep every session,
+`--limit` bounding `state all`.
 
 ## Compaction model
 
@@ -234,22 +249,29 @@ checkpoint_now({
   only against actual new user text or completed `question` calls' structured human
   answers: an archived earlier message can admit a rule but never retire one. Tool
   prose/metadata, attachments, skill bodies and queued hints hold no user spans.
-  Validation proves source text, not its intent; the
+  A retirement that fails a test — malformed, not a current rule, a quote no user
+  message of this cut holds — is dropped and named like an unproven rule, and the
+  rule stays. Validation proves source text, not its intent; the
   author must distinguish instructions from quotations and temporary requirements.
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
   An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
   and call IDs belong in the archive note.
 - The `archive` note is cold search evidence, not a second copy of the working
-  state: a `Title: <episode name>` first line, then 1–3 brief outcome/search-cue
-  sentences. It is optional. An untitled note takes its opening line as its title;
-  an edit without a note is named by its objective.
-- There is **no arbitrary edit-payload cap**. The entire merged state is measured
-  against `memory.budget` as a **soft target**; the tool asks for under ~1k tokens
-  without history or detail that files or `recall` restore. The result reports what
-  the edit became — item counts, estimated size, each admitted rule with the text
-  pinned to the user's words — and, past the target, asks for reference detail to
-  move into a file. A valid over-budget
-  edit is kept whole and committed without truncation or a second size-only rewrite.
+  state: a `Title: <episode name>` first line (`标题` and either colon read the
+  same), then 1–3 brief outcome/search-cue sentences. It is optional. An untitled
+  note takes its opening line as its title; an edit without a note is named by its
+  objective. A note in CJK prose needs a user message in that script — what the
+  user wrote in this cut or in one an earlier cut archived; never a summary a model
+  wrote. A main edit whose note drifts is refused by name; a compactor's is
+  repaired once, then reduced to its episode name — never a native cut for a label.
+- There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
+  entire merged state is measured: under ~1k tokens, without history or detail
+  that files or `recall` restore, is the target; above it the result asks for
+  reference detail to move into a file; above `memory.budget` (default 2k) the edit
+  is **not admitted**, and the refusal names the repair — move the detail, then
+  re-send, or send `{}` for compactor generation. The result reports what the edit
+  became — item counts, estimated size, each admitted rule with the text pinned to
+  the user's words.
 
 Use the tool as the **only tool call in its step**. At the actual cut the staged
 edit is revalidated against its base and against the evidence inside its own span:
@@ -257,6 +279,12 @@ changed evidence there, or a missing observation after reload, selects compactor
 regeneration instead of committing stale state; work after the boundary simply rides
 live. Malformed edits are refused before admission. An uncommitted edit is transient;
 a committed state and its authorship are durable.
+
+Every cut ends its summary with **`Last cut: …`** — what the cut itself found: a
+state past its target, entries dropped at the cut (an unproven rule or retirement,
+an unknown reference), a staged edit left unused and replaced by generation, a note
+reduced to its episode name. It is stored with the checkpoint and reaches the next
+model with the summary, where a warning row never does.
 
 **Admission is not completion.** The tool reports **Prepared**, **Already pending**,
 **Not admitted**, or **Failed**. Prepared means the cut is **staged at this step
@@ -451,7 +479,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
-| `memory.budget` | `2000` | Soft target for the complete rendered working state, including headings and references. Valid main-authored edits above it are noted in the tool result and commit whole, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings and references. A main-authored edit above it is not admitted, and the refusal names the repair; above the ~1000 target it commits whole, noted in the tool result, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless. |
 
 If the model's window is unavailable, the plugin does not guess it: the
@@ -477,8 +505,8 @@ Every retry carries its failure; a repeated hook reuses an already committed
 checkpoint rather than generating again. Only the current objective, standing constraints,
 relevant verified state, unfinished work, and at most three evidence references
 are kept visible. Completed work is archived, not appended to the handoff. An
-unproven constraint or an unknown reference is dropped and disclosed by a
-warning rather than failing an otherwise valid handoff. Inline generation already sees
+unproven constraint or retirement, or an unknown reference, is dropped and disclosed — by a
+warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. Inline generation already sees
 the checkpoint and user text, so its prompt does
 not repeat the prior state or a directory of user-message snippets. A stateless
 compaction model still receives the complete prior state and readable new cut.
@@ -587,9 +615,11 @@ and backups accordingly.
   and the episode is marked with a recall gap. Conflicting tool-call IDs keep
   the first archived original. Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
-- The memory budget is checked against the entire rendered state. Valid main
-  edits above the soft target commit whole, noted once in the tool result, with
-  no generation.
+- The memory budget is checked against the entire rendered state. A main edit
+  above the ~1000 target commits whole, noted once in the tool result, with no
+  generation; one above the budget is not admitted, its refusal naming the repair,
+  and a staged edit that outgrows the budget by its cut is refused the same way
+  and regenerated.
   When generation is required, the plugin gets at most two attempts; unsupported-input checks
   conservatively consume an attempt too. Native host fallback can make its own
   request afterward. Constraints are never truncated to make the budget pass. A valid

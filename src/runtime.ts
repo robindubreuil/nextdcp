@@ -2,9 +2,9 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionCompaction, SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
-import { adoptNative, archiveAnchor, episodeRows, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
+import { adoptNative, archiveAnchor, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, workingPrompt } from "./prompts.ts"
-import { budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, measureWorking, parseHandoff, refusedNote, type Handoff, type HandoffBase, type Refused } from "./working.ts"
+import { anchored, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -30,22 +30,31 @@ type Gate = Round & { checkpoint: string | null; growth: number }
 type Admission = { readonly status: "requested" | "already-pending" | "not-admitted" | "failed"; readonly reason: string }
 type Thermostat = { readonly bounds: BudgetBounds; readonly entry: ThermostatEntry | undefined }
 type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff }
+/** A handoff measured as the cut would store it: its summary, size and generator. */
+type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly generator?: string }
 type Memory = ReturnType<typeof resolveMemory>
-/** The working-state target of a main-authored edit, in estimated tokens; its
- *  soft ceiling stays memory.budget. */
+/** The working-state target of a main-authored edit, in estimated tokens; the
+ *  memory budget above it is a ceiling admission refuses, never a cap it trims. */
 const STATE_TARGET = 1_000
+const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
 /** What an edit became: the merged state's counts and size, each admitted rule
  *  with the text pinned to the user's words, and — past the target — where
  *  reference detail belongs instead of the state. */
 const digest = (handoff: Handoff, size: number, budget: number, previous: readonly string[]): string => {
-  const { state, next, constraints } = handoff.working, admitted = constraints.filter((rule) => !previous.includes(rule))
-  const target = Math.min(STATE_TARGET, budget), detail = "move reference detail (tables, payloads, geometry) into a file and keep its path"
+  const { state, next, constraints } = handoff.working, admitted = constraints.filter((rule) => !previous.includes(rule)), target = Math.min(STATE_TARGET, budget)
   return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
-    (size > budget ? ` Exceeds the soft target ${budget}; kept whole — ${detail}.` : size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${detail}.` : "")
+    (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "")
+}
+/** The cut's size finding for the summary it leaves behind: nothing under the target. */
+const sizeFinding = (size: number, budget: number): string => {
+  const target = Math.min(STATE_TARGET, budget)
+  return size > target ? `The working state is ~${size} tokens, above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : ""
 }
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
-const handoffMetadata = (author?: Checkpoint["author"], keep?: string) => ({ keepID: keep ?? null, nextdcp: { version: 2, ...(author ? { author } : {}) } })
+// `model` names the stateless model that generated the state, when one did.
+const handoffMetadata = (author?: Checkpoint["author"], keep?: string, model?: string) =>
+  ({ keepID: keep ?? null, nextdcp: { version: 2, ...(author ? { author } : {}), ...(model ? { model } : {}) } })
 
 // All per-session runtime state in one record, so a session's lifecycle — above all
 // deletion — touches a single entry instead of a dozen maps keyed in parallel.
@@ -593,11 +602,12 @@ export function createController(context: Plugin.Context) {
       catch (error) { backfill = undefined; log("archived user sources", error); return memory.users }
     }
   }
-  /** Parse against the recorded sources; a refused rule then asks the archive
-   *  once and is judged again against everything the user said in this session. */
-  const parseArchived = async <T>(sessionID: SessionID, memory: Memory, parse: (archived: readonly UserSource[]) => T, refusals: (result: T) => readonly Refused[]): Promise<T> => {
+  /** Parse against the recorded sources; a refused rule or a note in a language
+   *  no recorded user message supports then asks the archive once, and the
+   *  handoff is judged again against everything the user said in this session. */
+  const parseArchived = async (sessionID: SessionID, memory: Memory, parse: (archived: readonly UserSource[]) => Handoff): Promise<Handoff> => {
     const result = parse(memory.users)
-    if (memory.usersComplete || !refusals(result).some((item) => item.kind === "constraint")) return result
+    if (memory.usersComplete || !needsArchive(result)) return result
     const archived = await archivedUsers(sessionID, memory)()
     return archived.length === memory.users.length ? result : parse(archived)
   }
@@ -657,7 +667,7 @@ export function createController(context: Plugin.Context) {
         if (!event.result) {
           const summary = renderHandoff(resolveMemory(saved.id, await store.chain(saved.id)))
           await lifecycle.assertOpen(event.sessionID)
-          event.result = { summary, metadata: handoffMetadata(saved.author, keep) }
+          event.result = { summary, metadata: handoffMetadata(saved.author, keep, saved.generator) }
         }
         if (entry.cut) entry.cut.author = saved.author
         return
@@ -697,14 +707,19 @@ export function createController(context: Plugin.Context) {
         ...(stamps.length ? { start: Math.min(...stamps), end: Math.max(...stamps) } : {}),
         ...(!boundary.archived ? { gap: true } : {}),
       })
-      // One shared two-attempt budget across the selected-model fallback. Valid
-      // oversized state is kept as a candidate; never truncate constraints.
-      const candidates: { readonly handoff: Handoff; readonly rendered: string; readonly size: number }[] = []
-      let chosen: { readonly handoff: Handoff; readonly summary: string } | undefined
+      // One shared two-attempt budget across the selected-model fallback. A valid
+      // state that is oversized, or whose note drifts, is kept as a candidate:
+      // never truncate constraints, never drop to native compaction for a label.
+      const candidates: Settled[] = []
+      let chosen: Settled | undefined
       const prior: HandoffBase = existing // a checkpoint's shape already: its working state, or only its constraints
-      const priorSummary = existing.working ? undefined : existing.episodes.at(-1)?.summary
+      const settle = (handoff: Handoff, generator?: string): Settled => {
+        const { rendered, size } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episodeFor(handoff.archive)]))
+        return { handoff, summary: rendered, size, ...(generator ? { generator } : {}) }
+      }
       let author: Checkpoint["author"] = "compactor"
       const proposal = staged?.proposal
+      let stagedFailure: string | undefined
       if (proposal) {
         // A staged cut covers only its own span: rows outside it (the parent's tail, later
         // work riding live) are not the edit's evidence and cannot invalidate it.
@@ -715,25 +730,33 @@ export function createController(context: Plugin.Context) {
           const stale = changedEvidence(before, rows.filter((row) => within.has(row.id)), proposal.publication, true)
           if (stale) throw new HandoffError(stale)
           const handoff = await parseArchived(event.sessionID, existing,
-            (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, priorSummary, archived), (result) => result.refused)
+            (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, archived))
+          // Re-judged at the cut under the cut's own limits. The staged edit is a
+          // main model's: a drifting note or an oversized state refuses it outright.
+          const settled = settle(anchored(handoff))
+          if (settled.size > memoryBudget) throw new HandoffError(budgetFailure(settled.size, memoryBudget))
           if (handoff.refused.length) await warnCycle(`The staged checkpoint edit lost entries at the cut: ${refusedNote(handoff.refused)}.`)
-          chosen = { handoff, summary: measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episodeFor(handoff.archive)])).rendered }
+          chosen = settled
           author = "main"
         } catch (error) {
-          await warnCycle(`Cannot use the main-authored checkpoint edit (${error instanceof Error ? error.message : "validation failed"}); the compactor will regenerate from the actual cut.`)
+          stagedFailure = error instanceof Error ? error.message : "validation failed"
+          await warnCycle(`Cannot use the main-authored checkpoint edit (${stagedFailure}); the compactor will regenerate from the actual cut.`)
         }
       }
-      const validate = async (result: Handoff) => {
+      const validate = async (result: Handoff, generator?: string) => {
         // A rule the compactor proposed without a new-user quote is dropped, not kept on
         // trust: say so, because a user instruction may be going out of the working state.
         const lost = result.refused.filter((item) => item.kind === "constraint")
         if (lost.length) await warnCycle(`The compactor's handoff dropped ${lost.length} proposed constraint${lost.length === 1 ? "" : "s"}: ${refusedNote(lost)}. Standing rules are unchanged.`)
-        const { rendered, size } = measureWorking(result.working, id, gap, episodeNote(result.archive).title, archiveAnchor([...existing.episodes, episodeFor(result.archive)]))
-        if (size > memoryBudget) {
-          candidates.push({ handoff: result, rendered, size })
-          throw new HandoffError(budgetFailure(size, memoryBudget))
+        const unretired = result.refused.filter((item) => item.kind === "retirement")
+        if (unretired.length) await warnCycle(`The compactor's handoff proposed ${unretired.length} retirement${unretired.length === 1 ? "" : "s"} without proof: ${refusedNote(unretired)}. Standing rules are unchanged.`)
+        const settled = settle(result, generator)
+        // Either defect leaves a valid state: keep it, and spend the repair on the defect.
+        if (result.drift || settled.size > memoryBudget) {
+          candidates.push(settled)
+          throw new HandoffError(result.drift ? LANGUAGE_FAILURE : budgetFailure(settled.size, memoryBudget))
         }
-        chosen = { handoff: result, summary: rendered }
+        chosen = settled
       }
       let failure: string | undefined
       let target: ModelRef | undefined
@@ -746,6 +769,7 @@ export function createController(context: Plugin.Context) {
         // fallback may have lost protected rules from its summary: supply those.
         const prompt = workingPrompt(target ? { ...context, previous: existing.working ?? renderHandoff(existing) }
           : !existing.working && existing.constraints.length ? { ...context, constraints: existing.constraints } : context, failure)
+        const generator = target ? modelLabel(target) : undefined
         try {
           await lifecycle.assertOpen(event.sessionID)
           let raw: string
@@ -754,7 +778,7 @@ export function createController(context: Plugin.Context) {
           } else raw = (await ctx.session.generate({ sessionID: event.sessionID, prompt }, { signal: lifecycle.signal(event.sessionID) })).text
           await lifecycle.assertOpen(event.sessionID)
           await validate(await parseArchived(event.sessionID, existing,
-            (archived) => parseHandoff(raw, prior, transcriptRows, ids, priorSummary, archived), (result) => result.refused))
+            (archived) => parseHandoff(raw, prior, transcriptRows, ids, archived)), generator)
           break
         } catch (error) {
           await lifecycle.assertOpen(event.sessionID)
@@ -766,16 +790,30 @@ export function createController(context: Plugin.Context) {
           if (attempt === 1 && !candidates.length) throw error
         }
       }
+      let reduced = false
       if (!chosen) {
         if (!candidates.length) throw new Error("No bounded handoff")
         const best = candidates.reduce((shortest, item) => (item.size < shortest.size ? item : shortest))
-        await warnCycle(`Working state exceeded its budget (${best.size} > ${memoryBudget} estimated tokens); accepted the shortest valid handoff rather than falling back to unbounded native compaction.`)
-        chosen = { handoff: best.handoff, summary: best.rendered }
+        // The shortest valid artifact stands. A note no user message anchors is
+        // reduced to the episode's name: never native compaction for a label.
+        reduced = best.handoff.drift === true
+        chosen = settle(reduced ? { ...best.handoff, archive: `Title: ${id}` } : best.handoff, best.generator)
+        await warnCycle(`${chosen.size > memoryBudget ? `Working state exceeded its budget (${chosen.size} > ${memoryBudget} estimated tokens); ` : ""}accepted the shortest valid handoff rather than falling back to unbounded native compaction${reduced ? `; its archive note was reduced to "Title: ${id}" (${LANGUAGE_FAILURE})` : ""}.`)
       }
-      const { handoff, summary } = chosen
+      const { handoff, summary, size, generator } = chosen
+      // The cut's findings ride into the next context with the summary, since a
+      // warning row never reaches the model: what to shed, what was dropped, and
+      // when the staged edit gave way to generation.
+      const note = [
+        sizeFinding(size, memoryBudget),
+        handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
+        stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut.` : "",
+        reduced ? `The archive note was not in the language of the user's messages; it was reduced to "Title: ${id}".` : "",
+      ].filter(Boolean).join(" ")
       const episode = episodeFor(handoff.archive)
       const record: Checkpoint = { id: boundary.id, parent: boundary.parent, episode, author, working: handoff.working, users: userSources(transcriptRows),
-        ...(handoff.retiredConstraints.length ? { retiredConstraints: handoff.retiredConstraints } : {}) }
+        ...(handoff.retiredConstraints.length ? { retiredConstraints: handoff.retiredConstraints } : {}),
+        ...(generator ? { generator } : {}), ...(note ? { note } : {}) }
       await store.saveCheckpoint(record)
       if (!warned) await models.clearWarning(event.sessionID)
       // The closing cycle spans the rows this cut archived: everything after the
@@ -786,7 +824,7 @@ export function createController(context: Plugin.Context) {
       if (live) live.hint = undefined // The committed handoff is the signal's only consumer.
       if (entry.cut) entry.cut.author = author
       await lifecycle.assertOpen(event.sessionID)
-      event.result = { summary, metadata: handoffMetadata(author, keep) }
+      event.result = { summary: noted(summary, note), metadata: handoffMetadata(author, keep, generator) }
     } catch (error) {
       await lifecycle.assertOpen(event.sessionID)
       const detail = error instanceof HandoffError ? error.message : "generation or checkpoint storage failed"
@@ -1232,11 +1270,13 @@ export function createController(context: Plugin.Context) {
     let proposal: Proposal | undefined, regenerate: string | undefined, notes = ""
     if (edited) try {
       const existing = await memoryAt(sessionID, rows, checkpoint)
-      const handoff = await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
-        new Set(existing.catalog.keys()), base || existing.working ? undefined : existing.episodes.at(-1)?.summary, archived), (result) => result.refused)
+      const handoff = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
+        new Set(existing.catalog.keys()), archived)))
       const episode: Episode = { id: "next", summary: handoff.archive, rowIDs: [] }
       const { size } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episode]))
-      // Size and refusals are facts about the edit, not failures: it is kept whole.
+      // The ceiling is the one hard limit, refused with its repair: the model is
+      // here to make it. Under it, size is a fact about the edit, never a failure.
+      if (size > memoryBudget) throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling; ${DETAIL}, then re-send, or send {} for compactor generation`)
       notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints)}`
       if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
       const observed = entry.evidence

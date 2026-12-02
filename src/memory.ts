@@ -16,7 +16,22 @@ export type Episode = {
 /** `users` are the user sources of the episode's span, recorded with the record so
  *  a rule quoted from a message that left the context stays provable. A record
  *  without them predates that, and a one-time archive read completes its chain. */
-export type Checkpoint = { readonly id: string; readonly parent: string | null; readonly episode: Episode; readonly author?: "main" | "compactor"; readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retiredConstraints?: readonly Retirement[]; readonly users?: readonly UserSource[] }
+export type Checkpoint = {
+  readonly id: string
+  readonly parent: string | null
+  readonly episode: Episode
+  readonly author?: "main" | "compactor"
+  readonly working?: WorkingMemory
+  readonly constraints?: readonly string[]
+  readonly retiredConstraints?: readonly Retirement[]
+  readonly users?: readonly UserSource[]
+  /** The stateless model that generated the working state, when one did. */
+  readonly generator?: string
+  /** What the cut itself found — a state past its target, entries dropped at the
+   *  cut, a staged edit left unused. It rides into the next context with the
+   *  summary, where a warning row never reaches the model. */
+  readonly note?: string
+}
 export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string }
 
 /** The episode ends at the selected checkpoint (default: running), not at native compaction's retained-tail cut. */
@@ -69,11 +84,15 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
   }
   const latest = current === null ? undefined : records.get(current)
   return { episodes, catalog, working: latest?.episode.native ? undefined : latest?.working,
-    constraints: latest?.working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id,
+    constraints: latest?.working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id, note: latest?.note,
     /** The chain's user sources, oldest first; complete only when every record brought its own. */
     users: lineage.flatMap((record) => record.users ?? []),
     usersComplete: lineage.every((record) => record.users !== undefined) }
 }
+
+/** The working state followed by the cut's own findings. The summary a host
+ *  stores and the one re-rendered from records alone share this composition. */
+export const noted = (summary: string, note?: string): string => note ? `${summary}\n\nLast cut: ${note}` : summary
 
 /** Only the latest working state is visible; without one, adopted native summaries render as the bounded episode chain. */
 export function renderHandoff(memory: ReturnType<typeof resolveMemory>): string {
@@ -84,7 +103,7 @@ export function renderHandoff(memory: ReturnType<typeof resolveMemory>): string 
     return constraints + renderMemory(memory.episodes)
   }
   const anchor = archiveAnchor(memory.episodes)
-  return renderWorking(memory.working, memory.through, gap, title, anchor)
+  return noted(renderWorking(memory.working, memory.through, gap, title, anchor), memory.note)
 }
 
 /** The archive anchor: episode count, endpoints, and the covered span at adaptive precision. */

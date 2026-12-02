@@ -2,17 +2,30 @@
 // ocq — read-only inspector for the local OpenCode session database.
 //
 //   ocq sessions [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
-//   ocq messages <session> [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-//   ocq calls    <session> [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
-//   ocq show     <session> [seq] [--part N] [--max-chars N] [--json]
+//   ocq messages [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq calls    [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
+//   ocq cuts     [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq state    [session|all] [--limit N | --all] [--json]
 //
 // Complements nextdcp's curated recall archive with raw facts straight from
 // the live database. Strictly read-only: sqlite opens the file with
 // readOnly and no code path here writes, creates or moves anything.
 //
+// A session reference may be omitted: the host exports OPENCODE_SESSION_ID
+// to every shell a session spawns, so `ocq calls --name checkpoint_now`
+// inspects the session it runs in without the model having to know its id.
+//
 // Assistant parts moved to session_part on 2026-11-25; older rows keep them
 // inline in the message JSON. Both are read alike, so every message is
 // handled in the host's row shape: its JSON with `content` re-attached.
+//
+// `cuts` reads compaction rows — who authored each cut (the session model, a
+// selected compaction model, an older plugin build, or the host itself when
+// nextdcp fell back) — and `state` reads nextdcp's own records from the kv
+// table: the checkpoint chain, the latest working state and every stored
+// fallback warning. The plugin's console output never reaches the server
+// log, so these two views are where a fallback can be seen at all.
 
 import { existsSync } from "node:fs"
 import { object } from "./guards.ts"
@@ -28,11 +41,15 @@ const USAGE = `ocq — read-only inspector for the local OpenCode session databa
 
 usage:
   ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
-  ocq messages  <session> [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-  ocq calls     <session> [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
-  ocq show      <session> [seq] [--part N] [--max-chars N] [--json]
+  ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
+  ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq state     [session|all] [--limit N | --all] [--json]
 
-  <session>  a full or shortened ses_ id, or a slug prefix
+  <session>  a full or shortened ses_ id, or a slug prefix; omitted, the
+             session ocq runs in (OPENCODE_SESSION_ID)
+  all        every session, for cuts and state
   --db PATH  database to inspect (default: the live opencode.db)
 
 The database is only ever opened read-only. EST figures are nextdcp's
@@ -41,7 +58,14 @@ per-message usage in the database. Assistant parts live in session_part
 for current rows and inline in the message JSON for older ones; both are
 shown the same way. 'ocq calls' lists tool calls — filter by --name to
 follow one tool across a session, then 'ocq show <session> <seq> --part N'
-for a call's full input and output.`
+for a call's full input and output.
+
+'ocq cuts' lists compaction rows with their author: main (the session
+model wrote the state), compactor (a selected compaction model), legacy
+(an older nextdcp build) or native (the host compacted on its own — the
+fallback nextdcp reports as a warning). 'ocq state' reads nextdcp's saved
+records: the checkpoint chain with the latest working state, and the
+fallback warnings kept per session.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -50,7 +74,7 @@ function fail(message: string): never {
 
 // --- arguments -----------------------------------------------------------------
 
-const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "part", "max-chars"])
+const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "author", "part", "max-chars"])
 const FLAG_OPTIONS = new Set(["all", "json", "help"])
 
 type Options = Record<string, string | true>
@@ -162,14 +186,25 @@ function duration(milliseconds: number | undefined): string {
 
 const oneline = (input: unknown): string => (typeof input === "string" ? input.replace(/\s+/g, " ").trim() : "")
 
+/** Cut at a character boundary: a surrogate pair is never split. */
 function clip(input: string, max: number): { body: string; more: number } {
-  return input.length <= max ? { body: input, more: 0 } : { body: input.slice(0, max), more: input.length - max }
+  const chars = [...input]
+  return chars.length <= max ? { body: input, more: 0 } : { body: chars.slice(0, max).join(""), more: chars.length - max }
 }
 
+/** Terminal columns a cell occupies: CJK ideographs, kana, hangul, fullwidth
+ *  forms and emoji render two wide, everything else one. Padding by string
+ *  length would misalign every row that carries a CJK title. */
+const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u
+const displayWidth = (cell: string): number => [...cell].reduce((width, char) => width + (WIDE.test(char) ? 2 : 1), 0)
+
 function printTable(head: readonly string[], rows: readonly (readonly string[])[], right: readonly boolean[]) {
-  const widths = head.map((label, column) => Math.max(label.length, ...rows.map((row) => row[column]!.length)))
+  const widths = head.map((label, column) => Math.max(displayWidth(label), ...rows.map((row) => displayWidth(row[column]!))))
   const line = (row: readonly string[]) =>
-    row.map((cell, column) => (right[column] ? cell.padStart(widths[column]!) : cell.padEnd(widths[column]!))).join("  ")
+    row.map((cell, column) => {
+      const fill = " ".repeat(Math.max(0, widths[column]! - displayWidth(cell)))
+      return right[column] ? fill + cell : cell + fill
+    }).join("  ")
   console.log(line(head))
   for (const row of rows) console.log(line(row))
 }
@@ -205,6 +240,15 @@ function resolveSession(database: Database, ref: string): string {
   if (!rows.length) fail(`no session matches "${ref}" (tried exact id/slug, id prefix and slug prefix)`)
   const listing = rows.slice(0, 8).map((row) => `  ${row.id}  ${oneline(row.title) || row.slug || ""}`)
   fail(`"${ref}" is ambiguous across ${rows.length} sessions:\n${listing.join("\n")}${rows.length > 8 ? `\n  … and ${rows.length - 8} more` : ""}`)
+}
+
+/** The one session a command reads: the reference it was given, else the
+ *  session ocq runs in — the host exports OPENCODE_SESSION_ID to every shell
+ *  a session spawns, so a model can inspect its own session without its id. */
+function ownSession(args: readonly string[], command: string, database: Database): string {
+  const own = args[0] ?? process.env.OPENCODE_SESSION_ID
+  if (!own) fail(`${command} needs a session reference: none was given and OPENCODE_SESSION_ID is not set`)
+  return resolveSession(database, own)
 }
 
 interface SessionRow {
@@ -369,8 +413,8 @@ function timings(data: MessageData): { ttft: number | undefined; stream: number 
 }
 
 function messagesCommand(args: readonly string[], options: Options, database: Database) {
-  if (args.length !== 1) fail("messages takes exactly one session reference")
-  const id = resolveSession(database, args[0]!)
+  if (args.length > 1) fail("messages takes at most one session reference")
+  const id = ownSession(args, "messages", database)
   const where = ["session_id = ?1"], params: SQLInputValue[] = [id], bind = binder(params)
   const types = list(options, "type")
   if (types !== undefined) where.push(`type IN (${types.map((entry) => bind(entry)).join(",")})`)
@@ -450,8 +494,8 @@ function toCall(row: CallRow): Call {
 }
 
 function callsCommand(args: readonly string[], options: Options, database: Database) {
-  if (args.length !== 1) fail("calls takes exactly one session reference")
-  const id = resolveSession(database, args[0]!)
+  if (args.length > 1) fail("calls takes at most one session reference")
+  const id = ownSession(args, "calls", database)
   const where: string[] = [], params: SQLInputValue[] = [id], bind = binder(params)
   for (const [option, column] of [["name", "name"], ["status", "status"]] as const) {
     const entries = list(options, option)
@@ -517,10 +561,11 @@ function blocksFor(message: Message): Block[] {
 }
 
 function showCommand(args: readonly string[], options: Options, database: Database) {
-  if (args.length < 1 || args.length > 2) fail("show takes a session reference and an optional message seq")
-  const [reference, seq] = args
+  if (args.length > 2) fail('show takes a session reference and an optional message seq, or just a seq in the session ocq runs in')
+  // A lone number is a seq: no session reference starts with digits.
+  const [reference, seq] = args.length === 1 && /^\d+$/.test(args[0]!) ? [undefined, args[0]] : args
   if (seq !== undefined && !/^\d+$/.test(seq)) fail(`seq must be a non-negative integer, got "${seq}"`)
-  const id = resolveSession(database, reference!)
+  const id = ownSession(reference === undefined ? [] : [reference], "show", database)
   const selector = "SELECT id, seq, type, time_created, data FROM session_message WHERE session_id = ?1"
   const row = seq !== undefined
     ? database.prepare(`${selector} AND seq = ?2`).get(id, Number(seq)) as StoredMessage | undefined
@@ -564,6 +609,185 @@ function showCommand(args: readonly string[], options: Options, database: Databa
   }
 }
 
+// --- cuts -----------------------------------------------------------------------
+
+const AUTHORS = ["main", "compactor", "legacy", "native"] as const
+type Author = (typeof AUTHORS)[number]
+type CutRow = StoredMessage & { session_id: string }
+type Cut = {
+  session: string; seq: number; status: string; author: Author; model: string | null; generator: string | null
+  est: number; summary: string; created: number
+}
+
+/** Who wrote the state a compaction row carries. The plugin records its author
+ *  in metadata.nextdcp; an older build left only the version marker; the
+ *  host's own compaction leaves neither — the native fallback nextdcp warns
+ *  about. `generator` names the stateless compaction model when one wrote the
+ *  handoff; without it the row's model, the session model, did. */
+function cutAuthor(data: Record<string, unknown>): { author: Author; generator: string | null } {
+  const metadata = object(data.metadata) ? data.metadata : undefined
+  const next = metadata !== undefined && object(metadata.nextdcp) ? metadata.nextdcp : undefined
+  if (!next) return { author: "native", generator: null }
+  return { author: next.author === "main" || next.author === "compactor" ? next.author : "legacy", generator: typeof next.model === "string" ? next.model : null }
+}
+
+function toCut(row: CutRow, read: (row: StoredMessage) => Message): Cut {
+  const message = read(row), { data } = message, { author, generator } = cutAuthor(data)
+  return {
+    session: row.session_id, seq: row.seq, author, generator,
+    status: typeof data.status === "string" ? data.status : "?",
+    model: generator ?? modelLabel(object(data.model) ? data.model : undefined),
+    est: estimate(message), summary: typeof data.summary === "string" ? data.summary : "", created: row.time_created,
+  }
+}
+
+function cutsCommand(args: readonly string[], options: Options, database: Database) {
+  if (args.length > 1) fail('cuts takes at most one session reference, or "all"')
+  const every = args[0] === "all"
+  const id = every ? undefined : ownSession(args, "cuts", database)
+  const authors = list(options, "author")
+  for (const author of authors ?? []) if (!(AUTHORS as readonly string[]).includes(author)) fail(`--author expects main, compactor, legacy or native, got "${author}"`)
+  const where: string[] = ["m.type = 'compaction'"], params: SQLInputValue[] = [], bind = binder(params)
+  if (id !== undefined) where.push(`m.session_id = ${bind(id)}`)
+  seqFilter(options, where, bind)
+  const rows = database
+    .prepare(`SELECT m.id, m.session_id, m.seq, m.type, m.time_created, m.data FROM session_message m
+              WHERE ${where.join(" AND ")} ORDER BY ${every ? "m.time_created DESC, m.session_id, " : ""}m.seq`)
+    .all(...params) as unknown as CutRow[]
+  const read = reader(database)
+  const matched = rows.map((row) => toCut(row, read)).filter((cut) => authors === undefined || authors.includes(cut.author))
+  const cuts = bounded(matched, matched.length, options), now = Date.now()
+  if (options.json === true) {
+    console.log(JSON.stringify(cuts.map((cut) => ({
+      session: cut.session, seq: cut.seq, status: cut.status, author: cut.author, model: cut.model, generator: cut.generator,
+      estTokens: cut.est, preview: clip(oneline(cut.summary), 60).body, created: cut.created,
+    })), null, 2))
+    return
+  }
+  printTable(
+    [...(every ? ["SESSION"] : []), "SEQ", "AUTHOR", "STATUS", "MODEL", "EST", "SUMMARY", "TIME"],
+    cuts.map((cut) => [
+      ...(every ? [cut.session] : []), String(cut.seq), cut.author, cut.status, cut.model ?? "-", compact(cut.est),
+      clip(oneline(cut.summary), 60).body, since(cut.created, now),
+    ]),
+    [...(every ? [false] : []), true, false, false, false, true, false, false],
+  )
+}
+
+// --- state ----------------------------------------------------------------------
+
+/** The plugin's namespace in the host's kv table: `plugin:` plus the UTF-16
+ *  code units of its name as four-digit hex, then `:`. */
+const STORE = `plugin:${[..."nextdcp"].map((char) => char.charCodeAt(0).toString(16).padStart(4, "0")).join("")}:sessions/`
+
+/** A stored value decodes twice: the host wraps every string it stores, and
+ *  the plugin stores its records as JSON strings. A plain text (the latest
+ *  warning) is kept as is when its second parse fails. */
+function stored(value: string): unknown {
+  let parsed: unknown = JSON.parse(value)
+  if (typeof parsed === "string") { try { parsed = JSON.parse(parsed) } catch { /* plain text */ } }
+  return parsed
+}
+
+type Warning = { time: number; message: string }
+type Records = { records: Map<string, Record<string, unknown>>; warnings: Warning[]; updated: number }
+type StateEntry = { session: string; head: { id: string; seq: number } | null; chain: number; record: Record<string, unknown> | null; warnings: readonly Warning[]; updated: number }
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
+
+/** Checkpoint records and fallback warnings under the plugin's session
+ *  namespaces: one session's, or every session that has any. Keys are read in
+ *  a bounded range off the kv index and filtered by kind in SQL, so no row or
+ *  call payload is ever decoded. */
+function storedRecords(database: Database, id: string | undefined): Map<string, Records> {
+  const from = STORE + (id === undefined ? "" : `${encodeURIComponent(id)}/`), to = `${from.slice(0, -1)}0`
+  const rows = database.prepare(`SELECT key, value, time_updated FROM kv
+    WHERE key >= ?1 AND key < ?2 AND (key LIKE '%/checkpoints/%' OR key LIKE '%/model/warnings')`).all(from, to) as
+    { key: string; value: string; time_updated: number }[]
+  const sessions = new Map<string, Records>()
+  for (const row of rows) {
+    const session = decodeURIComponent(row.key.slice(STORE.length).split("/")[0]!)
+    const entry = sessions.get(session) ?? { records: new Map<string, Record<string, unknown>>(), warnings: [], updated: 0 }
+    sessions.set(session, entry)
+    entry.updated = Math.max(entry.updated, row.time_updated)
+    let value: unknown
+    try { value = stored(row.value) } catch { continue } // An unreadable record is skipped, as the plugin skips it.
+    if (row.key.includes("/checkpoints/")) {
+      if (object(value)) entry.records.set(decodeURIComponent(row.key.slice(row.key.lastIndexOf("/") + 1)), value)
+    } else if (Array.isArray(value)) {
+      entry.warnings = value.flatMap((item) => object(item) && typeof item.time === "number" && typeof item.message === "string" ? [{ time: item.time, message: item.message }] : [])
+    }
+  }
+  return sessions
+}
+
+/** The latest completed compaction row per session: the checkpoint the plugin resolves memory from. */
+function heads(database: Database): Map<string, { id: string; seq: number }> {
+  const latest = new Map<string, { id: string; seq: number }>()
+  const rows = database.prepare(`SELECT session_id, id, seq FROM session_message
+    WHERE type = 'compaction' AND json_extract(data, '$.status') = 'completed' ORDER BY seq`).all() as { session_id: string; id: string; seq: number }[]
+  for (const row of rows) latest.set(row.session_id, { id: row.id, seq: row.seq })
+  return latest
+}
+
+/** The head's record, and how many records lie on its chain back to the first. */
+function chainOf(records: ReadonlyMap<string, Record<string, unknown>>, head: { id: string } | null) {
+  const seen = new Set<string>()
+  for (let key = head?.id; key !== undefined && records.has(key) && !seen.has(key);) {
+    seen.add(key)
+    const parent = records.get(key)!.parent
+    key = typeof parent === "string" ? parent : undefined
+  }
+  return { record: head !== null && seen.has(head.id) ? records.get(head.id)! : null, chain: seen.size }
+}
+
+function printState({ session, head, chain, record, warnings }: StateEntry) {
+  const episode = record && object(record.episode) ? record.episode : undefined
+  const label = !head ? "no completed compaction"
+    : !record ? `checkpoint ${head.id} (#${head.seq}) without a nextdcp record`
+    : `checkpoint ${head.id} (#${head.seq})  episode ${typeof episode?.id === "string" ? episode.id : "?"}${typeof record.author === "string" ? ` ${record.author}` : ""}${episode?.native ? " native" : ""}  chain ${chain}`
+  console.log(`${session}  ${label}`)
+  const working = record && object(record.working) ? record.working : undefined
+  const items = (name: string, list: readonly string[]) => { if (list.length) console.log(`${name} (${list.length}):\n${list.map((item) => `  - ${item}`).join("\n")}`) }
+  if (working) {
+    if (typeof working.objective === "string") console.log(`objective: ${working.objective}`)
+    items("constraints", strings(working.constraints))
+    items("state", strings(working.state))
+    items("next", strings(working.next))
+    const references = Array.isArray(working.references)
+      ? working.references.flatMap((ref) => (object(ref) && typeof ref.id === "string" && typeof ref.why === "string" ? [`${ref.id}: ${ref.why}`] : [])) : []
+    if (references.length) console.log(`references (${references.length}): ${references.join("; ")}`)
+  } else {
+    items("constraints", strings(record?.constraints))
+    const summary = typeof episode?.summary === "string" ? oneline(episode.summary) : ""
+    if (summary) console.log(`summary: ${clip(summary, 120).body}`)
+  }
+  if (record && typeof record.note === "string") console.log(`note: ${record.note}`)
+  if (!warnings.length) console.log("warnings: none")
+  else {
+    console.log(`warnings (${warnings.length}, latest ${new Date(Math.max(...warnings.map((item) => item.time))).toISOString().slice(0, 19)}Z):`)
+    for (const item of warnings) console.log(`  - ${item.message}`)
+  }
+}
+
+function stateCommand(args: readonly string[], options: Options, database: Database) {
+  if (args.length > 1) fail('state takes at most one session reference, or "all"')
+  const every = args[0] === "all"
+  if (!every && (options.all === true || options.limit !== undefined)) fail('--all and --limit apply to "state all" only')
+  const id = every ? undefined : ownSession(args, "state", database)
+  const latest = heads(database)
+  const entries: StateEntry[] = [...storedRecords(database, id)].map(([session, { records, warnings, updated }]) =>
+    ({ session, head: latest.get(session) ?? null, ...chainOf(records, latest.get(session) ?? null), warnings, updated }))
+    .sort((a, b) => b.updated - a.updated)
+  const shown = every ? bounded(entries, entries.length, options) : entries
+  if (options.json === true) {
+    console.log(JSON.stringify(shown.map(({ updated: _updated, ...entry }) => entry), null, 2))
+    return
+  }
+  if (!shown.length) fail(`no nextdcp records${id === undefined ? " in any session" : ` for ${id}`}`)
+  for (const entry of shown) printState(entry)
+}
+
 // --- dispatch --------------------------------------------------------------------
 
 const [major, minor] = process.versions.node.split(".").map(Number)
@@ -576,12 +800,13 @@ const { options, positionals } = parseArgs(process.argv.slice(2))
 if (options.help === true) { console.log(USAGE); process.exit(0) }
 const [command = "", ...args] = positionals
 const commands: Record<string, (args: readonly string[], options: Options, database: Database) => void> = {
-  sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, show: showCommand,
+  sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, show: showCommand, cuts: cutsCommand, state: stateCommand,
 }
 const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
 const specific: readonly string[] = {
   sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq"], show: ["part", "max-chars"],
+  cuts: ["author", "seq"], state: [],
 }[command]!
 for (const name of Object.keys(options)) {
   if (name !== "db" && name !== "limit" && name !== "all" && name !== "json" && !specific.includes(name)) {

@@ -18,7 +18,7 @@ export const RECALL_DESCRIPTION = `Retrieve archived evidence only when live con
 
 Supply exactly one of id or query.
 id: E57 (episode), call_… (tool call), msg_… (row/injected content), P12 (graduated note), or catalog browse "catalog", "catalog all", "catalog E7" (paged). Unambiguous prefixes work. Copy returned addresses into id; "recall id=…" spells the field, e.g. "E57 layer tools page 2".
-query: keywords, quoted phrases or exact identifiers; returns focused passages and runnable addresses. Optional episode: "E57" scopes a query. Unscoped full also searches project graduated notes, not deleted originals.
+query: keywords, quoted phrases or exact identifiers in the conversation's language (lexical search, untranslated); returns focused passages and runnable addresses. Optional episode: "E57" scopes a query. Unscoped full also searches project graduated notes, not deleted originals.
 layer: conversation (default: dialogue and tool tags), tools (complete tool/shell/injected evidence), full (both). page is 1-based. Address options override separate layer/page defaults. Fetches return the whole original up to 30000 characters, then continuation guidance. Returned evidence stays live until the next checkpoint.`
 
 /** One evaluation step before the actual cut. Automatic overdue safeguards meter

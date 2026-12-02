@@ -160,7 +160,8 @@ the objective is required; the other fields start empty, or `{}` requests
 compactor seeding. `{}` always chooses generation. No obsolete `keep` input or
 once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
-merged state is measured against a soft size target. The result carries a
+merged state is measured against the size target — past the `memory.budget`
+ceiling it is not admitted, and the refusal names the repair. The result carries a
 digest of what the edit became — item counts, estimated size, each admitted
 rule with the text pinned to the user's words — and, past the target, the
 request to move reference detail into a file and keep its path. The prompt and
@@ -246,16 +247,18 @@ request errors warn and fall back rather than picking an arbitrary provider.
 One parser serves every author: compactor output, a main edit (`parseCheckpoint`
 wraps the same parser), and the revalidation of a staged edit at the cut. There
 is no separate patch or repair validator. It fails the whole handoff only for a
-malformed shell or field, an invalid retirement, a missing objective when no
-prior state can supply it, and language drift in the archive note. Everything
-else is judged per item: what cannot be admitted is dropped and named, never
-fatal to the rest.
+malformed shell or field, and a missing objective when no prior state can supply
+it. Everything else is judged per item: what cannot be admitted is dropped and
+named, never fatal to the rest. An omitted `working` or `retiredConstraints` is
+an empty one: a model that sent nothing to change meant exactly that.
 
-- **Archive note.** An explicit `Title:` line, in any casing, is canonicalized. A
-  note without one is named by its opening line, cut to a label at a word
-  boundary; when the title is cut from a longer line, that line stays in the body,
-  so a label shortens a note without dropping its text. An edit without a note is
-  named by its objective. A note is never refused for its shape.
+- **Archive note.** An explicit `Title:` line — `标题` and either colon read the
+  same, in any casing — is canonicalized to `Title:`; a bare label names nothing,
+  and the note stays as written. A note without one is named by its opening line,
+  cut to a label at a word boundary; when the title is cut from a longer line,
+  that line stays in the body, so a label shortens a note without dropping its
+  text. An edit without a note is named by its objective. A note is never refused
+  for its shape.
 - **Constraints.** Prior standing constraints the author omits are carried
   forward, including legacy rules without source metadata. Each sent rule is
   judged on its own. The corpus is the user sources of the new cut's rows
@@ -276,11 +279,13 @@ fatal to the rest.
   metadata, attachments, injected skills and queued relevance hints hold no user
   spans. Separate answers never form a joined quote.
 - **Retirement.** Requires an exact prior constraint and a quote from such a new
-  human source: explicit withdrawal or correction of a misattributed rule. Unlike
-  an unproven addition it fails the handoff, because a wrong retirement would
-  erase a standing rule. The archived corpus plays no part: a rule leaves only on
-  a message newer than the cut. A rule retired in this handoff and re-sent is
-  refused.
+  human source: explicit withdrawal or correction of a misattributed rule. The
+  archived corpus plays no part: a rule leaves only on a message newer than the
+  cut. Judged per item like an addition — a malformed entry, a rule that is not
+  current, a second withdrawal of the same rule, or a quote no user message of
+  this cut holds is refused and named (`retirement "…" (quote not found in a user
+  message of this cut)`), the rule stays, and the rest of the handoff commits. A
+  rule retired in this handoff and re-sent is refused.
 - **References.** At most three `{ id, why }` pairs naming existing episodes.
   Duplicates collapse; an unknown ID or a fourth is dropped and named; a present
   list replaces and an omitted one carries forward.
@@ -302,9 +307,10 @@ rule resolves or none is proposed, and an unreadable cache is rebuilt rather
 than trusted.
 
 Refusals are disclosed where they happen: a main edit reports them in its tool
-result (`Dropped from the edit: …`), a compactor handoff and a revalidated staged
-edit by a warning, because a user instruction may be leaving the working state.
-The live session database that motivated per-item judgement held 198
+result (`Dropped from the edit: …`); a compactor handoff by a warning and by the
+cut's note in the summary it leaves behind (`Last cut: Dropped at the cut: …`),
+because a user instruction may be leaving the working state and a warning row
+never reaches the model. The live session database that motivated per-item judgement held 198
 `checkpoint_now` calls over ten days, 92 of them refused whole: 48 for a
 constraint entry that was not a quote from new user text — in those calls 226 of
 the 325 entries were re-sends of standing rules, 83 of them cut down or merged,
@@ -336,30 +342,46 @@ or direct authorship, never a preliminary summary for a compactor that already
 has the data — and they always send the model back to work: they state when the
 cut lands, and never ask it to decide in that reply or end its turn first.
 
-The prompt asks for the user's language. A limited writing-system check rejects
-new CJK script in the archive note when absent from new user messages; it is not
-a general language detector. The parser does not prove semantic completeness.
+The prompt asks for the user's language. A limited writing-system check asks
+whether CJK prose in the archive note is anchored in what the user wrote — the
+cut's user rows plus the sources recorded along the chain, never a state or
+summary a model wrote — and when the chain is incomplete the archive is asked
+once, as for a refused rule. A drifting note is never fatal: a main edit is
+refused by name and nothing is staged; a generated handoff is repaired once, then
+its note is reduced to the episode's name (`Title: E12`) rather than dropping the
+cut to native compaction for a label. It is not a general language detector. The
+parser does not prove semantic completeness.
 
-The normal working-state target is at most about 1,000 estimated tokens and its
-soft ceiling is `memory.budget` (default 2,000). Count all rendered headings,
-constraints, references, archive anchor, and gap disclosure. A working state
-sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail beside
-it; a staged cut applied at its call-time boundary instead names the row after
-it, keeping that newer work live. System instructions, tool schemas, and later
-conversation are **additional**.
-For a **valid main-authored edit**, exceeding this target is noted in the tool
+The normal working-state target is at most about 1,000 estimated tokens;
+`memory.budget` (default 2,000) above it is a ceiling. Count all rendered
+headings, constraints, references, archive anchor, and gap disclosure. A working
+state sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail
+beside it; a staged cut applied at its call-time boundary instead names the row
+after it, keeping that newer work live. System instructions, tool schemas, and
+later conversation are **additional**.
+For a **valid main-authored edit**, exceeding the target is noted in the tool
 result — with the digest of counts, size and pinned rules — and the edit
 commits whole: no truncation and no generation merely to
-shrink it. For **compactor generation**,
-if neither attempt fits but a structurally valid oversized handoff exists, commit
-the shortest valid candidate with a warning. Never slice constraints to meet the
-budget. When no valid handoff exists, or essential checkpoint saving fails, leave
-`event.result` unset and disclose native fallback as an unbounded exception.
+shrink it. Past the ceiling it is not admitted, with the repair named (move
+reference detail into a file, then re-send, or send `{}` for compactor
+generation); a staged edit that revalidates over the ceiling at the cut is
+refused the same way, and the compactor regenerates. For **compactor
+generation**, if neither attempt fits but a structurally valid oversized handoff
+exists, commit the shortest valid candidate with a warning. Never slice
+constraints to meet the budget. When no valid handoff exists, or essential
+checkpoint saving fails, leave `event.result` unset and disclose native fallback
+as an unbounded exception.
 
 Save the structured checkpoint and its archive note before returning
-`{ summary, metadata: { nextdcp: { version: 2, author: "main" | "compactor" } } }`. OpenCode renders the checkpoint
-wrapper plus whatever `keepID` keeps live. A repeated hook with the same committed
-boundary renders that saved handoff without another model request.
+`{ summary, metadata: { nextdcp: { version: 2, author: "main" | "compactor", model? } } }`:
+`model` names the stateless model that generated the state, when one did, and
+the record carries it as `generator`. The record also carries `note`, what the
+cut itself found — a state past its target, entries dropped at the cut, a staged
+edit left unused, a note reduced. The summary ends with it (`Last cut: …`), so
+the next model hears what a warning row never tells it, and a re-render from the
+record alone reproduces the stored summary byte for byte. OpenCode renders the
+checkpoint wrapper plus whatever `keepID` keeps live. A repeated hook with the
+same committed boundary renders that saved handoff without another model request.
 
 The live handoff contains current work, not an episode directory. One archive
 anchor gives coverage, episode endpoints, and `recall id=catalog` / `recall(query)`.

@@ -22,14 +22,31 @@ export type Handoff = {
   readonly archive: string
   readonly working: WorkingMemory
   readonly retiredConstraints: readonly Retirement[]
-  /** Entries the author sent that were not admitted. An unprovable rule or an
-   *  unknown reference is dropped and named here; it never fails the handoff. */
+  /** Entries the author sent that were not admitted. An unprovable rule, a
+   *  retirement without its proof, or an unknown reference is dropped and named
+   *  here; it never fails the handoff. */
   readonly refused: readonly Refused[]
+  /** The archive note is not in the language of the user's messages. The rest of
+   *  the handoff stands: a main-authored edit is refused for it, a generated one
+   *  loses only its note. */
+  readonly drift?: true
 }
-export type Refused = { readonly kind: "constraint" | "reference"; readonly value: string; readonly reason: string }
+export type Refused = { readonly kind: "constraint" | "reference" | "retirement"; readonly value: string; readonly reason: string }
 /** The report as one sentence fragment: each dropped entry, and why. */
 export const refusedNote = (refused: readonly Refused[]): string =>
   refused.map((item) => `${item.kind} "${item.value}" (${item.reason})`).join("; ")
+/** The language refusal, named: carried verbatim into a main model's answer. */
+export const LANGUAGE_FAILURE = "Archive note must stay in the language of the user's messages: no user message is CJK prose, but the note mostly is"
+/** Whether a handoff asks for the archive before its verdict stands: a rule it
+ *  could not prove, or a note whose language no recorded user message supports. */
+export const needsArchive = (handoff: Handoff): boolean => handoff.drift === true || handoff.refused.some((item) => item.kind === "constraint")
+/** A main model's edit, or a staged one re-judged at the cut, is refused for a
+ *  drifting note: its author is in the loop and can write the note again. The
+ *  compactor loop never sees this refusal — it repairs, then salvages. */
+export const anchored = (handoff: Handoff): Handoff => {
+  if (handoff.drift) throw new HandoffError(LANGUAGE_FAILURE)
+  return handoff
+}
 /** Compact always-on archive pointer: how many episodes, since when, and how to open them. */
 export type Anchor = { readonly count: number; readonly first?: string; readonly last?: string; readonly span?: string }
 const text = (value: unknown): value is string => typeof value === "string" && !!value.trim()
@@ -54,9 +71,10 @@ const fieldProblems = (fields: Record<string, unknown>): string[] => {
     : `unknown field ${key}`).filter((problem): problem is string => problem !== undefined)
 }
 
-/** Only the author's explicit Title line names an episode; the note body stays archived. */
+/** Only the author's explicit Title line names an episode — `Title` or `标题`,
+ *  either colon; the note body stays archived. */
 export function episodeNote(summary: string): { readonly title?: string; readonly body: string } {
-  const match = /^Title:[\t ]*([^\r\n]+?)[\t ]*(?:\r?\n|$)/.exec(summary)
+  const match = /^(?:Title|标题)[:：][\t ]*([^\r\n]+?)[\t ]*(?:\r?\n|$)/.exec(summary)
   return match ? { title: match[1], body: summary.slice(match[0].length).replace(/^\r?\n/, "") } : { body: summary }
 }
 
@@ -69,13 +87,15 @@ export const titleOf = (value: string): string => {
   return lead.length > TITLE_MAX ? `${lead.slice(0, TITLE_MAX).trimEnd().replace(/\s+\S*$/u, "")}…` : lead
 }
 
-/** A note names its episode. An explicit Title line (any casing) is canonicalized;
- *  a note without one is labelled by its opening line. That line is the title when
- *  it fits whole; when the title is cut from a longer line, the line stays in the
- *  body — a label may shorten a note, never drop its text. */
+/** A note names its episode. An explicit Title line (any casing, either language,
+ *  either colon) is canonicalized to `Title:`; a note without one is labelled by
+ *  its opening line. That line is the title when it fits whole; when the title
+ *  is cut from a longer line, the line stays in the body — a label may shorten a
+ *  note, never drop its text. */
 const titled = (note: string): string => {
-  const archive = note.trim()
-  if (/^title:/i.test(archive)) return `Title${archive.slice("title".length)}`
+  const archive = note.trim(), lead = /^(?:title|标题)[:：][\t ]*/i.exec(archive)
+  // A bare label with nothing after it names nothing: the note stays as written.
+  if (lead) { const after = archive.slice(lead[0].length); return after && !/^[\r\n]/.test(after) ? `Title: ${after}` : archive }
   const line = archive.split(/\r?\n/, 1)[0].trim(), rest = archive.slice(line.length).trim()
   const body = [line === titleOf(archive) ? "" : line, rest].filter(Boolean).join("\n")
   return `Title: ${titleOf(archive)}${body ? `\n${body}` : ""}`
@@ -104,10 +124,11 @@ export function renderWorking(working: WorkingMemory, through: string, gap = fal
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
- *  note. Code spans and paths are evidence; only predominantly CJK prose counts. */
+ *  note. Code spans and paths are evidence; only predominantly CJK prose counts.
+ *  The Title word itself is no evidence either way. */
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const cjkProse = (value: string): boolean => {
-  const prose = value.replace(/^Title:[\t ]*/, "").replace(/`[^`]*`/g, "").replace(/\S*(?:[/\\]|\.[\p{L}\p{N}_])\S*/gu, "")
+  const prose = value.replace(/^(?:Title|标题)[:：][\t ]*/, "").replace(/`[^`]*`/g, "").replace(/\S*(?:[/\\]|\.[\p{L}\p{N}_])\S*/gu, "")
   const letters = prose.match(/\p{L}/gu) ?? []
   const cjk = letters.filter((letter) => CJK.test(letter)).length
   return cjk > 0 && cjk * 2 >= letters.length
@@ -147,8 +168,8 @@ const shellProblem = (value: unknown): string => {
   const unknown = Object.keys(value).filter((key) => !["archive", "working", "retiredConstraints"].includes(key))
   if (unknown.length) problems.push(`unknown top-level ${unknown.join(", ")}`)
   if (!text(value.archive)) problems.push("archive must be text")
-  if (!object(value.working)) problems.push("working must be an object")
-  if (!Array.isArray(value.retiredConstraints)) problems.push("retiredConstraints must be an array")
+  if (value.working !== undefined && !object(value.working)) problems.push("working must be an object")
+  if (value.retiredConstraints !== undefined && !Array.isArray(value.retiredConstraints)) problems.push("retiredConstraints must be an array")
   return `Handoff has an invalid handoff schema: ${problems.join("; ")}`
 }
 
@@ -160,41 +181,44 @@ function parseShell(raw: string): { archive: string; working: Record<string, unk
   if (value === undefined) throw new HandoffError("Handoff did not contain valid JSON")
   if (!object(value)) throw new HandoffError(shellProblem(value))
   const archive = value.archive, working = value.working, retiredConstraints = value.retiredConstraints
-  if (!text(archive) || !object(working) || !Array.isArray(retiredConstraints) ||
-      !keys(value, ["archive", "working", "retiredConstraints"])) throw new HandoffError(shellProblem(value))
-  return { archive, working, retiredConstraints }
+  if (!text(archive) || !keys(value, ["archive", "working", "retiredConstraints"])) throw new HandoffError(shellProblem(value))
+  if (working !== undefined && !object(working)) throw new HandoffError(shellProblem(value))
+  if (retiredConstraints !== undefined && !Array.isArray(retiredConstraints)) throw new HandoffError(shellProblem(value))
+  // An omitted working object or retirement list is an empty one: a model that
+  // sent nothing to change meant exactly that, not a malformed handoff.
+  return { archive, working: working ?? {}, retiredConstraints: retiredConstraints ?? [] }
 }
 
-/** The new episode's note: titled, and in the language of the user's messages. */
-function shellArchive(note: string, users: readonly UserSource[], base: HandoffBase | undefined, priorSummary?: string): string {
+/** The new episode's note: titled, and — when it is CJK prose — anchored in a
+ *  user message. Only what the user wrote counts: a state or summary a model
+ *  wrote cannot authorize a language. Drift is reported, never thrown: the
+ *  compactor loop repairs and then salvages it; a main model's edit is refused. */
+function shellArchive(note: string, corpus: readonly UserSource[]): { readonly archive: string; readonly drift?: true } {
   const archive = titled(note)
-  // A cut may contain only assistant/tool work. The validated prior state still
-  // carries the task's language; the candidate being validated cannot authorize itself.
-  const inherited = base?.working
-    ? [base.working.objective, ...base.working.constraints, ...base.working.state, ...base.working.next, ...base.working.references.map((ref) => ref.why)]
-    : base?.constraints ?? []
-  if (cjkProse(archive) && !inherited.some(cjkProse) && !cjkProse(priorSummary ?? "") && !users.some((row) => cjkProse(row.text)))
-    throw new HandoffError("Archive note must stay in the language of the user's messages")
-  return archive
+  return cjkProse(archive) && !corpus.some((row) => cjkProse(row.text)) ? { archive, drift: true } : { archive }
 }
 
 /** An omission is NOT evidence that a standing instruction stopped applying.
  *  Retirement must be explicit, auditable, and grounded in a new user message,
- *  with its quote pinned to the exact source span. */
-function shellRetirements(items: readonly unknown[], previous: readonly string[], users: readonly UserSource[]): Retirement[] {
-  const retired = new Set<string>()
-  return items.map((item) => {
+ *  with its quote pinned to the exact source span. A retirement that fails any
+ *  test is refused and named, never fatal: the rule stays, and the author hears
+ *  why. */
+function shellRetirements(items: readonly unknown[], previous: readonly string[], users: readonly UserSource[], refused: Refused[]): Retirement[] {
+  const retired = new Set<string>(), withdrawals: Retirement[] = []
+  for (const item of items) {
+    const value = object(item) && text(item.constraint) ? item.constraint : JSON.stringify(item) ?? String(item)
+    const refuse = (reason: string) => refused.push({ kind: "retirement", value, reason })
     if (!object(item) || !keys(item, ["constraint", "messageID", "quote"]) || !text(item.constraint) || !text(item.quote) ||
-        item.messageID !== undefined && !text(item.messageID))
-      throw new HandoffError("Invalid constraint retirement: {constraint, quote} strings, quote non-empty, optional messageID")
+        item.messageID !== undefined && !text(item.messageID)) { refuse("malformed: {constraint, quote} strings, quote non-empty, optional messageID"); continue }
     const { constraint, quote, messageID } = item
-    if (!previous.includes(constraint) || retired.has(constraint))
-      throw new HandoffError("Invalid constraint retirement: constraint must be a current standing rule, retired at most once")
+    if (!previous.includes(constraint)) { refuse("not a current standing rule"); continue }
+    if (retired.has(constraint)) { refuse("retired more than once in this handoff"); continue }
     const user = matchSource(users, quote, messageID)
-    if (!user) throw new HandoffError("Constraint retirement needs a verbatim quote from a new user message")
+    if (!user) { refuse("quote not found in a user message of this cut"); continue }
     retired.add(constraint)
-    return { constraint, messageID: user.id, quote: user.text }
-  })
+    withdrawals.push({ constraint, messageID: user.id, quote: user.text })
+  }
+  return withdrawals
 }
 
 /** Case, typography and punctuation fold: the loose identity that two spellings
@@ -247,20 +271,19 @@ const mergeConstraints = (previous: readonly string[], retired: ReadonlySet<stri
  *  omitted field continues its prior value, or starts empty without one — only
  *  the objective is required then; an unprovable entry is refused and reported.
  *  `archived` are the user sources recorded along the checkpoint chain: they
- *  locate new rules, never retirements, which need a message newer than the cut. */
-export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, priorSummary?: string, archived: readonly UserSource[] = []): Handoff {
+ *  locate new rules and anchor the note's language, never retirements, which
+ *  need a message newer than the cut. */
+export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = []): Handoff {
   const value = parseShell(raw)
   const problems = fieldProblems(value.working)
   if (problems.length) throw new HandoffError(`Handoff has an invalid handoff schema: ${problems.join("; ")}`)
   const fields = value.working as unknown as Partial<WorkingMemory>, prior = base?.working
   const objective = fields.objective ?? prior?.objective
   if (objective === undefined) throw new HandoffError("Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it")
-  const users = userSources(rows)
-  // An inherited native summary supplies language only, never retirement proof.
-  const archive = shellArchive(value.archive, users, base, priorSummary)
-  const withdrawn = shellRetirements(value.retiredConstraints, base?.working?.constraints ?? base?.constraints ?? [], users)
+  const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []
+  const { archive, drift } = shellArchive(value.archive, [...archived, ...users])
+  const withdrawn = shellRetirements(value.retiredConstraints, base?.working?.constraints ?? base?.constraints ?? [], users, refused)
   const earlier = base?.retired ?? [], retiredConstraints = [...earlier, ...withdrawn]
-  const refused: Refused[] = [], references: { id: string; why: string }[] = []
   // At most three references survive, and only to episodes that exist: an invented
   // id is dropped and named rather than failing an otherwise valid handoff.
   for (const ref of fields.references ?? prior?.references ?? []) {
@@ -276,7 +299,8 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     next: fields.next ?? prior?.next ?? [],
     references,
   }
-  return { archive, working, retiredConstraints, refused }
+  const handoff: Handoff = { archive, working, retiredConstraints, refused }
+  return drift ? { ...handoff, drift } : handoff
 }
 
 /** A handoff as the shell its validator reads: the committed fields, never its report. */

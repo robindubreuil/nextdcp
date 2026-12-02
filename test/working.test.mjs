@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { budgetFailure, episodeNote, measureWorking, parseHandoff, refusedNote, renderWorking } from "../src/working.ts"
-import { renderHandoff, resolveMemory } from "../src/memory.ts"
+import { anchored, budgetFailure, episodeNote, LANGUAGE_FAILURE, measureWorking, parseHandoff, refusedNote, renderWorking } from "../src/working.ts"
+import { renderHandoff, resolveMemory, archiveAnchor, noted } from "../src/memory.ts"
 import { questionRow } from "./support/question.ts"
 
 const constraint = "Do not disturb the active plugin."
@@ -17,6 +17,8 @@ const native = (constraints) => ({ constraints })
 const user = (id, text) => ({ id, type: "user", text })
 const refusal = (kind, value, reason) => ({ kind, value, reason })
 const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
+const NOT_FOUND = "quote not found in a user message of this cut"
+const MALFORMED = "malformed: {constraint, quote} strings, quote non-empty, optional messageID"
 
 test("a valid handoff contains current work, not its cold archive note", () => {
   const parsed = parseHandoff(raw(), undefined, [], ids)
@@ -54,7 +56,7 @@ test("standing constraints survive omission; an unquoted new rule is refused and
   assert.deepEqual(parseHandoff(response, base, [user("u2", "Keep the plugin safe.")], ids).working.constraints, [constraint, "Keep the plugin safe."])
 })
 
-test("only an exact quote from a new user row can explicitly retire a constraint; a retired rule re-sent is refused", () => {
+test("only an exact quote from a new user row withdraws a constraint; a failed withdrawal is refused and named, never fatal; a retired rule re-sent is refused", () => {
   const retirement = { constraint, messageID: "u2", quote: "You may now replace the active plugin." }
   const response = raw({ working: working({ constraints: [] }), retiredConstraints: [retirement] })
   const base = structured(constrained())
@@ -63,57 +65,82 @@ test("only an exact quote from a new user row can explicitly retire a constraint
   assert.deepEqual(parsed.working.constraints, [])
   assert.deepEqual(parsed.retiredConstraints, [retirement])
   for (const invalid of [[], [{ ...users[0], type: "assistant" }], [{ ...users[0], id: "old" }], [{ ...users[0], text: "not a matching quote" }]]) {
-    assert.throws(() => parseHandoff(response, base, invalid, ids), /verbatim quote/)
+    const refused = parseHandoff(response, base, invalid, ids)
+    assert.deepEqual(refused.working.constraints, [constraint], "the rule stays")
+    assert.deepEqual(refused.retiredConstraints, [])
+    assert.deepEqual(refused.refused, [refusal("retirement", constraint, NOT_FOUND)])
   }
   for (const fields of [working({ constraints: [constraint] }), { constraints: [constraint.slice(0, -1)] }]) {
     const resent = parseHandoff(raw({ working: fields, retiredConstraints: [retirement] }), base, users, ids)
     assert.deepEqual(resent.working.constraints, [])
     assert.deepEqual(resent.refused, [refusal("constraint", fields.constraints[0], "retired in this handoff, so not kept")])
   }
-  assert.throws(() => parseHandoff(raw({ retiredConstraints: [retirement] }), undefined, users, ids), /Invalid constraint/)
-  assert.throws(() => parseHandoff(raw({ retiredConstraints: [retirement, retirement] }), base, users, ids), /Invalid constraint/)
+  assert.deepEqual(parseHandoff(raw({ retiredConstraints: [retirement] }), undefined, users, ids).refused,
+    [refusal("retirement", constraint, "not a current standing rule")], "without a standing rule there is nothing to withdraw")
+  const twice = parseHandoff(raw({ retiredConstraints: [retirement, retirement] }), base, users, ids)
+  assert.deepEqual(twice.retiredConstraints, [retirement])
+  assert.deepEqual(twice.refused, [refusal("retirement", constraint, "retired more than once in this handoff")])
+  const malformed = parseHandoff(raw({ retiredConstraints: [{ constraint: 7, quote: "x" }, "junk", { constraint, quote: "" }] }), base, users, ids)
+  assert.deepEqual(malformed.working.constraints, [constraint])
+  assert.deepEqual(malformed.refused, [refusal("retirement", '{"constraint":7,"quote":"x"}', MALFORMED), refusal("retirement", '"junk"', MALFORMED),
+    refusal("retirement", constraint, MALFORMED)])
+  assert.equal(refusedNote(malformed.refused), `retirement "{"constraint":7,"quote":"x"}" (${MALFORMED}); retirement ""junk"" (${MALFORMED}); retirement "${constraint}" (${MALFORMED})`)
 })
 
-test("an untitled note is labelled by its opening line, kept whole; every note stays in the user's language", () => {
-  const note = (archive, users = []) => parseHandoff(raw({ archive }), undefined, users, ids).archive
+test("an untitled note is labelled by its opening line, kept whole; a Title line is canonicalized whatever its casing", () => {
+  const note = (archive) => parseHandoff(raw({ archive }), undefined, [], ids).archive
   assert.equal(note("Working-memory redesign; src/working.ts."), "Title: Working-memory redesign; src/working.ts.")
   assert.equal(note("title: lowercase\nBody."), "Title: lowercase\nBody.")
+  assert.equal(note("TITLE: Shouty\nBody."), "Title: Shouty\nBody.")
+  assert.equal(note("Title:tight\nBody."), "Title: tight\nBody.")
+  assert.equal(note("Title:\nBody."), "Title:\nBody.", "a bare label names nothing; the note stays as written")
   const long = "x".repeat(4_001)
   assert.deepEqual(episodeNote(note(`${long}\nBody.`)), { title: `${"x".repeat(100)}…`, body: `${long}\nBody.` })
   const opening = "This first sentence is long enough that the title rule should prefer it as the episode label here. And the rest of the line follows."
   assert.deepEqual(episodeNote(note(`${opening}\nBody.`)), { title: "This first sentence is long enough that the title rule should prefer it as the episode label here.", body: `${opening}\nBody.` })
-  assert.throws(() => note("标题：修复会话标签\n正文内容。"), /language/)
-  assert.throws(() => note("Title: 修复会话标签\n调查并修复了对话层污染问题。"), /language/)
-  const archive = "Title: 修复会话标签\n调查并修复了对话层污染问题。"
-  assert.equal(note(archive, [user("u1", "请调查并修复对话层污染问题。")]), archive)
 })
 
-test("a handoff keeps an inherited CJK task's language without a new user row, fields sent or omitted", () => {
+test("a CJK note needs a user message in that language; a Title line in either language is canonicalized; the refusal is named", () => {
+  const drift = (archive, users = [], base, archived = []) => parseHandoff(raw({ archive }), base, users, ids, archived).drift === true
+  const archive = "Title: 修复会话标签\n调查并修复了对话层污染问题。"
+  assert.ok(drift(archive) && drift("标题：修复会话标签\n正文内容。"), "no user message is CJK prose")
+  const cjk = [user("u1", "请调查并修复对话层污染问题。")]
+  assert.equal(parseHandoff(raw({ archive }), undefined, cjk, ids).archive, archive)
+  for (const label of ["标题：修复会话标签", "标题: 修复会话标签", "title: 修复会话标签"]) {
+    assert.equal(parseHandoff(raw({ archive: `${label}\n正文内容。` }), undefined, cjk, ids).archive, "Title: 修复会话标签\n正文内容。", label)
+  }
+  assert.equal(parseHandoff(raw({ archive }), undefined, [], ids, cjk).archive, archive, "a user message an earlier cut archived anchors the language too")
+  assert.equal(drift(archive, [user("u1", "Please continue.")]), true, "an English user message anchors nothing")
+  assert.equal(drift(archive, [], structured(working({ objective: "调查并修复对话层污染问题" }))), true, "a state a model wrote is no evidence")
+  assert.throws(() => anchored(parseHandoff(raw({ archive }), undefined, [], ids)), (error) => error.message === LANGUAGE_FAILURE)
+  assert.equal(anchored(parseHandoff(raw({ archive }), undefined, cjk, ids)).archive, archive)
+})
+
+test("a CJK task keeps its language through archived user messages, not through the state a model wrote, with fields sent or omitted", () => {
   for (const [objective, archive] of [
     ["调查并修复对话层污染问题", "Title: 修复会话标签\n继续调查并验证修复结果。"],
     ["会話の履歴を修正してください", "Title: 履歴の修正\n引き続き修正と検証を行いました。"],
   ]) {
-    const base = structured(working({ objective }))
+    const base = structured(working({ objective })), archived = [user("u1", objective)]
     for (const users of [[], [user("u2", "continue")]]) {
-      assert.equal(parseHandoff(raw({ archive }), base, users, ids).archive, archive)
-      assert.equal(parseHandoff(raw({ archive, working: {} }), base, users, ids).archive, archive)
+      assert.equal(parseHandoff(raw({ archive }), base, users, ids).drift, true, "the inherited objective is no evidence")
+      assert.equal(parseHandoff(raw({ archive }), base, users, ids, archived).archive, archive)
+      assert.equal(parseHandoff(raw({ archive, working: {} }), base, users, ids, archived).archive, archive)
     }
   }
-  assert.throws(() => parseHandoff(raw({ archive: "Title: 修复会话标签\n调查并修复了对话层污染问题。" }), structured(working()), [], ids),
-    /language/, "English continuations still reject CJK prose drift")
 })
 
-test("an inherited native summary is language evidence, never new-user retirement evidence", () => {
+test("a native summary is no evidence at all: neither for the note's language nor for a withdrawal", () => {
   const archive = "Title: 验证修复\n继续验证修复结果。"
   const quote = "You may now replace the active plugin."
-  const base = native([constraint])
-  const summary = `${"调查并修复对话层污染问题。".repeat(4)}${quote}`
-  assert.equal(parseHandoff(raw({ archive }), base, [], ids, summary).archive, archive)
-  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: [] }) }), base, [], ids, summary).working.constraints, [constraint],
+  const base = native([constraint]), archived = [{ id: "old", text: "调查并修复了对话层污染问题。" }]
+  assert.equal(parseHandoff(raw({ archive }), base, [], ids, archived).archive, archive)
+  assert.equal(parseHandoff(raw({ archive }), base, [], ids).drift, true)
+  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: [] }) }), base, [], ids, archived).working.constraints, [constraint],
     "the rules a native checkpoint left are the standing rules")
-  const retirement = { constraint, messageID: "native", quote }
-  assert.throws(() => parseHandoff(raw({ archive, working: working({ constraints: [] }), retiredConstraints: [retirement] }), base, [], ids, summary), /verbatim quote/)
-  assert.throws(() => parseHandoff(raw({ archive }), base, [], ids, "Continue the English task."), /language/)
+  const refused = parseHandoff(raw({ archive, working: working({ constraints: [] }), retiredConstraints: [{ constraint, messageID: "native", quote }] }), base, [], ids, archived)
+  assert.deepEqual(refused.working.constraints, [constraint])
+  assert.deepEqual(refused.refused, [refusal("retirement", constraint, NOT_FOUND)], "an archived message proves a rule, never its withdrawal")
 })
 
 test("CJK identifiers and fullwidth punctuation do not count as prose-language drift", () => {
@@ -213,6 +240,20 @@ test("state resolution chooses the selected checkpoint, not a future or reverted
   assert.match(renderHandoff(resolveMemory("c1", records)), /cold first/)
 })
 
+test("a cut's findings follow the working state: stored with the summary and re-rendered from the record alone", () => {
+  const note = 'Dropped at the cut: constraint "Keep it safe." (not a quote from a user message, and no standing rule matches it).'
+  const record = { id: "c1", parent: null, episode: { id: "E1", summary: "Title: Recall fixes\ncold note body", rowIDs: [] }, working: working(), note }
+  const records = new Map([["c1", record]])
+  const memory = resolveMemory("c1", records)
+  assert.equal(memory.note, note)
+  const state = renderWorking(working(), "E1", false, "Recall fixes", archiveAnchor([record.episode]))
+  assert.equal(renderHandoff(memory), noted(state, note), "the stored summary and the re-render are the same bytes")
+  assert.equal(noted(state, note), `${state}\n\nLast cut: ${note}`)
+  assert.equal(noted(state), state, "a cut that found nothing adds nothing")
+  delete record.note
+  assert.doesNotMatch(renderHandoff(resolveMemory("c1", records)), /Last cut/)
+})
+
 test("a compactor response framed in prose or fences still yields its payload", () => {
   const payload = raw()
   for (const shell of [
@@ -277,14 +318,16 @@ test("archived user sources locate new rules that left the context; retirement s
   const archived = [{ id: "old", text: `I looked at the numbers. ${rule}` }]
   const base = structured(working())
   const edit = raw({ working: working({ constraints: ["8000rpm safer target"] }) })
-  assert.deepEqual(parseHandoff(edit, base, [], ids, undefined, archived).working.constraints, [rule], "the paraphrase locates the archived sentence, which is pinned")
+  assert.deepEqual(parseHandoff(edit, base, [], ids, archived).working.constraints, [rule], "the paraphrase locates the archived sentence, which is pinned")
   assert.equal(parseHandoff(edit, base, [], ids).refused[0].reason, UNQUOTED, "without the archived sources the same quote is refused")
-  assert.deepEqual(parseHandoff(edit, base, [user("new", "8000rpm safer target, honestly.")], ids, undefined, archived).working.constraints, ["8000rpm safer target"],
+  assert.deepEqual(parseHandoff(edit, base, [user("new", "8000rpm safer target, honestly.")], ids, archived).working.constraints, ["8000rpm safer target"],
     "the live cut's rows win when both match")
   // The archived message is older than the cut: it proves a rule, never its withdrawal.
   const retirement = raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint: rule, quote: rule }] })
-  assert.throws(() => parseHandoff(retirement, structured(working({ constraints: [rule] })), [], ids, undefined, archived), /verbatim quote from a new user message/)
-  assert.deepEqual(parseHandoff(retirement, structured(working({ constraints: [rule] })), [user("new", `Forget it: ${rule}`)], ids, undefined, archived).working.constraints, [])
+  const refused = parseHandoff(retirement, structured(working({ constraints: [rule] })), [], ids, archived)
+  assert.deepEqual(refused.working.constraints, [rule])
+  assert.deepEqual(refused.refused, [refusal("retirement", rule, NOT_FOUND)])
+  assert.deepEqual(parseHandoff(retirement, structured(working({ constraints: [rule] })), [user("new", `Forget it: ${rule}`)], ids, archived).working.constraints, [])
 })
 
 test("retirements of an earlier edit of the same round stand: its rules stay gone and a re-send is refused", () => {
@@ -298,7 +341,9 @@ test("retirements of an earlier edit of the same round stand: its rules stay gon
   const resent = parseHandoff(raw({ working: working({ constraints: [constraint, "Keep the build green."] }) }), base, users, ids)
   assert.deepEqual(resent.refused, [refusal("constraint", constraint, "retired in this handoff, so not kept")])
   assert.deepEqual(resent.working.constraints, ["Keep the build green."])
-  assert.throws(() => parseHandoff(raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint, quote }] }), base, users, ids), /current standing rule/,
+  const twice = parseHandoff(raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint, quote }] }), base, users, ids)
+  assert.deepEqual(twice.working.constraints, ["Keep the build green."])
+  assert.deepEqual(twice.refused, [refusal("retirement", constraint, "not a current standing rule")],
     "a rule withdrawn earlier in the round cannot be withdrawn twice")
 })
 
@@ -308,7 +353,7 @@ test("retirement quotes resolve their own user source without requiring the auth
   const base = structured(constrained())
   const users = [user("older", quote), user("latest", quote)]
   assert.deepEqual(parseHandoff(response, base, users, ids).retiredConstraints, [{ constraint, quote, messageID: "latest" }])
-  assert.throws(() => parseHandoff(response, base, [{ id: "a", type: "assistant", text: quote }], ids), /verbatim quote.*new user/)
+  assert.deepEqual(parseHandoff(response, base, [{ id: "a", type: "assistant", text: quote }], ids).refused, [refusal("retirement", constraint, NOT_FOUND)])
 })
 
 test("genuine question answers ground new rules without trusting tool prose, paraphrases or joined answers", () => {
@@ -340,10 +385,12 @@ test("a question reply can retire a constraint and its proof uses the recallable
       const parsed = parseHandoff(response, base, rows, ids)
       assert.deepEqual(parsed.working.constraints, [])
       assert.deepEqual(parsed.retiredConstraints, [{ constraint, quote, messageID: "call_retire" }])
-      assert.throws(() => parseHandoff(response, base, [], ids), /verbatim quote.*new user/)
+      assert.deepEqual(parseHandoff(response, base, [], ids).refused, [refusal("retirement", constraint, NOT_FOUND)])
     }
   }
-  assert.throws(() => parseHandoff(raw({ retiredConstraints: [{ constraint, quote, messageID: rows[0].id }] }), base, rows, ids), /verbatim quote.*new user/)
+  // A row ID that is not a user source locates nothing.
+  assert.deepEqual(parseHandoff(raw({ retiredConstraints: [{ constraint, quote, messageID: rows[0].id }] }), base, rows, ids).refused,
+    [refusal("retirement", constraint, NOT_FOUND)])
 })
 
 test("structured question answers count as user-language evidence, unlike arbitrary tool output", () => {
@@ -352,5 +399,5 @@ test("structured question answers count as user-language evidence, unlike arbitr
   assert.equal(parseHandoff(raw({ archive }), undefined, rows, ids).archive, archive)
   assert.equal(parseHandoff(raw({ archive, working: {} }), structured(working()), rows, ids).archive, archive)
   rows[0].content[0].name = "read"
-  assert.throws(() => parseHandoff(raw({ archive }), structured(working()), rows, ids), /language/)
+  assert.equal(parseHandoff(raw({ archive }), structured(working()), rows, ids).drift, true)
 })

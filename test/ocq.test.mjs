@@ -57,6 +57,12 @@ async function fixture(t) {
     const parsed = JSON.parse(data)
     part.run(messageID, sessionID, ordinal, parsed.type, parsed.id ?? null, created, updated, data)
   }
+  // A compaction row as the host writes it: completed, with the session model, and
+  // the metadata nextdcp marks its own rows with (author and, for a stateless
+  // compaction model, the model that generated the handoff).
+  const compaction = (id, sessionID, seq, created, summary, metadata) => message.run(id, sessionID, "compaction", seq, created, created, JSON.stringify({
+    status: "completed", summary, model: { id: "m", providerID: "p", variant: "v" }, time: { created }, ...(metadata ? { metadata } : {}),
+  }))
 
   message.run("msg_a0", "ses_alpha0001", "user", 0, 1000, 1000, JSON.stringify({ text: "hello world", time: { created: 1000 } }))
   // Current-era assistant rows keep an empty `content` array; their parts are rows.
@@ -90,24 +96,60 @@ async function fixture(t) {
     agent: "build", model: { id: "m", providerID: "p" }, time: { created: 7000 }, content: [],
   }))
   attach("msg_c0", "ses_alpha0002", 0, SHELL_RUNNING, 7000, 7000)
+  // A compaction the host ran on its own: no nextdcp marker, and no record.
+  compaction("msg_c1", "ses_alpha0002", 1, 8000, "fallback summary")
+
+  // Compaction rows of every author, and nextdcp's records for them. The host
+  // wraps every kv value it stores, so a record is JSON inside a JSON string.
+  session.run("ses_cut0004", "cut-four", "Cut four", "/w", 0, 0, 0, 0, 0, 0, 1000, 1500)
+  compaction("msg_k1", "ses_cut0004", 10, 10_000, "标题: 旧摘要和搜索线索", { nextdcp: { version: 2 } })
+  compaction("msg_k4", "ses_cut0004", 15, 15_000, "native summary")
+  compaction("msg_k2", "ses_cut0004", 20, 20_000, "compactor summary", { nextdcp: { version: 2, author: "compactor", model: "gen#1" } })
+  compaction("msg_k3", "ses_cut0004", 30, 30_000, "main summary", { nextdcp: { version: 2, author: "main" } })
+  db.exec(`CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)`)
+  const kv = db.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`)
+  const STORE = "plugin:006e006500780074006400630070:sessions/"
+  const put = (key, value, at) => kv.run(`${STORE}${key}`, JSON.stringify(JSON.stringify(value)), at, at)
+  put("ses_cut0004/checkpoints/msg_k1", { id: "msg_k1", parent: null, episode: { id: "E1", summary: "Title: First", rowIDs: [] }, constraints: ["keep it simple"] }, 10_000)
+  put("ses_cut0004/checkpoints/msg_k2", { id: "msg_k2", parent: "msg_k1", episode: { id: "E2", summary: "Title: Second", rowIDs: [] }, author: "compactor", generator: "gen#1",
+    working: { objective: "Write the defect specs", constraints: [], state: [], next: [], references: [] } }, 20_000)
+  put("ses_cut0004/checkpoints/msg_k3", { id: "msg_k3", parent: "msg_k2", episode: { id: "E3", summary: "Title: Third", rowIDs: [] }, author: "main", note: "dropped at the cut: constraint \"Make sure\" (not a quote from a user message)",
+    working: { objective: "Ship 0.24.0", constraints: ["Make it perfect, KISS."], state: ["src/cli.ts: cuts and state done"],
+      next: ["Implement the language anchor in src/working.ts"], references: [{ id: "E1", why: "design decisions" }] } }, 30_000)
+  put("ses_cut0004/model/warnings", [{ time: 20_000, message: "Cannot produce a handoff with gen#1; using the main model." },
+    { time: 50_000, message: "Working state exceeded its budget (2500 > 2000 estimated tokens); accepted the shortest valid handoff." }], 50_000)
+  put("ses_alpha0002/model/warnings", [{ time: 8000, message: "Working-state compaction failed; using native OpenCode compaction." }], 8000)
+  put("ses_beta0002/model/warnings", [{ time: 4000, message: "only warnings, no checkpoint ever committed" }], 4000)
   db.close()
   return { root, db: join(root, "test.db") }
 }
 
-const run = (db, ...args) => {
-  const result = spawnSync(process.execPath, [CLI, "--db", db, ...args], { encoding: "utf8" })
+/** The CLI as a shell runs it, without the host's session variable: an outcome
+ *  must not depend on the shell npm test was started from. `own` is the same
+ *  for a shell the host spawned for a session. */
+const spawn = (db, env, args) => {
+  const base = { ...process.env }
+  delete base.OPENCODE_SESSION_ID
+  const result = spawnSync(process.execPath, [CLI, "--db", db, ...args], { encoding: "utf8", env: { ...base, ...env } })
   return { status: result.status, out: result.stdout, err: result.stderr }
 }
+const run = (db, ...args) => spawn(db, {}, args)
+const own = (db, session, ...args) => spawn(db, { OPENCODE_SESSION_ID: session }, args)
+
+/** Terminal columns a line occupies: the CJK characters of the fixture render two wide. */
+const width = (line) => [...line].reduce((n, char) => n + (/[\u3000-\u9fff\uff00-\uffef]/.test(char) ? 2 : 1), 0)
 
 /** Table output as lines without trailing column padding, header first. Every
- *  line is padded to the table's width, so a mis-sized column fails here. */
+ *  line is padded to the table's display width, so a mis-sized column fails here. */
 const lines = (out) => {
   const raw = out.split("\n")
   assert.equal(raw.at(-1), "", "output ends with a newline")
   raw.pop()
-  assert.equal(new Set(raw.map((line) => line.length)).size, 1, "every line padded to one width")
+  assert.equal(new Set(raw.map(width)).size, 1, "every line padded to one display width")
   return raw.map((line) => line.trimEnd())
 }
+/** A table row as its cells: the header and right-aligned cells open with padding. */
+const cells = (line) => line.trim().split(/\s{2,}/)
 const json = (db, ...args) => JSON.parse(run(db, ...args, "--json", "--all").out)
 
 test("sessions lists, sorts, greps and truncates", { skip }, async (t) => {
@@ -124,14 +166,14 @@ test("sessions lists, sorts, greps and truncates", { skip }, async (t) => {
   const grep = run(db, "sessions", "--grep", "Beta", "--all")
   assert.ok(grep.out.includes("ses_beta0002") && !grep.out.includes("ses_alpha0001"))
   const truncated = run(db, "sessions", "--limit", "2")
-  assert.match(truncated.err, /showing 2 of 4/)
+  assert.match(truncated.err, /showing 2 of 5/)
   assert.equal(truncated.out.trim().split("\n").length, 3, "header plus two rows")
 })
 
 test("sessions --json exposes raw column values", { skip }, async (t) => {
   const { db } = await fixture(t)
   const rows = JSON.parse(run(db, "sessions", "--json", "--all").out)
-  assert.equal(rows.length, 4)
+  assert.equal(rows.length, 5)
   const alpha = rows.find((row) => row.id === "ses_alpha0001")
   assert.equal(alpha.slug, "alpha-one")
   assert.equal(alpha.messages, 3)
@@ -238,6 +280,18 @@ test("session references resolve by id, prefix and slug, or name the ambiguity",
   assert.match(ambiguous.err, /ambiguous across 2 sessions/)
   assert.ok(ambiguous.err.includes("ses_alpha0001") && ambiguous.err.includes("ses_alpha0002"))
   assert.match(run(db, "messages", "nope").err, /no session matches "nope"/)
+  // Omitted, the reference is the session ocq runs in — the host exports its id
+  // to every shell a session spawns — and a lone number is a seq of that session.
+  assert.deepEqual(JSON.parse(own(db, "ses_alpha0001", "messages", "--json", "--all").out).map((row) => row.seq), [0, 1, 2])
+  assert.match(own(db, "alpha-one", "show").out.split("\n")[0], /ses_alpha0001\s+#2\s+compaction/, "a slug in the variable, the latest message")
+  assert.match(own(db, "ses_alpha0001", "show", "1").out.split("\n")[0], /ses_alpha0001\s+#1\s+assistant/, "a lone seq")
+  assert.match(own(db, "ses_alpha0001", "show", "beta", "1").out.split("\n")[0], /ses_beta0002\s+#1\s+assistant/, "an explicit reference still wins")
+  assert.deepEqual(JSON.parse(own(db, "ses_alpha0001", "calls", "--json").out).map((call) => call.name), ["read", "read", "shell"])
+  assert.match(own(db, "ses_empty0003", "show").err, /no messages in ses_empty0003/)
+  assert.match(own(db, "nope", "calls").err, /no session matches "nope"/)
+  for (const command of ["messages", "calls", "show", "cuts", "state"]) {
+    assert.match(run(db, command).err, new RegExp(`${command} needs a session reference: none was given and OPENCODE_SESSION_ID is not set`))
+  }
 })
 
 test("calls list a session's tool calls across both storage eras, filtered in SQL", { skip }, async (t) => {
@@ -281,12 +335,84 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   assert.deepEqual(json(db, "calls", "empty"), [])
 })
 
+test("cuts name who authored every compaction row", { skip }, async (t) => {
+  const { db } = await fixture(t)
+  const table = lines(run(db, "cuts", "cut-four", "--all").out)
+  assert.match(table[0], /^SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+SUMMARY\s+TIME$/)
+  // The CJK summary sets its column's width; the rows around it line up by display width.
+  assert.deepEqual(table.slice(1).map((line) => cells(line).slice(0, 4)), [
+    ["10", "legacy", "completed", "m#v"], ["15", "native", "completed", "m#v"], ["20", "compactor", "completed", "gen#1"], ["30", "main", "completed", "m#v"],
+  ])
+  assert.deepEqual(table.slice(1).map((line) => cells(line).slice(5)), [
+    ["标题: 旧摘要和搜索线索", "1970-01-01"], ["native summary", "1970-01-01"], ["compactor summary", "1970-01-01"], ["main summary", "1970-01-01"],
+  ])
+  const cuts = (...args) => json(db, "cuts", "cut-four", ...args)
+  assert.deepEqual(cuts().map((cut) => [cut.session, cut.seq, cut.author, cut.model, cut.generator, cut.preview, cut.status]), [
+    ["ses_cut0004", 10, "legacy", "m#v", null, "标题: 旧摘要和搜索线索", "completed"],
+    ["ses_cut0004", 15, "native", "m#v", null, "native summary", "completed"],
+    ["ses_cut0004", 20, "compactor", "gen#1", "gen#1", "compactor summary", "completed"],
+    ["ses_cut0004", 30, "main", "m#v", null, "main summary", "completed"],
+  ], "a row without the author marker is an older build's; the generator names the stateless model")
+  assert.deepEqual(cuts().map((cut) => [cut.seq, cut.estTokens > 0, cut.created]), [[10, true, 10_000], [15, true, 15_000], [20, true, 20_000], [30, true, 30_000]])
+  assert.deepEqual(cuts("--author", "main,legacy").map((cut) => cut.author), ["legacy", "main"])
+  assert.deepEqual(cuts("--seq", "15:20").map((cut) => cut.seq), [15, 20])
+  assert.deepEqual(JSON.parse(run(db, "cuts", "cut-four", "--json", "--limit", "1").out).map((cut) => cut.seq), [10], "a session's cuts read oldest first")
+  assert.match(run(db, "cuts", "cut-four", "--author", "model").err, /--author expects main, compactor, legacy or native/)
+  assert.match(run(db, "cuts", "cut-four", "--type", "user").err, /--type is not valid for cuts/)
+  assert.deepEqual(json(db, "cuts", "empty"), [])
+  // Every session, newest first; a row from before the plugin is native too.
+  assert.deepEqual(json(db, "cuts", "all").map((cut) => [cut.session, cut.seq, cut.author, cut.status]), [
+    ["ses_cut0004", 30, "main", "completed"], ["ses_cut0004", 20, "compactor", "completed"], ["ses_cut0004", 15, "native", "completed"],
+    ["ses_cut0004", 10, "legacy", "completed"], ["ses_alpha0002", 1, "native", "completed"], ["ses_alpha0001", 2, "native", "?"],
+  ])
+  assert.match(lines(run(db, "cuts", "all", "--all").out)[0], /^SESSION\s+SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+SUMMARY\s+TIME$/)
+  assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "cuts", "--json", "--all").out).map((cut) => cut.seq), [1], "the own session, when no reference is given")
+})
+
+test("state reads the checkpoint chain, the latest working state and every warning", { skip }, async (t) => {
+  const { db } = await fixture(t)
+  const state = run(db, "state", "cut-four")
+  assert.equal(state.status, 0)
+  assert.deepEqual(state.out.trimEnd().split("\n"), [
+    "ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3",
+    "objective: Ship 0.24.0",
+    "constraints (1):", "  - Make it perfect, KISS.",
+    "state (1):", "  - src/cli.ts: cuts and state done",
+    "next (1):", "  - Implement the language anchor in src/working.ts",
+    "references (1): E1: design decisions",
+    "note: dropped at the cut: constraint \"Make sure\" (not a quote from a user message)",
+    "warnings (2, latest 1970-01-01T00:00:50Z):",
+    "  - Cannot produce a handoff with gen#1; using the main model.",
+    "  - Working state exceeded its budget (2500 > 2000 estimated tokens); accepted the shortest valid handoff.",
+  ])
+  // A cut that fell back to native leaves a row but no record; warnings outlive it.
+  assert.equal(run(db, "state", "alpha-two").out,
+    "ses_alpha0002  checkpoint msg_c1 (#1) without a nextdcp record\nwarnings (1, latest 1970-01-01T00:00:08Z):\n  - Working-state compaction failed; using native OpenCode compaction.\n")
+  assert.equal(run(db, "state", "beta").out,
+    "ses_beta0002  no completed compaction\nwarnings (1, latest 1970-01-01T00:00:04Z):\n  - only warnings, no checkpoint ever committed\n")
+  assert.match(run(db, "state", "empty").err, /no nextdcp records for ses_empty0003/)
+  assert.deepEqual(JSON.parse(run(db, "state", "cut-four", "--json").out).map((entry) => [entry.session, entry.head, entry.chain, entry.record.id, entry.warnings.length]), [
+    ["ses_cut0004", { id: "msg_k3", seq: 30 }, 3, "msg_k3", 2],
+  ])
+  // Every session with records or warnings, most recently updated first; --limit bounds it.
+  assert.deepEqual(json(db, "state", "all").map((entry) => [entry.session, entry.chain, entry.warnings.length]), [
+    ["ses_cut0004", 3, 2], ["ses_alpha0002", 0, 1], ["ses_beta0002", 0, 1],
+  ])
+  const limited = run(db, "state", "all", "--limit", "2")
+  assert.match(limited.err, /showing 2 of 3/)
+  assert.deepEqual(limited.out.split("\n").filter((line) => /^ses_/.test(line)), ["ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3", "ses_alpha0002  checkpoint msg_c1 (#1) without a nextdcp record"])
+  assert.match(run(db, "state", "cut-four", "--limit", "1").err, /--all and --limit apply to "state all" only/)
+  assert.match(run(db, "state", "cut-four", "--seq", "1").err, /--seq is not valid for state/)
+  assert.deepEqual(JSON.parse(own(db, "ses_beta0002", "state", "--json").out).map((entry) => entry.head), [null], "the own session, when no reference is given")
+})
+
 test("the database is only ever read, and bad invocations fail loudly", { skip }, async (t) => {
   const { root, db } = await fixture(t)
   const before = createHash("sha256").update(await readFile(db)).digest("hex")
   for (const args of [
     ["sessions", "--all"], ["sessions", "--tool", "read", "--all"], ["messages", "ses_alpha0001", "--all"],
     ["calls", "ses_alpha0001", "--all"], ["show", "ses_alpha0001", "--json"], ["show", "ses_beta0002", "1", "--json"],
+    ["cuts", "all", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"],
   ]) {
     assert.equal(run(db, ...args).status, 0, args.join(" "))
   }
@@ -300,9 +426,14 @@ test("the database is only ever read, and bad invocations fail loudly", { skip }
   assert.match(run(db, "sessions", "--sort", "constructor").err, /--sort expects/)
   assert.match(run(db, "sessions", "--type", "user").err, /--type is not valid for sessions/)
   assert.match(run(db, "sessions", "--name", "read").err, /--name is not valid for sessions/)
+  assert.match(run(db, "sessions", "--author", "main").err, /--author is not valid for sessions/)
   assert.match(run(db, "messages", "alpha-one", "--grep", "x").err, /--grep is not valid for messages/)
-  assert.match(run(db, "calls").err, /calls takes exactly one session reference/)
-  assert.match(run(db, "calls", "alpha-one", "beta").err, /calls takes exactly one session reference/)
+  assert.match(run(db, "calls", "alpha-one", "beta").err, /calls takes at most one session reference/)
+  assert.match(run(db, "messages", "alpha-one", "beta").err, /messages takes at most one session reference/)
+  assert.match(run(db, "show", "alpha-one", "beta", "1").err, /show takes a session reference and an optional message seq/)
+  assert.match(run(db, "cuts", "alpha-one", "beta").err, /cuts takes at most one session reference/)
+  assert.match(run(db, "state", "alpha-one", "beta").err, /state takes at most one session reference/)
+  assert.match(run(db, "state", "alpha-one", "--all").err, /--all and --limit apply to "state all" only/)
   assert.match(run(db, "calls", "alpha-one", "--name", ",").err, /--name expects a comma-separated list/)
   assert.match(run(db, "calls", "alpha-one", "--status", " ").err, /--status expects a comma-separated list/)
   assert.match(run(db, "calls", "alpha-one", "--seq", "1:2:3").err, /--seq expects A, A:B, :B or A:/)
