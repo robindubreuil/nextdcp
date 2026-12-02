@@ -5,18 +5,20 @@ import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { tokens } from "../src/tokens.ts"
 
 test("always-present tool instructions stay small without hiding recall addressing or checkpoint modes", () => {
-  // 0.24.0: recall now says search is lexical and untranslated, so the
-  // descriptions sit just under 1000; the cap only guards against runaway growth.
-  assert.ok(tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) <= 1000)
-  for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "full", "30000"])
+  // 0.25.0: conclusions are required and a thinking layer exists, paid for by
+  // tightening elsewhere; the total stays under 1000. The cap only guards against
+  // runaway growth.
+  const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
+  assert.ok(total <= 1000, `always-on instructions: ${total} tokens`)
+  for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
   assert.match(RECALL_DESCRIPTION, /Copy returned addresses into id/)
+  assert.match(RECALL_DESCRIPTION, /thinking \(past model reasoning only; fetched by episode, never searched\)/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /\{\}/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /already has|already receives/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /no recap|not.*recap/i)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Admission is not completion/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /'Title: <name>' first line/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /never to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /finish your reply|steered by it/, "this wording made models end their turn after a staged checkpoint")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round re-stages on top of the earlier edit/)
@@ -24,14 +26,18 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
-  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "One sentence.")
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /send archive \('Title: <name>' first line[^)]*; optional\) and only the changed working fields; omissions carry forward/)
+  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "One sentence; required without prior state.")
+  // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
+  assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
+  assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: write archive first \(required\), then only the changed working fields; omissions carry forward, lists replace\./)
+  assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /constraints takes only NEW standing user rules.*standing rules persist unresent, unproven entries are dropped and reported/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens: no history, finished work, re-injected instructions, or detail that files or recall restore/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens \(soft: never truncate essentials\): no history, finished work, re-injected instructions, or detail that files or recall restore/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Never state an unverified claim as fact; label it unverified/)
 })
 
-test("the compactor is asked for continuation state, never a quota-filling recap", () => {
+test("the compactor is asked for continuation state and written conclusions, never a quota-filling recap", () => {
   assert.ok(tokens(WORKING_PROMPT) <= 700)
   assert.match(WORKING_PROMPT, /pins each quote to its exact source span/)
   assert.match(WORKING_PROMPT, /verbatim|exact quotes/)
@@ -43,6 +49,9 @@ test("the compactor is asked for continuation state, never a quota-filling recap
   assert.match(WORKING_PROMPT, /unsettled approach is state marked UNVERIFIED, its check the first next step/)
   assert.match(WORKING_PROMPT, /Reference detail .* is its path, not a copy/)
   assert.match(WORKING_PROMPT, /archived earlier messages count too/)
+  // The compactor never sees raw thinking: it continues the main model's written conclusions instead.
+  assert.match(WORKING_PROMPT, /"archive":"Title: <task\/outcome>\\n<the cut's conclusions: what was worked out and why, ruled out, still unsure; distinctive paths\/symbols>/)
+  assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions and cold search evidence, not a duplicate working state \(at most 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)
   const value = workingPrompt({ through: "E2", budget: 2000, archives: ["E1", "E2"] }, undefined, true)
   assert.match(value, /not a quota/)
   assert.doesNotMatch(value, /"users"|"previous"/)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { anchored, LANGUAGE_FAILURE } from "../src/working.ts"
-import { captureEvidence, changedEvidence, parseCheckpoint } from "../src/checkpoint.ts"
+import { CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, parseCheckpoint } from "../src/checkpoint.ts"
 import { questionRow } from "./support/question.ts"
 
 const working = { objective: "Ship canonical working-state edits", constraints: ["Preserve local changes."],
@@ -55,10 +55,24 @@ test("rejections name the defect and the repair so a model recovers in one call"
   assert.throws(() => parseCheckpoint(edit({ objective: "Ship", constraints: [], state: "not a list", next: [], references: [] }), undefined, [], [], ids), /state must be a string list/)
   assert.throws(() => parseCheckpoint({ ...edit(), summary: "extra" }, base, [], ids), /unknown summary; expect archive, working, retire/)
   assert.throws(() => parseCheckpoint({ ...edit(), retire: "no" }, base, [], ids), /retire must be an array/)
-  // An edit that brought no note is named by the objective it carries; an untitled one by its opening line.
-  assert.equal(parseCheckpoint({ working: { state: ["Sealed"] } }, base, [], ids).archive, "Title: Ship canonical working-state edits")
-  assert.equal(parseCheckpoint({ working: { objective: "A fresh start" } }, undefined, [], ids).archive, "Title: A fresh start")
   assert.equal(parseCheckpoint({ archive: "Sanitized outcome note without a title line." }, base, [], ids).archive, "Title: Sanitized outcome note without a title line.")
+})
+
+test("conclusions are required of a main author: no note or a bare title is refused by name, a one-line note is not", () => {
+  const required = /an authored edit needs archive conclusions: 'Title: <name>' first line.*re-send with archive, or send \{\} for compactor generation/
+  for (const [input, label] of [
+    [{ working: { state: ["Sealed"] } }, "no note"],
+    [{ archive: "Title: Ship canonical working-state edits", working: { state: ["Sealed"] } }, "a bare title"],
+    [{ archive: "Title: 验证修复\n \n", working: { state: ["Sealed"] } }, "a title and blank lines"],
+    [{ archive: "标题：验证修复", working: { state: ["Sealed"] } }, "a bare CJK title"],
+  ]) {
+    assert.throws(() => parseCheckpoint(input, base, [], ids), (error) => error.message === CONCLUSIONS_REQUIRED, label)
+    assert.throws(() => parseCheckpoint(input, undefined, [], ids), (error) => error.message === CONCLUSIONS_REQUIRED, `${label}, without prior state`)
+  }
+  // The conclusions are whatever follows the Title line; an untitled note is all conclusions.
+  assert.equal(parseCheckpoint({ archive: "Race in cancel(): the flag is cleared before the await.", working: { state: ["Sealed"] } }, base, [], ids).archive,
+    "Title: Race in cancel(): the flag is cleared before the await.")
+  assert.deepEqual(parseCheckpoint({ archive: "Title: 验证修复\n继续验证修复结果。", working: { state: ["Sealed"] } }, base, [], ids).working.state, ["Sealed"])
 })
 
 test("a main-authored seed anchors its language in user text, never in a native summary, which grants no withdrawal either", () => {
@@ -233,7 +247,9 @@ test("semantic fences include structured human answers, even if the rendered que
 // on 0.17.0 (debug bundle ses_e0108e5bbffeCpNFu6FvJyRb8N): keys, list lengths and
 // Title-line presence preserved, all prose replaced. Each entry pins the exact
 // outcome without a prior state (fresh) and on a structured checkpoint, so the
-// admitted shapes stay admitted.
+// admitted shapes stay admitted. Since conclusions became required, the one
+// note-less edit (row 511) is refused by name like any other; every note-bearing
+// shape parses as it did.
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/glm-0.17.0-checkpoint-inputs.json", import.meta.url), "utf8"))
 
 test("captured GLM checkpoint payloads keep their exact outcomes fresh and on a structured checkpoint", () => {

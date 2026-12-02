@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, parseHandoff, titleOf, type Handoff, type HandoffBase, type WorkingMemory } from "./working.ts"
+import { HandoffError, parseHandoff, type Handoff, type HandoffBase, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
@@ -13,6 +13,16 @@ type Users = Parameters<typeof parseHandoff>[2]
 type Archived = Parameters<typeof parseHandoff>[4]
 export type Publication = { readonly messageID: string; readonly id: string }
 export type Evidence = readonly (readonly [string, string])[]
+
+/** The one whole-edit refusal left to a main author. A thinking model's reasoning
+ *  is neither replayed after the cut nor searched, so what it worked out must be
+ *  written where the archive keeps it. `{}` is not an edit: it delegates to the
+ *  compactor, whose handoff already requires a note. */
+export const CONCLUSIONS_REQUIRED = "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation"
+
+/** What a note says beyond its Title line: a title alone names the episode and
+ *  concludes nothing. */
+const conclusions = (note: string): string => note.replace(/^(?:Title|标题)[:：][^\r\n]*(?:\r?\n|$)/, "").trim()
 
 /** Main-model edits use the same canonical merger and constraint proof as generated
  *  handoffs. Resolve quotes against user text — the new rows and the archived
@@ -27,13 +37,12 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   if (input.retire !== undefined && !Array.isArray(input.retire))
     throw new HandoffError("Invalid checkpoint edit schema: retire must be an array of {constraint, quote}")
   if (input.archive !== undefined && typeof input.archive !== "string") throw new HandoffError("Invalid checkpoint edit schema: archive must be text")
-  const note = input.archive?.trim()
+  const note = (input.archive ?? "").trim()
+  if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED)
   // A first seed needs only the objective: the other fields start empty, and models
-  // habitually omit an empty list. The placeholder clears the language check; an
-  // edit that brought no note is named by the objective it carries.
-  const handoff = parseHandoff(JSON.stringify({ archive: note || "Untitled", working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
+  // habitually omit an empty list.
+  return parseHandoff(JSON.stringify({ archive: note, working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
     base, users, ids, archived)
-  return note ? handoff : { ...handoff, archive: `Title: ${titleOf(handoff.working.objective)}` }
 }
 
 /** Hash semantic evidence, not mutable timing, billing or provider bookkeeping.
@@ -82,10 +91,10 @@ const text = { type: "string", minLength: 1 } as const
 const list = { type: "array", items: text } as const
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
-    archive: { ...text, description: "Optional: 'Title: <name>' first line, then 1–3 short search-cue sentences." },
+    archive: { ...text, description: "Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
-      objective: { ...text, description: "One sentence." },
-      constraints: { ...list, description: "Only NEW standing user rules in the user's own words; task requirements go in state/next." },
+      objective: { ...text, description: "One sentence; required without prior state." },
+      constraints: { ...list, description: "Only NEW standing user rules, verbatim; task requirements go in state/next." },
       state: { ...list, description: "Verified facts. An unsettled approach: UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
       next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first." },
       references: { type: "array", maxItems: 3, description: "Existing episode IDs such as E12, never paths, URLs or call ids.", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: text, why: text } } },

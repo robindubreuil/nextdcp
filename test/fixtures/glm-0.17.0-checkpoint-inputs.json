@@ -343,8 +343,8 @@
   },
   {
     "row": 511,
-    "fresh": "ok",
-    "structured": "ok",
+    "fresh": "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation",
+    "structured": "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation",
     "input": {
       "working": {
         "constraints": [
@@ -371,8 +371,8 @@
   },
   {
     "row": 522,
-    "fresh": "ok",
-    "structured": "ok",
+    "fresh": "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation",
+    "structured": "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation",
     "input": {
       "working": {
         "objective": "Objective text for row 522.",
@@ -399,8 +399,8 @@
   },
   {
     "row": 523,
-    "fresh": "ok",
-    "structured": "ok",
+    "fresh": "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation",
+    "structured": "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation",
     "input": {
       "working": {
         "constraints": [

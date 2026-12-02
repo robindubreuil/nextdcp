@@ -3,15 +3,18 @@ import type { Result } from "@opencode/plugin/promise/tool"
 import { formatSpan } from "./time.ts"
 import { object } from "./guards.ts"
 
-/** The depth within a chapter (episode) to read or search. `conversation` is the default everywhere. */
-export type Layer = "conversation" | "tools" | "full"
-export const LAYERS: readonly Layer[] = ["conversation", "tools", "full"]
+/** The depth within a chapter (episode) to read or search. `conversation` is the default everywhere.
+ *  `thinking` is a model's past reasoning alone: archived with its row, fetched by episode,
+ *  never indexed — too long and too noisy to rank against curated evidence. */
+export type Layer = "conversation" | "tools" | "thinking" | "full"
+export const LAYERS: readonly Layer[] = ["conversation", "tools", "thinking", "full"]
 export type SearchDocument = {
   readonly id: string
   readonly text: string
   /** The fact's home; selects which layer a search covers. Notes carry no home. */
   readonly layer?: "conversation" | "tools"
-  /** An archive-note doc (a label, not content): a pointer hit surfaced only in unfiltered search. */
+  /** An archive-note doc: the author's written conclusions. A labeled summary, ranked
+   *  at every depth — never an original, but the most curated text in the archive. */
   readonly note?: boolean
   /** A multiplicative score prior (default 1), applied after BM25 — e.g. the recency
    *  decay of graduated notes. It re-ranks; it cannot rescue a zero match. */
@@ -130,7 +133,9 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const identifiers = [...new Set([...query.matchAll(/[\p{L}\p{M}\p{N}_]+(?:[./\\:#-][\p{L}\p{M}\p{N}_]+)*/gu)]
     .map((match) => match[0]).filter((word) => /[_./\\:#-]|\p{N}|[a-z][A-Z]/u.test(word)))].map(literal)
   const literalStarts = new Set([...phrases, ...identifiers].flatMap((needle) => needle.terms.slice(0, 1)))
-  const homes = documents.filter((document) => layer === "full" ? true : document.layer === layer && !document.note)
+  // Archive notes are the author's conclusions: they rank at every depth, labeled. Thinking
+  // has no searchable home at all — a thinking-layer query ranks nothing.
+  const homes = layer === "thinking" ? [] : documents.filter((document) => layer === "full" || document.note === true || document.layer === layer)
   if (!terms.length || !homes.length) return []
   const termSet = new Set(terms)
   const corpus = homes.flatMap((document) => {
@@ -364,9 +369,21 @@ function toolPart(part: Record<string, unknown>, layer: Layer, resolve: Resolve 
   return { text: tool, files, ...(name === "recall" ? { echoes: [[0, tool.length]] as [number, number][] } : {}) }
 }
 
+/** A step's reasoning alone. The thinking layer is the one place past model reasoning
+ *  is rendered: labeled by the calls it precedes, so a doubt about a step is settled at
+ *  the right page without paging through that step's tool output. */
+function thinkingPart(content: readonly unknown[]): string {
+  const thoughts = content.flatMap((part) => object(part) && part.type === "reasoning" && text(part.text) ? [text(part.text)] : [])
+  if (!thoughts.length) return ""
+  const calls = content.flatMap((part) => object(part) && part.type === "tool" && text(part.name) ? [text(part.name)] : [])
+  return `[Thinking${calls.length ? ` before ${calls.join(", ")}` : ""}]:\n${thoughts.join("\n")}`
+}
+
 /** Render the useful contents of a stored row at a given layer, without transport or provider metadata. */
 function transcriptRow(row: unknown, layer: Layer, resolve: Resolve | undefined, files: RecallFile[], echoes: [number, number][] = []): string {
   if (!object(row) || typeof row.type !== "string") throw new Error("Invalid archived row")
+  // The thinking layer is reasoning alone: no dialogue, skill or attachment rides along.
+  if (layer === "thinking") return row.type === "assistant" && Array.isArray(row.content) ? thinkingPart(row.content) : ""
   const dialogue = layer !== "tools"
   if (row.type === "user") {
     const pointer = text(row.id) ? shortId(text(row.id)) : ""
@@ -414,7 +431,8 @@ export type TranscriptOptions = {
 export function formatTranscript(id: string, rows: readonly { readonly id: string; readonly text?: string }[], options: TranscriptOptions = {}): string {
   const { layer = "full", gap = false, title, files = [], echoes = [], call } = options
   const head = `Episode ${id}${title ? ` — ${title}` : ""}`
-  const parts: Fragment[] = [{ text: layer === "tools" ? `${head} — tool output` : layer === "conversation" ? `${head} — conversation` : `${head}: raw transcript` }]
+  const parts: Fragment[] = [{ text: layer === "tools" ? `${head} — tool output` : layer === "conversation" ? `${head} — conversation`
+    : layer === "thinking" ? `${head} — model thinking (past reasoning, unverified; not evidence of results)` : `${head}: raw transcript` }]
   if (gap) parts.push({ text: "Recall gap: some raw history was not archived." })
   for (const row of rows) {
     if (row.text === undefined) { parts.push({ text: "[Unavailable archived row; recall gap]" }); continue }

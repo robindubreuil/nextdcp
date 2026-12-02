@@ -209,7 +209,9 @@ choose one of two paths, then **continue with the next tool call**:
 - **`checkpoint_now({})`** lets the compactor write the state from the conversation
   and prior state it already receives. Do not write a preliminary recap for it.
 - **`checkpoint_now({ archive, working, retire })`** lets the main model author the
-  compact state directly, without a second model rewriting it. For example:
+  compact state directly, without a second model rewriting it. `archive` is
+  required — the conclusions you would otherwise only think — while `working` and
+  `retire` are optional. For example:
 
 ```js
 checkpoint_now({
@@ -256,14 +258,19 @@ checkpoint_now({
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
   An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
   and call IDs belong in the archive note.
-- The `archive` note is cold search evidence, not a second copy of the working
-  state: a `Title: <episode name>` first line (`标题` and either colon read the
-  same), then 1–3 brief outcome/search-cue sentences. It is optional. An untitled
-  note takes its opening line as its title; an edit without a note is named by its
-  objective. A note in CJK prose needs a user message in that script — what the
-  user wrote in this cut or in one an earlier cut archived; never a summary a model
-  wrote. A main edit whose note drifts is refused by name; a compactor's is
-  repaired once, then reduced to its episode name — never a native cut for a label.
+- The `archive` note is **required**: it is the cut's written conclusions and
+  cold search evidence, not a second copy of the working state — a
+  `Title: <episode name>` first line (`标题` and either colon read the same), then
+  up to 150 words on what you concluded and why, what you ruled out, and what is
+  still unsure, with distinctive paths and symbols as search cues. Your reasoning
+  is neither replayed after the cut nor searchable, so this is where it survives:
+  an edit without a note, or with a title alone, is **not admitted** and nothing is
+  staged (`{}` needs none — the compactor writes the note). An untitled note
+  takes its opening line as its title. A note in CJK prose needs a user message
+  in that script — what the user wrote in this cut or in one an earlier cut
+  archived; never a summary a model wrote. A main edit whose note drifts is
+  refused by name; a compactor's is repaired once, then reduced to its episode
+  name — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
   entire merged state is measured: under ~1k tokens, without history or detail
   that files or `recall` restore, is the target; above it the result asks for
@@ -297,8 +304,8 @@ immediately re-stageable. Pending, duplicate-boundary and three-minute cooldown
 safeguards remain; there is **no once-per-round limit** after a successful cut moves
 the boundary. A later call in the same round **re-stages** instead of being turned
 away: the boundary moves to that call, omitted fields carry forward from the state
-the earlier edit staged, its archive note survives an edit without one, and its
-retirements stand. Only a concurrent duplicate of the same call shares the staging.
+the earlier edit staged, its archive note stands when the later edit sends none,
+and its retirements stand. Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
 its own step to finish.
@@ -533,13 +540,18 @@ known, add a query-only scope, for example
 `recall({ query: "requestCompact", episode: "E16", layer: "tools" })`.
 This searches only that active episode's evidence; it never silently widens a
 miss to other episodes, off-chain originals or project graduated notes.
-Archive-note matches are labeled summaries and point to `catalog E<n> page N`,
+Archive-note matches — the author's written conclusions — rank at every layer as
+labeled summaries and point to `catalog E<n> page N`,
 whose fetch returns that note, not a different transcript. Words crossing page boundaries remain
 searchable, including common CJK substrings. Rendered opaque addresses use full
 IDs; unambiguous input prefixes are still accepted. Searchable tool/row originals
 outside the active checkpoint chain are labeled as such (for example after a
-revert), not silently presented as current-branch evidence. Provider metadata and
-reasoning are omitted. OpenCode still controls the compaction cut. A working
+revert), not silently presented as current-branch evidence. A query's `layer`
+selects the depth: `conversation` (default), `tools`, or `full` (both). Provider
+metadata is never rendered. Past model reasoning is archived but never searched:
+fetch it alone with `recall({ id: "E16", layer: "thinking" })`, which returns only
+each step's reasoning, labeled by the tool calls it precedes and marked as past
+reasoning, not evidence of results. OpenCode still controls the compaction cut. A working
 state replaces the whole cut, so it sets `metadata.keepID: null` and OpenCode
 keeps no verbatim recent tail beside it (the host tail walks back to the latest
 user message regardless of `compaction.keep.tokens` and would duplicate the

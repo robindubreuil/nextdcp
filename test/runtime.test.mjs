@@ -198,6 +198,7 @@ test("compaction archives every original before generation and recall retrieves 
   assert.ok(h.state.prompts[0].startsWith(WORKING_PROMPT))
   assert.match(compact.result.summary, /^## Current working state/)
   assert.match(compact.result.summary, /Archive through E1/)
+  assert.match(compact.result.summary, /This cut's conclusions: recall id=catalog E1; every episode: recall id=catalog; search: recall\(query\)\./, "the handoff ends with the one archive anchor, pointing at the author's conclusions")
   assert.deepEqual(compact.result.metadata, { keepID: null, nextdcp: { version: 2, author: "compactor" } }, "no verbatim host tail duplicates the working state")
   assert.equal(compact.result.native, undefined)
   assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "a1"])
@@ -230,10 +231,12 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   h.storage.reads.length = 0
 
   const conversation = await h.controller.recall("s", { query: "episcope", episode: "E1" })
-  assert.match(conversation, /Historical evidence in E1, page 1 of 1 \(1 hit\)/)
+  assert.match(conversation, /Historical evidence in E1, page 1 of 1 \(2 hits\)/)
   assert.match(conversation, /- recall id=E1 page 1:/)
+  assert.match(conversation, /- recall id=catalog E1 page 1 \(archive note, not original evidence\)/, "the author's conclusions rank at the default depth too")
   const tools = await h.controller.recall("s", { query: "episcope", episode: "E1", layer: "tools" })
   for (const id of ["call-first", "u-first", "shell-first"]) assert.ok(tools.includes(`recall id=${id} page 1`))
+  assert.match(tools, /recall id=catalog E1 page 1 \(archive note/, "notes rank at every depth")
   assert.doesNotMatch(tools, /call-second|shell-second|outside-only|recall P\d/)
   const full = (await Promise.all([1, 2].map((page) => h.controller.recall("s", { query: "episcope", episode: "E1", layer: "full", page })))).join("\n")
   assert.match(full, /recall id=catalog E1 page 1 \(archive note/)
@@ -248,6 +251,39 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { query: "episcope", episode: "E999" }), /No episode "E999" in the active archive/)
   h.state.rows = [completed("c1", first)]
   assert.match(await h.controller.recall("s", { query: "episcope", episode: "E2", layer: "full" }), /No episode "E2" in the active archive/, "a reverted episode cannot masquerade as an active scope")
+})
+
+test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and never searched", async () => {
+  const h = harness()
+  h.state.handoff.archive = "Title: Thinking task\nthinkingtask archive conclusions"
+  const cut = await compactRows(h, [
+    user("u1", "thinkingtask user words"),
+    { id: "a1", type: "assistant", content: [
+      { type: "reasoning", text: "thinkingtask private reasoning", providerMetadata: { signature: "hidden-signature" } },
+      { type: "text", text: "visible answer" },
+      { type: "tool", id: "call-1", name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "thinkingtask tool output" }] } },
+      { type: "reasoning", text: "after the read" },
+      { type: "tool", id: "call-2", name: "edit", state: { status: "completed", input: { path: "b.ts" } } },
+    ] },
+    { id: "sh1", type: "shell", command: "node test", output: { output: "thinkingtask shell output" } },
+    running("c1"),
+  ])
+  h.state.rows = [completed("c1", cut)]
+  const thinking = await h.controller.recall("s", { id: "E1", layer: "thinking" })
+  assert.equal(thinking, "recall id=E1 layer thinking (whole output)\nEpisode E1 — Thinking task — model thinking (past reasoning, unverified; not evidence of results)\n\n[Thinking before read, edit]:\nthinkingtask private reasoning\nafter the read",
+    "reasoning alone: dialogue, tool output and provider metadata stay in their own layers")
+  assert.equal(await h.controller.recall("s", { id: "E1 layer thinking" }), thinking, "the address parses to the same fetch")
+  for (const layer of ["conversation", "tools", "full"]) {
+    assert.doesNotMatch(await h.controller.recall("s", { id: "E1", layer }), /private reasoning|after the read/, `${layer}: only the thinking layer renders reasoning`)
+  }
+  assert.match(await h.controller.recall("s", { id: "E1" }), /visible answer/, "the default layer still carries the dialogue")
+  const guard = "Model thinking is fetched, not searched: recall id=E<n> layer thinking (paged, reasoning only), e.g. E57 layer thinking."
+  assert.equal(await h.controller.recall("s", { query: "private reasoning", layer: "thinking" }), guard)
+  assert.equal(await h.controller.recall("s", { query: "private reasoning", layer: "thinking", episode: "E1" }), guard, "an episode scope does not make thinking searchable")
+  assert.match(await h.controller.recall("s", { query: "private reasoning" }), /No matching snippets/, "no depth ranks reasoning")
+  assert.match(await h.controller.recall("s", { query: "thinkingtask" }), /Historical evidence, page 1 of 1 \(\d+ hits\)/)
+  assert.doesNotMatch(await h.controller.recall("s", { query: "thinkingtask", layer: "full" }), /private reasoning/)
+  assert.equal(await h.controller.recall("s", { query: "thinkingtask", layer: "reasoning" }), "layer must be one of: conversation, tools, thinking, full.")
 })
 
 test("catalog listings are compact and paged on demand; an entry note fetches whole like any original", async () => {
@@ -2095,7 +2131,7 @@ test("malformed edits are refused before admission, and a first seed needs the o
     /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: retirement "Never standing\." \(not a current standing rule\); retirement "Also never standing\." \(not a current standing rule\)\./)
 })
 
-test("a first seed may carry only the objective; an untitled note is named and an unknown reference dropped, never refused", async () => {
+test("a first seed may carry only the objective; an untitled note is named and an unknown reference dropped; a note-less edit is refused by name", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
   const seeded = await publishCheckpoint(h, { archive: "Missing title", working: { objective: "Continue current work", references: [{ id: "E999", why: "not available" }] } })
@@ -2105,12 +2141,17 @@ test("a first seed may carry only the objective; an untitled note is named and a
   const saved = await h.store.getCheckpoint("c1")
   assert.equal(saved.episode.summary, "Title: Missing title", "an untitled note takes its opening line as the title")
   assert.deepEqual(saved.working, { objective: "Continue current work", constraints: [], state: [], next: [], references: [] })
-  // With no note at all, the edit is named by the objective it carries.
+  // An edit without a note carries no conclusions: refused by name, nothing staged, then re-sent with them.
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c1", cut)]
-  await publishCheckpoint(h, { working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "second", id: "second-cut" })
-  const next = await compactRows(h, [...h.state.rows, running("c2")])
-  assert.equal((await h.store.getCheckpoint("c2")).episode.summary, "Title: Continue current work")
+  const noteless = await publishCheckpoint(h, { working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "second", id: "second-cut" })
+  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
+  const resent = await publishCheckpoint(h, { archive: "Title: Release verified\nTests pass; the tag is not pushed yet.", working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "third", id: "third-cut" })
+  assert.match(resent.output, /^Prepared:.*Validated working-state edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/, "the re-send stages over nothing: the refusal left no earlier staging")
+  await compactRows(h, [...h.state.rows, running("c2")])
+  const next = await h.store.getCheckpoint("c2")
+  assert.equal(next.episode.summary, "Title: Release verified\nTests pass; the tag is not pushed yet.", "the cut carries the re-sent conclusions")
+  assert.equal(next.author, "main")
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0)
 })
 

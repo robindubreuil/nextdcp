@@ -152,8 +152,13 @@ new cut's rows or the user sources archived along the checkpoint chain — is
 added, a re-send of standing rules changes nothing, and anything else is dropped
 and named. The submitted quote is only a locator — the validator pins and stores
 the user's own source span, so unchecked paraphrases cannot become protected
-entries. No additional model-authored provenance envelope is needed. A
-short cold note may accompany each direct edit; there is no appended notes log.
+entries. No additional model-authored provenance envelope is needed. Each
+direct edit carries its archive conclusions — a `Title:` line, then what the
+author concluded and why, ruled out, and is still unsure. It is the one
+whole-edit refusal left to a main author: a thinking model's reasoning is
+neither replayed after the cut nor searched, so what it worked out must be
+written where the archive keeps it. `{}` is not an edit: it delegates to the
+compactor, whose handoff already requires a note. There is no appended notes log.
 
 Validate the merged edit before admission. Without structured prior state, only
 the objective is required; the other fields start empty, or `{}` requests
@@ -191,8 +196,8 @@ a changed base selects compactor regeneration, never a stale commit.
 The staging claim is synchronous within the call: a concurrent duplicate of the
 same publication shares it. A later call in the same round re-stages instead of
 being turned away: the boundary moves to that call, omitted fields carry forward
-from the state the earlier edit staged, its archive note survives an edit without
-one, and its retirements stand. A staging whose boundary left the cycle — cut over,
+from the state the earlier edit staged, its archive note stands when the later
+edit sends none of its own, and its retirements stand. A staging whose boundary left the cycle — cut over,
 or gone from the transcript once its round ended — is no staging and blocks
 nothing; a refused apply clears it explicitly. Uncommitted proposals and evidence
 hashes are in-memory only, so reload safely regenerates. Committed working state
@@ -203,7 +208,8 @@ and `main`/`compactor` authorship are durable and reused on repeated hooks.
 One response contains a cold archive note and replacement working state:
 
 ```text
-archive: Title line + short searchable note about only this cut
+archive: Title line + the cut's conclusions (what was worked out and why,
+         ruled out, still unsure; at most 150 words) and distinctive paths/symbols
 working: objective, constraints[], state[], next[], references[at most 3]
 retiredConstraints: exact old constraint + verbatim new-user evidence
 ```
@@ -247,18 +253,24 @@ request errors warn and fall back rather than picking an arbitrary provider.
 One parser serves every author: compactor output, a main edit (`parseCheckpoint`
 wraps the same parser), and the revalidation of a staged edit at the cut. There
 is no separate patch or repair validator. It fails the whole handoff only for a
-malformed shell or field, and a missing objective when no prior state can supply
-it. Everything else is judged per item: what cannot be admitted is dropped and
+malformed shell or field, a missing objective when no prior state can supply
+it, and — for a main-authored edit — an archive that is missing or holds a
+title alone. Everything else is judged per item: what cannot be admitted is dropped and
 named, never fatal to the rest. An omitted `working` or `retiredConstraints` is
 an empty one: a model that sent nothing to change meant exactly that.
 
-- **Archive note.** An explicit `Title:` line — `标题` and either colon read the
-  same, in any casing — is canonicalized to `Title:`; a bare label names nothing,
-  and the note stays as written. A note without one is named by its opening line,
-  cut to a label at a word boundary; when the title is cut from a longer line,
-  that line stays in the body, so a label shortens a note without dropping its
-  text. An edit without a note is named by its objective. A note is never refused
-  for its shape.
+- **Archive note.** The cut's written conclusions: an explicit `Title:` line —
+  `标题` and either colon read the same, in any casing — is canonicalized to
+  `Title:`, then what the author concluded and why, what it ruled out and what
+  is still unsure (the prompt asks for at most 150 words), with distinctive paths
+  and symbols as search cues. A thinking model's reasoning is neither replayed
+  after the cut nor searched, so this is where its work survives: a main-authored
+  edit whose archive is missing or holds a title alone is refused whole, named,
+  and nothing is staged. `{}` is not an edit and needs no note. Otherwise a note
+  is never refused for its shape: a bare label names nothing and the note stays
+  as written, and a note without a title line is named by its opening line, cut
+  to a label at a word boundary; when the title is cut from a longer line, that
+  line stays in the body, so a label shortens a note without dropping its text.
 - **Constraints.** Prior standing constraints the author omits are carried
   forward, including legacy rules without source metadata. Each sent rule is
   judged on its own. The corpus is the user sources of the new cut's rows
@@ -336,8 +348,11 @@ caveat applies.
 
 The author keeps only information needed for the next decision or action, an
 unresolved uncertainty, or expensive rediscovery. Host/project instructions stay
-in their authoritative sources. Cold notes are brief outcomes and search cues,
-not a second working-state copy. Gate notices and reminders ask for normal work
+in their authoritative sources. Cold notes are the cut's written conclusions and search cues — what was worked
+out and why, what was ruled out, what is still unsure — not a second
+working-state copy, and no note body rides in the working state: its archive
+anchor names the latest episode as this cut's conclusions and how to fetch it.
+Gate notices and reminders ask for normal work
 or direct authorship, never a preliminary summary for a compactor that already
 has the data — and they always send the model back to work: they state when the
 cut lands, and never ask it to decide in that reply or end its turn first.
@@ -614,6 +629,7 @@ word is tolerated and stripped:
 ```text
 E57
 E57 layer tools page 2
+E57 layer thinking
 call_<full opaque ID>
 msg_<full opaque ID>
 P12
@@ -629,14 +645,20 @@ ranges are rejected before allocating a missing-ID list.
 
 | Layer | Fetch an episode | Search |
 |---|---|---|
-| `conversation` (default) | Dialogue and lean tool/shell/skill/attachment tags | Dialogue homes |
-| `tools` | Full calls, shell output, injected skill/attachment text | Call/row originals |
-| `full` | Both interleaved | All homes, labeled archive notes, project graduated notes |
+| `conversation` (default) | Dialogue and lean tool/shell/skill/attachment tags | Dialogue homes, labeled archive notes |
+| `tools` | Full calls, shell output, injected skill/attachment text | Call/row originals, labeled archive notes |
+| `thinking` | Past model reasoning alone, labeled by the calls it precedes | Never searched |
+| `full` | Dialogue and tools interleaved | All homes, labeled archive notes, project graduated notes |
 
 Heavy tool arguments/results live in call originals. Shell output, activated
 skills, and decoded inline attachment text live in row originals. Dialogue tags
-point there rather than duplicating their bodies. Hidden reasoning and provider
-metadata are stored with raw rows but not rendered/indexed as conversation.
+point there rather than duplicating their bodies. Archive notes are the author's
+written conclusions — the most curated text in the archive — and rank at every
+depth, labeled as summaries. Hidden reasoning is stored with its raw row and
+rendered at the thinking layer alone, as past reasoning that is unverified and
+not evidence of results; too long and noisy to rank against curated evidence, it
+is never indexed, and a query at that layer is turned away with the fetch
+address. Provider metadata is stored with raw rows and never rendered.
 Search indexes archived data, not already visible live history. Recall-output
 echoes are excluded from ranking while retaining fetchable text/page alignment.
 

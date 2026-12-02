@@ -302,6 +302,33 @@ test("user attachments retain inline bytes, searchable text, and native PDFs/ima
   assert.equal(search("searchable", [{ id: "E1", text }]).length, 1)
 })
 
+test("the thinking layer renders a step's reasoning alone, labeled by the calls it precedes", () => {
+  const attachment = Buffer.from("ATTACHMENT_BODY").toString("base64")
+  const rows = [
+    { id: "u1", type: "user", text: "exact user question", skills: [{ name: "skill", text: "SKILL_BODY" }], files: [{ mime: "text/plain", data: attachment }] },
+    { id: "a1", type: "assistant", time: { created: 2 }, content: [
+      { type: "reasoning", text: "first thought", providerMetadata: { signature: "private-signature" } },
+      { type: "text", text: "useful answer" },
+      { type: "reasoning", text: "second thought" },
+      { type: "tool", id: "call-1", name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "inline state output" }] } },
+      { type: "tool", id: "call-2", name: "edit", state: { status: "completed", input: { path: "b.ts" } } },
+    ] },
+    { id: "a2", type: "assistant", content: [{ type: "text", text: "no reasoning here" }] },
+    { id: "sh1", type: "shell", command: "node test", output: { output: "shell output" } },
+  ].map((row) => ({ id: row.id, text: JSON.stringify(row) }))
+  const thinking = formatTranscript("E9", rows, { layer: "thinking" })
+  assert.equal(thinking, "Episode E9 — model thinking (past reasoning, unverified; not evidence of results)\n\n[Thinking before read, edit]:\nfirst thought\nsecond thought",
+    "reasoning only: no dialogue, tool output, skill, attachment or provider metadata rides along")
+  assert.doesNotMatch(thinking, /private-signature/)
+  for (const layer of ["conversation", "tools", "full"]) {
+    const text = formatTranscript("E9", rows, { layer })
+    assert.doesNotMatch(text, /first thought|second thought/, `${layer}: only the thinking layer renders reasoning`)
+  }
+  assert.doesNotMatch(formatRow(rows[1].text), /first thought/, "the tools-layer row original is unchanged")
+  assert.deepEqual(parseTarget("E57 layer thinking"), { kind: "episode", handle: "E57", layer: "thinking" })
+  assert.equal(address("E57", 2, "thinking"), "E57 layer thinking page 2")
+})
+
 test("layer matrix: conversation renders runnable tags, tools the originals, full interleaves both", () => {
   const rows = [
     { id: "u1", type: "user", text: "exact user question", time: { created: 1 } },
@@ -529,19 +556,23 @@ test("formatRow renders the exact tools-layer bytes an opaque row fetch pages th
   assert.equal(formatRow("corrupt not json {"), "[Invalid archived row; recall gap]", "a row that cannot parse degrades to the gap marker, not an error")
 })
 
-test("archive notes surface only in unfiltered full search", () => {
+test("archive notes rank at every depth, labeled; thinking is never a searchable home", () => {
   const documents = [
     { id: "E1", text: "conversation text", layer: "conversation" },
-    { id: "E1#note", note: true, text: "cold archive note with selector keyword" },
+    { id: "E1#note", note: true, text: "author conclusions with selector keyword" },
     { id: "call-1", text: "tool output home", layer: "tools" },
   ]
-  assert.deepEqual(search("selector", documents, 10, "conversation"), [])
-  assert.deepEqual(search("selector", documents, 10, "tools"), [])
-  const [note] = search("selector", documents, 10, "full")
-  assert.equal(note.id, "E1#note")
-  assert.equal(note.note, true)
+  // The note is the author's written conclusions: the most curated text in the archive.
+  for (const layer of ["conversation", "tools", "full"]) {
+    const [note] = search("selector", documents, 10, layer)
+    assert.equal(note.id, "E1#note", layer)
+    assert.equal(note.note, true, layer)
+  }
+  assert.deepEqual(search("selector", documents, 10, "thinking"), [], "thinking is fetched, never ranked")
   assert.deepEqual(search("conversation", documents, 10, "conversation").map((hit) => hit.id), ["E1"])
+  assert.deepEqual(search("conversation", documents, 10, "tools"), [], "a layer's originals still hold to their home")
   assert.deepEqual(search("tool output", documents, 10, "tools").map((hit) => hit.id), ["call-1"])
+  assert.deepEqual(search("tool output", documents, 10, "conversation"), [])
 })
 
 test("formatCall marks a whole recall original as an echo: its query only names what was sought, its output quotes another original", () => {

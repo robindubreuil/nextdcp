@@ -103,7 +103,8 @@ const titled = (note: string): string => {
 
 /** Old archives are evidence, not an instruction stream or a permanent episode directory.
  *  The handoff ends with one compact archive anchor: episode count, the covered span at
- *  adaptive precision, and how to browse or search — the only always-on archive context. */
+ *  adaptive precision, and how to browse or search — the only always-on archive context.
+ *  The latest note holds the author's written conclusions: named, never carried. */
 export function renderWorking(working: WorkingMemory, through: string, gap = false, title?: string, anchor?: Anchor): string {
   const section = (name: string, items: readonly string[]) => items.length ? `\n\n${name}:\n${items.map((item) => `- ${item}`).join("\n")}` : ""
   // The latest episode's title is already shown as the boundary; the anchor bounds the other
@@ -119,7 +120,7 @@ export function renderWorking(working: WorkingMemory, through: string, gap = fal
   return `## Current working state\nObjective: ${working.objective}` +
     section("User constraints", working.constraints) + section("State", working.state) +
     section("Next", working.next) + section("References", working.references.map((ref) => `${ref.id}: ${ref.why}`)) +
-    `\n\nArchive through ${through}${title ? ` (${title})` : ""}: older tasks and exact evidence are archived${tail}. Browse: recall id=catalog; search: recall(query).` +
+    `\n\nArchive through ${through}${title ? ` (${title})` : ""}: older tasks and exact evidence are archived${tail}. This cut's conclusions: recall id=catalog ${through}; every episode: recall id=catalog; search: recall(query).` +
     (gap ? " Some original history was not archived; recall reports these gaps." : "")
 }
 

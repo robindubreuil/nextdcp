@@ -1043,7 +1043,8 @@ export function createController(context: Plugin.Context) {
     }
     const episode = episodeRows(id, catalog)
     const rows = await Promise.all(episode.rowIDs.map(async (rowID) => ({ id: rowID, text: await store.getRow(rowID) })))
-    const originals = calls ?? (layer === "conversation" ? new Map<string, ArchivedCall>() : await callsForRows(store, rows))
+    // Thinking is reasoning alone: no call original is needed to render it.
+    const originals = calls ?? (layer === "conversation" || layer === "thinking" ? new Map<string, ArchivedCall>() : await callsForRows(store, rows))
     const files: RecallFile[] = [], echoes: [number, number][] = []
     const text = formatTranscript(id, rows, { layer, gap: episode.gap, title: episodeNote(catalog.get(id)?.summary ?? "").title, files, echoes, call: (callID) => originals.get(callID) })
     const result = { text, files, echoes, size: text.length + files.reduce((sum, item) => sum + item.file.uri.length, 0) }
@@ -1069,6 +1070,9 @@ export function createController(context: Plugin.Context) {
       if (input.episode !== undefined && id) return "episode applies only to a query, not an id fetch."
       if (input.episode !== undefined && (scope === undefined || !/^E[1-9]\d*$/.test(scope))) return "episode must be an exact episode label, such as E57."
       if (!(LAYERS as readonly string[]).includes(layer)) return `layer must be one of: ${LAYERS.join(", ")}.`
+      // Thinking is archived, not indexed: too long and too noisy to rank against curated
+      // evidence. It is fetched by episode when a doubt is specific enough to pay for it.
+      if (query && layer === "thinking") return "Model thinking is fetched, not searched: recall id=E<n> layer thinking (paged, reasoning only), e.g. E57 layer thinking."
       if (query.length > 2_000) return "Use a query of at most 2,000 characters; prefer exact identifiers and a few task keywords."
       if (id.length > 2_000) return "Use an id of at most 2,000 characters; addresses are short handles like E57, call_01HZ2a3 or catalog."
       if (page !== undefined && (!Number.isSafeInteger(page) || page < 1)) return "Page must be a positive safe integer."
