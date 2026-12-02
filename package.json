@@ -24,6 +24,7 @@
     "test": "node --test \"test/*.test.mjs\"",
     "prerelease:local": "npm run typecheck && npm test",
     "release:local": "node scripts/release.mjs",
+    "release:gh": "node scripts/publish.mjs",
     "preinstall:local": "npm run typecheck && npm test",
     "install:local": "node scripts/install.mjs"
   },

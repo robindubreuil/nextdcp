@@ -59,6 +59,14 @@ separate terminal configuration is needed unless terminal plugins were disabled.
 Inspect the project's explicit Location: the server's default directory may differ
 from the terminal's. A local API client can pass `{ location: { directory: projectPath } }`.
 
+To publish a version on GitHub, run `npm run release:gh -- --commit <sha>` (default
+`HEAD`). The version comes from that commit's `package.json`. The title is the
+commit subject, which must start with `<version>: `, and the notes are `# nextdcp
+<version>` over `## What's changed` and the commit body; `--title` and
+`--notes-file` replace either. It refuses an existing release or a tag pointing
+elsewhere, pushes a missing lightweight tag, and marks the release Latest unless
+`--no-latest` is given, so backfill older versions first.
+
 ## ocq — reading the session database
 
 `ocq` is a strictly read-only inspector for the OpenCode session database that

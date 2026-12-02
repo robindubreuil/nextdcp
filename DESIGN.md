@@ -763,7 +763,10 @@ not development `dist`. `release:local` typechecks/tests/builds and prints a URI
 it does not edit host configuration or publish to npm. Deliberately change the
 URI and verify the target session's explicit Location, since server defaults can
 differ from the terminal directory. Config watching applies the release without
-a service restart; retain the old URI for rollback.
+a service restart; retain the old URI for rollback. `release:gh` publishes a
+version commit on GitHub: it refuses an existing release or a misplaced tag,
+pushes a missing lightweight tag first, and takes the title and notes from the
+commit unless overridden.
 
 Tests cover pure validation/search and controller scheduling, fallback, ownership,
 fork reconstruction, and blocked-write deletion/unload races. Request fixtures
