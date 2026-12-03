@@ -114,7 +114,11 @@ async function fixture(t) {
   put("ses_cut0004/checkpoints/msg_k2", { id: "msg_k2", parent: "msg_k1", episode: { id: "E2", summary: "Title: Second", rowIDs: [] }, author: "compactor", generator: "gen#1",
     working: { objective: "Write the defect specs", constraints: [], state: [], next: [], references: [] } }, 20_000)
   put("ses_cut0004/checkpoints/msg_k3", { id: "msg_k3", parent: "msg_k2", episode: { id: "E3", summary: "Title: Third", rowIDs: [] }, author: "main", note: "dropped at the cut: constraint \"Make sure\" (not a quote from a user message)",
-    working: { objective: "Ship 0.24.0", constraints: ["Make it perfect, KISS."], state: ["src/cli.ts: cuts and state done"],
+    working: { objective: "Ship 0.24.0", constraints: ["Make it perfect, KISS.",
+      // A formulated rule with the user's words that prove it; a merge of standing rules, its own proof.
+      { rule: "Keep the change small and simple.", quote: "Keep the diff minimal, KISS.", messageID: "msg_u9" },
+      { rule: "Ship 0.24.0 with every test green.", quote: "Ship 0.24.0 with every test green.", messageID: "" }],
+      state: ["src/cli.ts: cuts and state done"],
       next: ["Implement the language anchor in src/working.ts"], references: [{ id: "E1", why: "design decisions" }] } }, 30_000)
   put("ses_cut0004/model/warnings", [{ time: 20_000, message: "Cannot produce a handoff with gen#1; using the main model." },
     { time: 50_000, message: "Working state exceeded its budget (2500 > 2000 estimated tokens); accepted the shortest valid handoff." }], 50_000)
@@ -376,7 +380,7 @@ test("state reads the checkpoint chain, the latest working state and every warni
   assert.deepEqual(state.out.trimEnd().split("\n"), [
     "ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3",
     "objective: Ship 0.24.0",
-    "constraints (1):", "  - Make it perfect, KISS.",
+    "constraints (3):", "  - Make it perfect, KISS.", "  - Keep the change small and simple.", "      user: Keep the diff minimal, KISS.", "  - Ship 0.24.0 with every test green.",
     "state (1):", "  - src/cli.ts: cuts and state done",
     "next (1):", "  - Implement the language anchor in src/working.ts",
     "references (1): E1: design decisions",

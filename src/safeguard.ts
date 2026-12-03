@@ -15,6 +15,9 @@ export const REMINDER_SHARE = 0.25
 export const UNSEEN_SHARE = 0.05
 /** Visible text this long after work reads as stated conclusions, not a preamble. */
 export const CONCLUSION_TOKENS = 60
+/** A step that applied edits reached the same boundary: what it read went into
+ *  the files, so a cut now evicts nothing the next step still needs. */
+export const EDITS: ReadonlySet<string> = new Set(["edit", "write", "multiedit"])
 export const NEAR_SHARE = 0.75, CAPACITY_SHARE = 0.85
 
 export type FreshEvidence = { readonly tokens: number; readonly weighted: number }
@@ -60,8 +63,8 @@ const visibleText = (row: Row) => (row.content ?? []).reduce<number>((sum, part)
   sum + (object(part) && part.type === "text" && typeof part.text === "string" ? tokens(part.text) : 0), 0)
 
 /** Where the latest completed step left the workflow. A pause is a step that
- *  stated conclusions about its own previous tool work and keeps working: it
- *  called tools, so the round goes on. A final reply's round end belongs to
+ *  stated conclusions about its own previous tool work, or applied its edits,
+ *  and keeps working: it called tools, so the round goes on. A final reply's round end belongs to
  *  next-prompt scheduling, steered by the user's message; a reply to the user,
  *  a steering message or a question's answer takes precedence over a reminder.
  *  The step's own results/errors and any newer input are still unseen. */
@@ -74,7 +77,8 @@ export function pause(rows: readonly Row[], conclusion = CONCLUSION_TOKENS): Pau
   const ownWork = rows.slice(0, last).findLast((row) => row.type === "assistant" || row.type === "user")?.type === "assistant"
   const working = tools.length > 0 && !tools.some((part) => part.name === "question") && !after.some((row) => row.type === "user")
   const failed = rowCalls(step).some((call) => call.result.type === "error")
-  return { steps, unseen: evidenceTokens([step]) + durableTokens(after), concluded: ownWork && working && !failed && visibleText(step) >= conclusion }
+  const applied = tools.some((part) => EDITS.has(String(part.name)))
+  return { steps, unseen: evidenceTokens([step]) + durableTokens(after), concluded: ownWork && working && !failed && (applied || visibleText(step) >= conclusion) }
 }
 
 /** Advisory and spaced by real progress, never by hook calls or wall time. An

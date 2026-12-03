@@ -1,5 +1,4 @@
-import { episodeNote, renderWorking, type Anchor, type Retirement, type WorkingMemory } from "./working.ts"
-import { formatSpan } from "./time.ts"
+import { asRule, episodeNote, renderWorking, type Retirement, type Rule, type WorkingMemory } from "./working.ts"
 import type { UserSource } from "./user-sources.ts"
 
 export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number } }
@@ -22,7 +21,9 @@ export type Checkpoint = {
   readonly episode: Episode
   readonly author?: "main" | "compactor"
   readonly working?: WorkingMemory
-  readonly constraints?: readonly string[]
+  /** The standing rules a structured state left, when the working state itself
+   *  did not survive: bare rule texts in records older than formulations. */
+  readonly constraints?: readonly (string | Rule)[]
   readonly retiredConstraints?: readonly Retirement[]
   readonly users?: readonly UserSource[]
   /** The stateless model that generated the working state, when one did. */
@@ -94,26 +95,15 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
  *  stores and the one re-rendered from records alone share this composition. */
 export const noted = (summary: string, note?: string): string => note ? `${summary}\n\nLast cut: ${note}` : summary
 
-/** Only the latest working state is visible; without one, adopted native summaries render as the bounded episode chain. */
+/** Only the latest working state is visible, carrying the last cut's conclusions;
+ *  without one, adopted native summaries render as the bounded episode chain. */
 export function renderHandoff(memory: ReturnType<typeof resolveMemory>): string {
   const gap = [...memory.catalog.values()].some((episode) => episode.gap)
-  const title = memory.through ? episodeNote(memory.catalog.get(memory.through)?.summary ?? "").title : undefined
   if (!memory.working || !memory.through) {
-    const constraints = memory.constraints.length ? `Applicable user constraints (preserve unless explicitly retired):\n${memory.constraints.map((item) => `- ${item}`).join("\n")}\n\n` : ""
+    const constraints = memory.constraints.length ? `Applicable user constraints (preserve unless explicitly retired):\n${memory.constraints.map((item) => `- ${asRule(item).rule}`).join("\n")}\n\n` : ""
     return constraints + renderMemory(memory.episodes)
   }
-  const anchor = archiveAnchor(memory.episodes)
-  return noted(renderWorking(memory.working, memory.through, gap, title, anchor), memory.note)
-}
-
-/** The archive anchor: episode count, endpoints, and the covered span at adaptive precision. */
-export function archiveAnchor(episodes: readonly Episode[]): Anchor | undefined {
-  if (!episodes.length) return undefined
-  const name = (episode: Episode) => episodeNote(episode.summary).title ?? episode.id
-  const starts = episodes.flatMap((episode) => typeof episode.start === "number" ? [episode.start] : [])
-  const ends = episodes.flatMap((episode) => typeof episode.end === "number" ? [episode.end] : [])
-  const span = starts.length && ends.length ? formatSpan(Math.min(...starts), Math.max(...ends)) : undefined
-  return { count: episodes.length, first: name(episodes[0]), last: name(episodes[episodes.length - 1]), ...(span ? { span } : {}) }
+  return noted(renderWorking(memory.working, memory.through, gap, episodeNote(memory.catalog.get(memory.through)?.summary ?? "").body), memory.note)
 }
 
 /** Without a working state the episode chain stands in for it, bounded the same way:

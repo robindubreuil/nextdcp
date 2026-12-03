@@ -749,16 +749,30 @@ function printState({ session, head, chain, record, warnings }: StateEntry) {
   console.log(`${session}  ${label}`)
   const working = record && object(record.working) ? record.working : undefined
   const items = (name: string, list: readonly string[]) => { if (list.length) console.log(`${name} (${list.length}):\n${list.map((item) => `  - ${item}`).join("\n")}`) }
+  /** Rules as the next context reads them, each with the user's words that prove
+   *  it: a bare string is an older record's rule, the user's own words. */
+  const rules = (list: unknown): readonly (readonly [string, string | undefined])[] => (Array.isArray(list) ? list : []).flatMap((item: unknown): readonly (readonly [string, string | undefined])[] => {
+    if (!object(item)) return typeof item === "string" ? [[item, undefined] as const] : []
+    const rule = typeof item.rule === "string" ? item.rule : "", quote = typeof item.quote === "string" ? item.quote : ""
+    const proof = typeof item.messageID === "string" && item.messageID && quote && quote !== rule ? quote : undefined
+    return rule ? [[rule, proof] as const] : []
+  })
+  // A merge of standing rules is its own proof, and an older record's rule is the
+  // user's words already: neither has a line beneath it.
+  const constraints = (list: unknown) => {
+    const entries = rules(list)
+    if (entries.length) console.log(`constraints (${entries.length}):\n${entries.map(([rule, proof]) => `  - ${rule}${proof ? `\n      user: ${proof}` : ""}`).join("\n")}`)
+  }
   if (working) {
     if (typeof working.objective === "string") console.log(`objective: ${working.objective}`)
-    items("constraints", strings(working.constraints))
+    constraints(working.constraints)
     items("state", strings(working.state))
     items("next", strings(working.next))
     const references = Array.isArray(working.references)
       ? working.references.flatMap((ref) => (object(ref) && typeof ref.id === "string" && typeof ref.why === "string" ? [`${ref.id}: ${ref.why}`] : [])) : []
     if (references.length) console.log(`references (${references.length}): ${references.join("; ")}`)
   } else {
-    items("constraints", strings(record?.constraints))
+    constraints(record?.constraints)
     const summary = typeof episode?.summary === "string" ? oneline(episode.summary) : ""
     if (summary) console.log(`summary: ${clip(summary, 120).body}`)
   }

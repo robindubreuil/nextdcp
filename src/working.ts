@@ -4,9 +4,27 @@ import { matchSource, userSources, type SourceRow, type UserSource } from "./use
 
 export const DEFAULT_MEMORY_BUDGET = 2_000
 export class HandoffError extends Error {}
+/** A standing user rule as the next context reads it, with its proof: the user's
+ *  own words, pinned to their source, that state it. A rule that merges standing
+ *  rules is its own quote, with no message. `replaces` names the standing rules a
+ *  main model's edit gathered into this one — kept so a staged edit re-judged at
+ *  the cut merges the same way twice. */
+export type Rule = { readonly rule: string; readonly quote: string; readonly messageID: string; readonly replaces?: readonly string[] }
+/** What an author sends for one rule. A message ID rides only on a stored rule's
+ *  way back through validation; the validator resolves sources itself. */
+export type RuleInput = { readonly rule: string; readonly quote: string; readonly replaces?: readonly string[]; readonly messageID?: string }
+export type Replacement = { readonly by: string; readonly old: string }
+/** A rule inherited from a record written before formulations existed is its own
+ *  quote: its text is the user's pinned words. */
+export const asRule = (item: string | Partial<Rule>): Rule => {
+  if (typeof item === "string") return { rule: item, quote: item, messageID: "" }
+  const rule = String(item.rule)
+  return { rule, quote: typeof item.quote === "string" ? item.quote : rule, messageID: typeof item.messageID === "string" ? item.messageID : "",
+    ...(item.replaces?.length ? { replaces: item.replaces } : {}) }
+}
 export type WorkingMemory = {
   readonly objective: string
-  readonly constraints: readonly string[]
+  readonly constraints: readonly Rule[]
   readonly state: readonly string[]
   readonly next: readonly string[]
   readonly references: readonly { readonly id: string; readonly why: string }[]
@@ -17,11 +35,13 @@ export type Retirement = { readonly constraint: string; readonly messageID: stri
  *  The memory resolved at a cut is passed as is — a bare working state would
  *  read as constraints alone. `retired` are rules an earlier edit of the same
  *  round already withdrew: they stay withdrawn, and a re-send is refused. */
-export type HandoffBase = { readonly working?: WorkingMemory; readonly constraints?: readonly string[]; readonly retired?: readonly Retirement[] }
+export type HandoffBase = { readonly working?: WorkingMemory; readonly constraints?: readonly (string | Rule)[]; readonly retired?: readonly Retirement[] }
 export type Handoff = {
   readonly archive: string
   readonly working: WorkingMemory
   readonly retiredConstraints: readonly Retirement[]
+  /** Standing rules this handoff gathered into the rules that replace them. */
+  readonly replaced: readonly Replacement[]
   /** Entries the author sent that were not admitted. An unprovable rule, a
    *  retirement without its proof, or an unknown reference is dropped and named
    *  here; it never fails the handoff. */
@@ -47,15 +67,17 @@ export const anchored = (handoff: Handoff): Handoff => {
   if (handoff.drift) throw new HandoffError(LANGUAGE_FAILURE)
   return handoff
 }
-/** Compact always-on archive pointer: how many episodes, since when, and how to open them. */
-export type Anchor = { readonly count: number; readonly first?: string; readonly last?: string; readonly span?: string }
 const text = (value: unknown): value is string => typeof value === "string" && !!value.trim()
 const list = (value: unknown): value is string[] => Array.isArray(value) && value.every(text)
 const keys = (value: Record<string, unknown>, expected: readonly string[]) => Object.keys(value).every((key) => expected.includes(key))
+/** One entry as an author sends it: a quote alone, or a formulated rule with the
+ *  user's words behind it. */
+const ruleInput = (value: unknown): value is string | RuleInput => text(value) || (object(value) && keys(value, ["rule", "quote", "replaces", "messageID"]) &&
+  text(value.rule) && text(value.quote) && (value.replaces === undefined || list(value.replaces)) && (value.messageID === undefined || typeof value.messageID === "string"))
 
 const validField = {
   objective: (value: unknown): value is string => text(value),
-  constraints: (value: unknown): value is string[] => list(value),
+  constraints: (value: unknown): value is (string | RuleInput)[] => Array.isArray(value) && value.every(ruleInput),
   state: (value: unknown): value is string[] => list(value),
   next: (value: unknown): value is string[] => list(value),
   references: (value: unknown): value is WorkingMemory["references"] =>
@@ -64,7 +86,7 @@ const validField = {
 
 /** Per-field shape failures, named: the offending key and its accepted shape. */
 const fieldProblems = (fields: Record<string, unknown>): string[] => {
-  const shape: Record<string, string> = { objective: "must be text", constraints: "must be a string list", state: "must be a string list",
+  const shape: Record<string, string> = { objective: "must be text", constraints: "must be a list of rules {rule, quote, replaces?} or user quotes", state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs" }
   return Object.keys(fields).map((key) => key in shape
     ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key]}`
@@ -72,7 +94,7 @@ const fieldProblems = (fields: Record<string, unknown>): string[] => {
 }
 
 /** Only the author's explicit Title line names an episode — `Title` or `标题`,
- *  either colon; the note body stays archived. */
+ *  either colon; what follows is the body, the author's conclusions. */
 export function episodeNote(summary: string): { readonly title?: string; readonly body: string } {
   const match = /^(?:Title|标题)[:：][\t ]*([^\r\n]+?)[\t ]*(?:\r?\n|$)/.exec(summary)
   return match ? { title: match[1], body: summary.slice(match[0].length).replace(/^\r?\n/, "") } : { body: summary }
@@ -102,25 +124,17 @@ const titled = (note: string): string => {
 }
 
 /** Old archives are evidence, not an instruction stream or a permanent episode directory.
- *  The handoff ends with one compact archive anchor: episode count, the covered span at
- *  adaptive precision, and how to browse or search — the only always-on archive context.
- *  The latest note holds the author's written conclusions: named, never carried. */
-export function renderWorking(working: WorkingMemory, through: string, gap = false, title?: string, anchor?: Anchor): string {
+ *  The handoff ends with the last cut's own conclusions and one compact pointer to
+ *  everything older — the only always-on archive context. A pointer alone did not
+ *  work: models rarely fetched the note it named, yet wrote their real findings
+ *  there, so the latest note rides with the state instead of waiting for a fetch. */
+export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
   const section = (name: string, items: readonly string[]) => items.length ? `\n\n${name}:\n${items.map((item) => `- ${item}`).join("\n")}` : ""
-  // The latest episode's title is already shown as the boundary; the anchor bounds the other
-  // end without repeating it. With no boundary title, name both endpoints.
-  let range = ""
-  if (anchor?.count) {
-    const { first, last } = anchor
-    if (title) { if (first && first !== title) range = ` since "${first}"` }
-    else if (first && last && first !== last) range = ` "${first}" … "${last}"`
-    else if (first || last) range = ` "${first ?? last}"`
-  }
-  const tail = anchor?.count ? ` — ${anchor.count} episode${anchor.count === 1 ? "" : "s"}${range}${anchor.span ? `, ${anchor.span}` : ""}` : ""
   return `## Current working state\nObjective: ${working.objective}` +
-    section("User constraints", working.constraints) + section("State", working.state) +
+    section("User constraints", working.constraints.map((item) => asRule(item).rule)) + section("State", working.state) +
     section("Next", working.next) + section("References", working.references.map((ref) => `${ref.id}: ${ref.why}`)) +
-    `\n\nArchive through ${through}${title ? ` (${title})` : ""}: older tasks and exact evidence are archived${tail}. This cut's conclusions: recall id=catalog ${through}; every episode: recall id=catalog; search: recall(query).` +
+    (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
+    `\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).` +
     (gap ? " Some original history was not archived; recall reports these gaps." : "")
 }
 
@@ -247,25 +261,68 @@ const withoutRule = (long: string, short: string): string => {
 const onlyRules = (key: string, rules: readonly string[]): boolean =>
   !!key && (rules.some((rule) => containsRule(rule, key)) || !rules.reduce((rest, rule) => withoutRule(rest, rule), key).trim())
 
-/** Standing rules outlive every handoff until retired. Each rule the author sends
- *  is judged on its own: an exact, cut-down or merged re-send of standing rules is
- *  those rules; a quote located in user text — the new cut's or the checkpoints'
- *  archived sources — is pinned to the user's own span and added; anything else
- *  is refused and named, never fatal. A new protected rule is its own source
- *  quote: the author's quote is a locator, and the plugin pins the user's exact
- *  words as the stored rule — no unchecked paraphrase can stick forever. A
- *  source older than the cut keeps a rule reachable after its message left the
- *  context; the cut's own rows still win when both match. */
-const mergeConstraints = (previous: readonly string[], retired: ReadonlySet<string>, next: readonly string[], corpus: readonly UserSource[], refused: Refused[]): string[] => {
-  const standing = previous.filter((item) => !retired.has(item)), keys = standing.map(foldKey), gone = [...retired].map(foldKey)
+/** Standing rules outlive every handoff until retired. Each entry the author sends
+ *  is judged on its own. A rule is the author's formulation, proved by a quote
+ *  located in user text — the new cut's or the checkpoints' archived sources — and
+ *  pinned there with its message: the proof is kept, never shown, so a paraphrase
+ *  cannot stick without its evidence. A bare string is a quote alone, and the
+ *  user's pinned words are the rule. An entry that only restates standing rules
+ *  adds nothing and needs no proof, for the rules it repeats are proven. Gathering
+ *  standing rules into one (`replaces`) is the main model's call alone — a
+ *  generated handoff cannot drop them by omission either — and is judged whole
+ *  before it takes effect: an entry refused for its proof gathers nothing; a
+ *  restatement leaves the standing rule it repeats its text and its proof and
+ *  only moves the gather onto it, while a merge of several rules stands as
+ *  written, its own quote, and without a gather adds nothing. A rule sent back
+ *  with the rules it already gathered restates itself, whoever sends it: only a
+ *  gather beyond those is the main model's call. Anything unprovable is refused
+ *  and named, never fatal. A source older than the cut keeps a rule reachable
+ *  after its message left the context; the cut's own rows still win when both
+ *  match. */
+const mergeConstraints = (previous: readonly (string | Rule)[], retired: ReadonlySet<string>, next: readonly (string | RuleInput)[], corpus: readonly UserSource[], refused: Refused[], replace = false): { readonly rules: Rule[]; readonly replaced: Replacement[] } => {
+  const standing = previous.map(asRule).filter((item) => !retired.has(item.rule)), replaced: Replacement[] = []
+  const gone = [...retired].map(foldKey), restating = (key: string, rules: readonly Rule[]) => onlyRules(key, rules.map((item) => foldKey(item.rule)))
+  const retiredAgain = (value: string) => refused.push({ kind: "constraint", value, reason: "retired in this handoff, so not kept" })
   for (const item of next) {
-    const source = matchSource(corpus, item), key = foldKey(source?.text ?? item)
-    if (onlyRules(key, keys)) continue
-    if (onlyRules(key, gone)) { refused.push({ kind: "constraint", value: item, reason: "retired in this handoff, so not kept" }); continue }
-    if (source) { standing.push(source.text); keys.push(key) }
-    else refused.push({ kind: "constraint", value: item, reason: "not a quote from a user message, and no standing rule matches it" })
+    if (typeof item === "string") {
+      const source = matchSource(corpus, item), key = foldKey(source?.text ?? item)
+      if (restating(key, standing)) continue
+      if (onlyRules(key, gone)) { retiredAgain(item); continue }
+      if (source) standing.push({ rule: source.text, quote: source.text, messageID: source.id })
+      else refused.push({ kind: "constraint", value: item, reason: "not a quote from a user message, and no standing rule matches it" })
+      continue
+    }
+    const rule = item.rule.trim(), olds = [...new Set(item.replaces ?? [])]
+    // A stored rule sent back whole restates itself: the rules it already gathered are part of it,
+    // so they ask for no power. Only a gather beyond those is the main model's call.
+    const same = standing.find((one) => one.rule === rule), fresh = olds.filter((old) => !same?.replaces?.includes(old))
+    if (same && !fresh.length) continue
+    if (fresh.length && !replace) { refused.push({ kind: "constraint", value: item.rule, reason: "only the main model may replace standing rules" }); continue }
+    const found = fresh.map((old) => standing.find((one) => one.rule === old)), stray = fresh.filter((_, at) => !found[at])
+    if (stray.length) { refused.push({ kind: "constraint", value: item.rule, reason: `gathers a rule that is not standing ("${stray.join('"; "')}")` }); continue }
+    const key = foldKey(rule)
+    // A rule that stands cannot have been retired in this handoff, whatever part of it was.
+    if (!same && onlyRules(key, gone)) { retiredAgain(item.rule); continue }
+    // What the rule adds decides whether it needs proof: a restatement repeats proven rules, so
+    // the standing rule it repeats stands as it is and takes over the gather; a merge of several
+    // stands as written, its own proof; anything else is new, proves its quote first, and only
+    // then gathers. Standing rules alone, gathering nothing, add nothing — a merge included.
+    const restates = restating(key, standing), kept = same ?? (restates ? standing.find((one) => containsRule(foldKey(one.rule), key)) : undefined)
+    const moved = found.filter((one): one is Rule => !!one && one !== kept)
+    if (restates && !moved.length) continue
+    // A restatement or a merge of several is its own proof: no message, the rule its own quote.
+    const own = restates || moved.length > 1
+    const source = own ? { text: rule, id: "" } : matchSource(corpus, item.quote)
+    if (!source) { refused.push({ kind: "constraint", value: item.rule, reason: "quote not found in a user message" }); continue }
+    const by = kept?.rule ?? rule
+    for (const old of moved) {
+      standing.splice(standing.indexOf(old), 1)
+      replaced.push({ by, old: old.rule })
+    }
+    if (kept) standing[standing.indexOf(kept)] = { ...kept, replaces: [...new Set([...(kept.replaces ?? []), ...moved.map((old) => old.rule)])] }
+    else standing.push({ rule, quote: source.text, messageID: source.id, ...(olds.length ? { replaces: olds } : {}) })
   }
-  return standing
+  return { rules: standing, replaced }
 }
 
 /** Validate before committing. A malformed field fails the whole handoff; an
@@ -273,8 +330,9 @@ const mergeConstraints = (previous: readonly string[], retired: ReadonlySet<stri
  *  the objective is required then; an unprovable entry is refused and reported.
  *  `archived` are the user sources recorded along the checkpoint chain: they
  *  locate new rules and anchor the note's language, never retirements, which
- *  need a message newer than the cut. */
-export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = []): Handoff {
+ *  need a message newer than the cut. `replace` lets a main-authored edit gather
+ *  standing rules; a generated handoff never does. */
+export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = [], replace = false): Handoff {
   const value = parseShell(raw)
   const problems = fieldProblems(value.working)
   if (problems.length) throw new HandoffError(`Handoff has an invalid handoff schema: ${problems.join("; ")}`)
@@ -283,7 +341,8 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   if (objective === undefined) throw new HandoffError("Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it")
   const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []
   const { archive, drift } = shellArchive(value.archive, [...archived, ...users])
-  const withdrawn = shellRetirements(value.retiredConstraints, base?.working?.constraints ?? base?.constraints ?? [], users, refused)
+  const priorRules = base?.working?.constraints ?? base?.constraints ?? []
+  const withdrawn = shellRetirements(value.retiredConstraints, priorRules.map((item) => asRule(item).rule), users, refused)
   const earlier = base?.retired ?? [], retiredConstraints = [...earlier, ...withdrawn]
   // At most three references survive, and only to episodes that exist: an invented
   // id is dropped and named rather than failing an otherwise valid handoff.
@@ -293,14 +352,15 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     if (references.length === 3) { refused.push({ kind: "reference", value: ref.id, reason: "beyond the three references kept" }); continue }
     references.push(ref)
   }
+  const { rules, replaced } = mergeConstraints(priorRules, new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused, replace)
   const working: WorkingMemory = {
     objective,
-    constraints: mergeConstraints(base?.working?.constraints ?? base?.constraints ?? [], new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused),
+    constraints: rules,
     state: fields.state ?? prior?.state ?? [],
     next: fields.next ?? prior?.next ?? [],
     references,
   }
-  const handoff: Handoff = { archive, working, retiredConstraints, refused }
+  const handoff: Handoff = { archive, working, retiredConstraints, replaced, refused }
   return drift ? { ...handoff, drift } : handoff
 }
 
@@ -309,9 +369,9 @@ export const handoffShell = (handoff: Handoff): string =>
   JSON.stringify({ archive: handoff.archive, working: handoff.working, retiredConstraints: handoff.retiredConstraints })
 
 /** Count the entire rendered working state — headings, preserved constraints,
- *  references and gap notices included — in budget units. */
-export function measureWorking(working: WorkingMemory, through: string, gap = false, title?: string, anchor?: Anchor): { readonly rendered: string; readonly size: number } {
-  const rendered = renderWorking(working, through, gap, title, anchor)
+ *  references, the last cut's conclusions and gap notices — in budget units. */
+export function measureWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): { readonly rendered: string; readonly size: number } {
+  const rendered = renderWorking(working, through, gap, conclusions)
   return { rendered, size: tokens(rendered) }
 }
 

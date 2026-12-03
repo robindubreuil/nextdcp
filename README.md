@@ -62,7 +62,7 @@ from the terminal's. A local API client can pass `{ location: { directory: proje
 Add the working rules in `examples/AGENTS.md` to your global
 `~/.config/opencode/AGENTS.md` or a project's `AGENTS.md`: they have the model
 state conclusions visibly at decision points — which the pause detector keys on —
-and say when to query the thinking layer.
+apply ready edits before a checkpoint, and say when to query the thinking layer.
 
 To publish a version on GitHub, run `npm run release:gh -- --commit <sha>` (default
 `HEAD`). The version comes from that commit's `package.json`. The title is the
@@ -122,8 +122,9 @@ model wrote the state), `compactor` (a selected compaction model, named in
 on its own: the fallback nextdcp reports as a warning, and the one to look
 for first) — with the row's status, estimated size and summary; `--author`
 and `--seq` narrow the list. `ocq state` reads nextdcp's own records: the
-checkpoint chain with the latest working state (objective, constraints,
-state, next, references, and the note the last cut left), and the fallback
+checkpoint chain with the latest working state (objective, constraints — each
+rule with the user's words that prove it beneath — state, next, references, and
+the note the last cut left), and the fallback
 warnings kept per session. `cuts all` and `state all` sweep every session,
 `--limit` bounding `state all`.
 
@@ -216,8 +217,11 @@ fresh snapshot. The same read-only surface is available through the
 
 ## Working-state checkpoints
 
-At a natural pause — after stating conclusions, before more context-heavy work —
-choose one of two paths, then **continue with the next tool call**:
+At a natural pause — after stating conclusions, before more token-consuming
+research — **apply ready edits first**: a cut evicts the file contents they need,
+and a step that applied `edit`, `write` or `multiedit` counts as a pause however
+little it said. Then choose one of two paths and **continue with the next tool
+call**:
 
 - **`checkpoint_now({})`** lets the compactor write the state from the conversation
   and prior state it already receives. Do not write a preliminary recap for it.
@@ -247,19 +251,30 @@ checkpoint_now({
   unanalysed design: an unsettled approach is a `state` item marked `UNVERIFIED`, with
   the check that would settle it as the first `next` step. Reference detail that lives
   in a file (tables, payloads, geometry) is kept as its path, not copied.
-- `constraints` holds only **new standing user rules**, each a quote in the user's own
-  words from a user message — including human replies to the built-in `question`
-  tool — whether that message arrived since the last cut or was archived with an
-  earlier checkpoint. A quote is a locator: the plugin resolves it to the exact span
-  of the matching message — tolerating whitespace and typography drift, and as a last
-  resort locating its words inside the user's sentence — and stores the user's text
-  (the whole sentence on a loose match), so every admitted rule is verbatim
-  by construction. Standing rules persist unresent: a cut-down or merged re-send of
-  them changes nothing, and any other entry that is no user quote is
-  **dropped from the edit and named** — never kept on trust, never fatal. Task
-  requirements live in `state`/`next` only while that task is active.
+- `constraints` holds only **new standing user rules** — what must still hold once
+  the current task ends. Send each as `{ rule, quote, replaces? }`. `rule` is your
+  formulation, one self-contained imperative of at most ~20 words, and the text the
+  next context reads. `quote` is the user's words that state it, from a user
+  message — including human replies to the built-in `question` tool — whether that
+  message arrived since the last cut or was archived with an earlier checkpoint.
+  The quote is a locator: the plugin resolves it to the exact span of the matching
+  message — tolerating whitespace and typography drift, and as a last resort
+  locating its words inside the user's sentence — and keeps the user's text (the
+  whole sentence on a loose match), pinned to that message, as the rule's proof:
+  stored, shown by `ocq state`, never rendered. A bare string is a quote alone, and
+  the user's pinned words become the rule — the only shape before 0.26.0, still
+  read from every older record. Standing rules persist unresent: a restatement, a
+  cut-down or a merged re-send of them changes nothing. To shorten one or gather
+  near-duplicates, send the new formulation with `replaces: ["exact standing rule", …]`.
+  Only a main-authored edit may gather — a compactor handoff's is refused by name —
+  every named rule must be standing (a stray refuses the whole entry), and the
+  gather happens only once the entry is otherwise admitted. A merge of several
+  rules is its own proof; a reformulation of one, or a rule extended by new words,
+  proves its quote first. Any entry no user message proves is **dropped from the
+  edit and named** — never kept on trust, never fatal. Task steps, facts and
+  one-off feedback live in `state`/`next` only while that task is active.
 - A rule leaves only through
-  `retire: [{ constraint: "exact old constraint", quote: "verbatim new-user evidence" }]`:
+  `retire: [{ constraint: "exact old rule", quote: "verbatim new-user evidence" }]`:
   explicit user withdrawal or correction of a misattributed rule. Quotes resolve
   only against actual new user text or completed `question` calls' structured human
   answers: an archived earlier message can admit a rule but never retire one. Tool
@@ -271,8 +286,9 @@ checkpoint_now({
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
   An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
   and call IDs belong in the archive note.
-- The `archive` note is **required**: it is the cut's written conclusions and
-  cold search evidence, not a second copy of the working state — a
+- The `archive` note is **required**: it is the cut's written conclusions — shown
+  with the working state in the next context, search evidence afterwards — not a
+  second copy of the working state — a
   `Title: <episode name>` first line (`标题` and either colon read the same), then
   up to 150 words on what you concluded and why, what you ruled out, and what is
   still unsure, with distinctive paths and symbols as search cues. Your reasoning
@@ -291,8 +307,10 @@ checkpoint_now({
   reference detail to move into a file; above `memory.budget` (default 2k) the edit
   is **not admitted**, and the refusal names the repair — move the detail, then
   re-send, or send `{}` for compactor generation. The result reports what the edit
-  became — item counts, estimated size, each admitted rule with the text pinned to
-  the user's words.
+  became — item counts, estimated size, each admitted rule, and the rules a gather
+  replaced (`Replaced: "old", … → "new"`). When the standing rules alone run past
+  ~200 tokens it adds a nudge to keep only rules that outlive the task and gather
+  near-duplicates: a nudge, never a cap — rules are never truncated.
 
 Use the tool as the **only tool call in its step**. At the actual cut the staged
 edit is revalidated against its base and against the evidence inside its own span:
@@ -301,11 +319,16 @@ regeneration instead of committing stale state; work after the boundary simply r
 live. Malformed edits are refused before admission. An uncommitted edit is transient;
 a committed state and its authorship are durable.
 
-Every cut ends its summary with **`Last cut: …`** — what the cut itself found: a
-state past its target, entries dropped at the cut (an unproven rule or retirement,
-an unknown reference), a staged edit left unused and replaced by generation, a note
-reduced to its episode name. It is stored with the checkpoint and reaches the next
-model with the summary, where a warning row never does.
+The summary carries the working state, then **`Conclusions of the last cut
+(<episode>):`** — the archive note's body, so the cut's written conclusions reach
+the next context without a fetch; a note that is all title carries none — then one
+pointer to everything older (`Older episodes and exact evidence: recall
+id=catalog; search: recall(query).`). A cut that found something ends its summary
+with **`Last cut: …`**: a compactor-written state past its target (a main-authored
+edit already heard its size at staging), entries dropped at the cut (an unproven
+rule or retirement, an unknown reference), a staged edit left unused and replaced
+by generation, a note reduced to its episode name. It is stored with the checkpoint
+and reaches the next model with the summary, where a warning row never does.
 
 **Admission is not completion.** The tool reports **Prepared**, **Already pending**,
 **Not admitted**, or **Failed**. Prepared means the cut is **staged at this step
@@ -338,7 +361,9 @@ salvos), thinking, and stating conclusions before acting again. A reminder is
 offered mid-round when the latest completed step **paused**:
 
 - it stated conclusions (at least ~60 estimated tokens of visible text) about
-  the model's own previous tool work, and kept working by calling tools; and
+  the model's own previous tool work, **or applied edits** (`edit`, `write`,
+  `multiedit`: what it read went into the files, so a cut now evicts nothing
+  the next step still needs), and kept working by calling tools; and
 - its own results/errors and any newer input are still unseen only in small
   amounts (at most 5% of the baseline) and no tool failed in that step; and
 - new conversation since the checkpoint, and since the previous reminder, is
@@ -350,10 +375,11 @@ if compaction is due when a turn succeeds, it runs before the next message is
 admitted, carrying that message as a relevance hint, without spending an extra
 full-context step.
 
-The ~70-token notice says how much work has accumulated, names a nearby
-overdue safeguard, and asks the model to checkpoint **only** if its conclusions
-cover what comes next and the raw outputs won't be needed again, then continue
-with its next step; otherwise it just continues. Preferring a directly authored `archive` + `working` skips a second
+The ~100-token notice says how much work has accumulated, names a nearby
+overdue safeguard, puts ready edits first (a cut evicts the file contents they
+need), and asks the model to checkpoint **only** if the raw outputs won't be
+needed again, then continue with its next step; otherwise it just continues.
+Preferring a directly authored `archive` + `working` skips a second
 generation. Separately, when the complete projected request reaches 85% of
 safe capacity, one headroom warning per checkpoint advises avoiding large new
 reads and checkpointing at the next pause.
@@ -500,7 +526,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
-| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings and references. A main-authored edit above it is not admitted, and the refusal names the repair; above the ~1000 target it commits whole, noted in the tool result, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the repair; above the ~1000 target it commits whole, noted in the tool result, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless. |
 
 If the model's window is unavailable, the plugin does not guess it: the
@@ -516,16 +542,18 @@ the round, and only the compaction summary replaces it. Original rows and tool
 calls are saved in OpenCode's plugin storage before the summary replaces them,
 so omitted details return through `recall`.
 
-A fresh validated `checkpoint_now` edit supplies the replacement state and cold
+A fresh validated `checkpoint_now` edit supplies the replacement state and
 archive note directly: **zero compaction-generation requests**. Automatic cuts,
 `checkpoint_now({})`, and stale-edit fallback use the compactor: one prompt serves
 every cut, and when a structured prior state is supplied it may return only the
 changed fields, validated as the merged whole. **At most two generation attempts
 are shared across generation, repair and selected-model fallback.**
 Every retry carries its failure; a repeated hook reuses an already committed
-checkpoint rather than generating again. Only the current objective, standing constraints,
-relevant verified state, unfinished work, and at most three evidence references
-are kept visible. Completed work is archived, not appended to the handoff. An
+checkpoint rather than generating again. Only the current objective, standing rules
+(each its formulation; the user's words behind it are kept as proof, never shown),
+relevant verified state, unfinished work, at most three evidence references, and
+the last cut's written conclusions are kept visible. Completed work is archived,
+not appended to the handoff. An
 unproven constraint or retirement, or an unknown reference, is dropped and disclosed — by a
 warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. Inline generation already sees
 the checkpoint and user text, so its prompt does
@@ -533,7 +561,9 @@ not repeat the prior state or a directory of user-message snippets. A stateless
 compaction model still receives the complete prior state and readable new cut.
 The validator resolves retirement quotes to user IDs without asking the model to
 copy those IDs, pinning each quote to its exact source span. A native fallback's separately protected constraints are supplied
-when its textual summary may have omitted them.
+when its textual summary may have omitted them. A stateless compaction model
+receives the standing rules' texts alone, never their proofs, and may neither
+restate nor gather them.
 No topic classifier, observer model, embedding service, or merge request runs.
 Recall returns readable transcripts, with complete originals returned in one call
 up to 30,000 characters and larger originals available through
@@ -556,7 +586,9 @@ This searches only that active episode's evidence; it never silently widens a
 miss to other episodes, off-chain originals or project graduated notes.
 Archive-note matches — the author's written conclusions — rank at every layer as
 labeled summaries and point to `catalog E<n> page N`,
-whose fetch returns that note, not a different transcript. Words crossing page boundaries remain
+whose fetch returns that note, not a different transcript. The latest note is not
+indexed: it already rides with the summary, so a hit on it would only point back
+at context in view. Words crossing page boundaries remain
 searchable, including common CJK substrings. Rendered opaque addresses use full
 IDs; unambiguous input prefixes are still accepted. Searchable tool/row originals
 outside the active checkpoint chain are labeled as such (for example after a
@@ -660,11 +692,16 @@ and backups accordingly.
 - A native textual fallback invalidates stale structured state. The next full
   regeneration receives that native summary and still-active standing constraints,
   rather than patching the pre-fallback state as if nothing happened.
-- Standing constraints survive accidental model omission. Removing one requires
-  explicit new-user withdrawal or misattribution correction with a verbatim quote;
-  the validator pins it to the exact source span and records its source row. Task-local requirements
-  belong with unfinished work, not the permanent constraint list. Mechanical
-  validation cannot prove semantic completeness or that a retirement is justified.
+- Standing rules survive accidental model omission. One leaves through explicit
+  new-user withdrawal or misattribution correction with a verbatim quote — the
+  validator pins it to the exact source span and records its source row — or by a
+  main-authored `replaces` gather; a compactor may neither restate nor gather them.
+  A formulated rule is checked for a user quote behind it, not for whether the
+  formulation is faithful to that quote: validation proves the source, the author
+  owns the wording. Rules are never truncated to fit; a long rule list is nudged
+  in the tool result, not capped. Task-local requirements belong with unfinished
+  work, not the permanent constraint list. Mechanical validation cannot prove
+  semantic completeness or that a retirement is justified.
 - An opaque provider-native checkpoint with no textual summary stays under
   native control rather than being replaced. Episode-based recall, archive
   search, and later custom episodes may be unavailable on that chain; an

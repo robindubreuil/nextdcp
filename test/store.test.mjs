@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { adoptNative, archiveAnchor, noted, renderHandoff, resolveMemory } from "../src/memory.ts"
+import { adoptNative, noted, renderHandoff, resolveMemory } from "../src/memory.ts"
 import { createProjectStore, createStore } from "../src/store.ts"
 import { renderWorking } from "../src/working.ts"
 
@@ -180,10 +180,10 @@ test("a hidden structured checkpoint is re-rendered from its record alone, the c
   await store.saveCheckpoint({ id: "c1", parent: pending.parent, episode, working, note })
   const snapshot = await store.forkSnapshot({ messageID: "c1", type: "through" }, [])
   assert.deepEqual(snapshot.map((row) => row.id), ["u1", "c1"], "the archived span precedes the re-rendered checkpoint")
-  const state = renderWorking(working, "E1", false, "Sealed", archiveAnchor([episode]))
+  const state = renderWorking(working, "E1", false, "Note body.")
   assert.equal(snapshot.at(-1).summary, `${state}\n\nLast cut: ${note}`)
   assert.equal(noted(state, note), snapshot.at(-1).summary)
-  assert.doesNotMatch(snapshot.at(-1).summary, /Note body/, "the archive note itself stays cold")
+  assert.match(snapshot.at(-1).summary, /Conclusions of the last cut \(E1\):\nNote body\./, "the last cut's conclusions ride with the state")
 })
 
 test("the first complete original wins; conflicting rewrites are logged and rejected", async () => {

@@ -43,11 +43,16 @@ test("temporary room cannot consume fixed overhead, output or margin", () => {
   assert.equal(liveBudget(200_000, { tokens: 1, weighted: 1 }, 150_000).allowance, 0, "capacity below the baseline leaves the separate capacity check authoritative")
 })
 
-test("a pause states conclusions about the model's own work and keeps working", () => {
+test("a pause states conclusions about the model's own work, or applies its edits, and keeps working", () => {
   const work = [user("u", 1), read("r", 2, 50_000)]
-  const conclude = (id, created, tokens = CONCLUSION_TOKENS, name = "edit") => step(id, created, [{ type: "text", text: "c".repeat(tokens * 4) }, tool(`${id}-call`, name, "completed", "ok")])
+  const conclude = (id, created, tokens = CONCLUSION_TOKENS, name = "bash") => step(id, created, [{ type: "text", text: "c".repeat(tokens * 4) }, tool(`${id}-call`, name, "completed", "ok")])
   assert.deepEqual(pause(work), { steps: 1, unseen: 50_000, concluded: false }, "a step answering the user is not a conclusion about own work")
   assert.equal(pause([...work, conclude("short", 3, CONCLUSION_TOKENS - 1)]).concluded, false, "a preamble is not a conclusion")
+  assert.equal(pause([...work, conclude("other", 3, 0)]).concluded, false, "any other tool still needs stated conclusions")
+  for (const name of ["edit", "write", "multiedit"]) {
+    assert.deepEqual(pause([...work, conclude("applied", 3, 0, name)]), { steps: 2, unseen: 1, concluded: true }, `${name} needs no stated conclusions: what was read went into the files`)
+    assert.equal(pause([...work, step("failed edit", 3, [{ type: "text", text: "c".repeat(400) }, tool("e", name, "error")])]).concluded, false, "a failed edit leaves its file contents needed")
+  }
   assert.deepEqual(pause([...work, conclude("long", 3)]), { steps: 2, unseen: 1, concluded: true })
   assert.deepEqual(pause([...work, read("next", 3, 20_000, "c".repeat(400))]), { steps: 2, unseen: 20_000, concluded: true })
   assert.equal(pause([...work, step("failed", 3, [{ type: "text", text: "c".repeat(400) }, tool("e", "bash", "error")])]).concluded, false)

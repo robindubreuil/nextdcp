@@ -5,9 +5,12 @@ import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { tokens } from "../src/tokens.ts"
 
 test("always-present tool instructions stay small without hiding recall addressing or checkpoint modes", () => {
-  // 0.25.0: conclusions are required, a thinking layer exists and its settled tails are
-  // searchable, paid for by tightening elsewhere; the total stays under 1000. The cap only
-  // guards against runaway growth.
+  // 0.26.0: conclusions ride with the state, edits come before a checkpoint, the UNVERIFIED rule is
+  // said once, in the field it governs, and a constraint is a formulated rule with its proof. The
+  // object schema costs ~120 tokens over a string list; the set stays under 1000 because each fact is
+  // said once — the field descriptions carry what a rule, quote and replaces are, the tool description
+  // only the policy — and the schema buys no minLength or closed nested items the validator names
+  // anyway. The cap only guards against runaway growth.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
   assert.ok(total <= 1000, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
@@ -19,10 +22,9 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /already has|already receives/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /no recap|not.*recap/i)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Admission is not completion/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /never to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /at a mid-task pause after stating conclusions, before more token-consuming research or validation\. Apply ready edits before checkpointing — a cut evicts the file contents they need — and never checkpoint to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /finish your reply|steered by it/, "this wording made models end their turn after a staged checkpoint")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round re-stages on top of the earlier edit/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /each a quote in the user's own words, new or archived/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
@@ -30,17 +32,33 @@ test("always-present tool instructions stay small without hiding recall addressi
   // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
   assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
   assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: write archive first \(required\), then only the changed working fields; omissions carry forward, lists replace\./)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required\), then only changed fields; omissions carry forward, lists replace\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /constraints takes only NEW standing user rules.*standing rules persist unresent, unproven entries are dropped and reported/)
+  // A rule is the model's formulation; the user's words behind it are proof. The tool description states
+  // the policy, the field descriptions the shapes, and nothing twice.
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Standing rules persist unresent: send only new ones, or one that gathers them through replaces; unproven entries are dropped and reported\./)
+  const rules = CHECKPOINT_INPUT.properties.working.properties.constraints
+  assert.equal(rules.description, "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.")
+  assert.deepEqual(rules.items.required, ["rule", "quote"])
+  assert.equal(rules.items.properties.rule.description, "Your formulation: one imperative of at most ~20 words, self-contained.")
+  assert.equal(rules.items.properties.quote.description, "The user's words that state it (archived messages count).")
+  assert.equal(rules.items.properties.replaces.description, "Exact standing rules it gathers.")
+  assert.equal(rules.items.properties.replaces.items.type, "string", "a gather names standing rules by their exact text")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens \(soft: never truncate essentials\): no history, finished work, re-injected instructions, or detail that files or recall restore/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Never state an unverified claim as fact; label it unverified/)
+  assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it\./)
+  assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /unverified/i, "the rule is said once, in the field it governs")
+  assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /your formulation|archived messages count|gather standing ones/, "the shapes live in the field descriptions, never twice")
+  for (const [schema, label] of [[CHECKPOINT_INPUT, "root"], [CHECKPOINT_INPUT.properties.working, "working"]])
+    assert.equal(schema.additionalProperties, false, `${label} stays closed; nested items are the validator's to name`)
 })
 
 test("the compactor is asked for continuation state and written conclusions, never a quota-filling recap", () => {
   assert.ok(tokens(WORKING_PROMPT) <= 700)
-  assert.match(WORKING_PROMPT, /pins each quote to its exact source span/)
-  assert.match(WORKING_PROMPT, /verbatim|exact quotes/)
+  // A rule is the author's formulation; the quote locates the user's words, archived or new. The
+  // compactor proposes, never rewrites: a restatement is skipped, a gather refused by name.
+  assert.match(WORKING_PROMPT, /as \{"rule":"your formulation: one imperative of at most ~20 words, self-contained","quote":"the user's words that state it"\}: the validator pins each quote to its source \(archived earlier messages count too\) and drops an entry no user message holds/)
+  assert.match(WORKING_PROMPT, /verbatim user evidence/)
+  assert.match(WORKING_PROMPT, /Existing rules persist until retired; never restate or gather them\./)
   assert.match(WORKING_PROMPT, /task.*state\/next|state\/next.*task/i)
   assert.match(WORKING_PROMPT, /next decision|next action/)
   assert.match(WORKING_PROMPT, /label every unverified claim or inference unverified — later turns take state as truth/)
@@ -51,7 +69,7 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.match(WORKING_PROMPT, /archived earlier messages count too/)
   // The compactor never sees raw thinking: it continues the main model's written conclusions instead.
   assert.match(WORKING_PROMPT, /"archive":"Title: <task\/outcome>\\n<the cut's conclusions: what was worked out and why, ruled out, still unsure; distinctive paths\/symbols>/)
-  assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions and cold search evidence, not a duplicate working state \(at most 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)
+  assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions — shown with the working state in the next context, search evidence afterwards — not a duplicate working state \(at most 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)
   const value = workingPrompt({ through: "E2", budget: 2000, archives: ["E1", "E2"] }, undefined, true)
   assert.match(value, /not a quota/)
   assert.doesNotMatch(value, /"users"|"previous"/)
@@ -88,12 +106,12 @@ test("checkpoint reminders are short optional guidance with continue as the free
     assert.doesNotMatch(text, /NextDCP|recap|summar/i)
     assert.doesNotMatch(text, /finish (your|the) reply|steered by it|Decide in THIS reply/, "guidance never invites ending the turn")
   }
-  assert.match(pause, /Paused after ~85k tokens since the last checkpoint\. If your conclusions cover what's next/)
+  assert.match(pause, /Paused after ~85k tokens since the last checkpoint\. Ready edits come first: a cut evicts the file contents they need\. Otherwise, if raw outputs won't be needed again/)
   assert.match(pause, /raw outputs won't be needed again/)
   assert.match(pause, /call checkpoint_now as the ONLY tool now, ideally authoring archive \+ working, then continue with your next step\. Else continue; nothing is queued\./)
   assert.doesNotMatch(pause, /safeguard/)
   assert.match(near, /; overdue safeguard ~200k is near\./)
   assert.match(capacity, /Projected input ~80k of ~91k safe tokens\. Avoid large new reads; at your next pause/)
   assert.match(capacity, /call checkpoint_now as the ONLY tool, then carry on\. Past capacity, compaction is forced regardless/)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /after stating conclusions.*not while raw results are still needed/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /after stating conclusions.*before more token-consuming research or validation/)
 })

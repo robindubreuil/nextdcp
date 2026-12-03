@@ -153,6 +153,8 @@ const stateOf = (summary) => summary.split("\n\nLast cut:")[0]
 
 const toolContext = { sessionID: "s", agent: "build", messageID: "assistant", id: "checkpoint-1" }
 const edit = (working = {}) => ({ archive: "Title: Main-authored checkpoint\nCurrent work and exact next action.", working })
+/** A standing rule as a record stores it: the user's own words, pinned to their message. */
+const stored = (rule, messageID = "u1") => ({ rule, quote: rule, messageID })
 const publication = (input, context = toolContext) => ({ id: context.messageID, type: "assistant", content: [
   { type: "tool", id: context.id, name: "checkpoint_now", state: { status: "running", input } },
 ] })
@@ -197,8 +199,7 @@ test("compaction archives every original before generation and recall retrieves 
   assert.equal(h.state.prompts.length, 1)
   assert.ok(h.state.prompts[0].startsWith(WORKING_PROMPT))
   assert.match(compact.result.summary, /^## Current working state/)
-  assert.match(compact.result.summary, /Archive through E1/)
-  assert.match(compact.result.summary, /This cut's conclusions: recall id=catalog E1; every episode: recall id=catalog; search: recall\(query\)\./, "the handoff ends with the one archive anchor, pointing at the author's conclusions")
+  assert.match(compact.result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\.\n\nOlder episodes and exact evidence: recall id=catalog; search: recall\(query\)\.$/, "the handoff carries the author's conclusions, then one pointer to everything older")
   assert.deepEqual(compact.result.metadata, { keepID: null, nextdcp: { version: 2, author: "compactor" } }, "no verbatim host tail duplicates the working state")
   assert.equal(compact.result.native, undefined)
   assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "a1"])
@@ -335,12 +336,14 @@ test("catalog listings are compact and paged on demand; an entry note fetches wh
   assert.match(await empty.controller.recall("s", { id: "catalog" }), /Nothing is archived yet/)
 })
 
-test("the checkpoint summary titles the new episode from its Title line", async () => {
+test("the checkpoint summary carries the last cut's conclusions; the Title line only names the episode", async () => {
   const h = harness()
   h.state.handoff.archive = "Title: Recall fixes\nWork: preserve the exact request."
   const result = await compactRows(h, [user("u1", "original words"), running("c1")])
-  assert.match(result.summary, /Archive through E1 \(Recall fixes\): older tasks/)
-  assert.doesNotMatch(result.summary, /Work: preserve/)
+  assert.match(result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\./)
+  assert.doesNotMatch(result.summary, /Recall fixes/, "a title labels the catalog entry; it is not a conclusion")
+  h.state.rows = [completed("c1", result)]
+  assert.match(await h.controller.recall("s", { id: "catalog" }), /\nE1 — Recall fixes/)
 })
 
 test("repeated evidence across episodes collapses in search with fetchable locations", async () => {
@@ -370,11 +373,21 @@ test("archived recall output never outranks the evidence it quotes", async () =>
   assert.match(found, /page 1 of 1 \(1 hit\)/)
 })
 
-test("archive-note hits show the note itself, not a fetch call that cannot reproduce it", async () => {
+test("the latest note rides with the summary and is no search hit; an older note's hit shows the note itself, not a fetch call", async () => {
   const h = harness()
   h.state.handoff.archive = "Title: Completed work\nnotekeyword recorded in the cold archive note."
   const first = await compactRows(h, [user("u1", "some context"), running("c1")])
+  assert.match(first.summary, /Conclusions of the last cut \(E1\):\nnotekeyword recorded in the cold archive note\./)
   h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.equal(await h.controller.recall("s", { query: "notekeyword", layer: "full" }), "No matching snippets. Try broader keywords or exact identifiers.",
+    "a note already in view is not searched: its hit would only point back at the summary")
+  assert.match(await h.controller.recall("s", { id: "catalog E1 page 1" }), /notekeyword recorded in the cold archive note/, "the catalog still fetches the note")
+
+  h.state.handoff.archive = "Title: Later work\nplain conclusions."
+  const second = await compactRows(h, [completed("c1", first), user("u2", "more context"), running("c2")])
+  assert.match(second.summary, /Conclusions of the last cut \(E2\):\nplain conclusions\./)
+  h.state.rows = [completed("c1", first), user("u2", "more context"), completed("c2", second)]
+  assert.equal(await h.controller.recall("s", { query: "plain conclusions", layer: "full" }), "No matching snippets. Try broader keywords or exact identifiers.")
   const found = await h.controller.recall("s", { query: "notekeyword", layer: "full" })
   assert.match(found, /- recall id=catalog E1 page 1 \(archive note, not original evidence\):/)
   assert.doesNotMatch(found, /- recall \{/, "no call that would fetch different content")
@@ -567,7 +580,7 @@ test("forks retain episode IDs and originals, branch independently, and survive 
   sessions.get("child").push(running("c2"))
   const second = event("child")
   await h.controller.onCompaction(second)
-  assert.match(second.result.summary, /Archive through E2/)
+  assert.match(second.result.summary, /Older episodes and exact evidence/)
   sessions.set("child", [completed("c2", second.result)])
   assert.match(await h.controller.recall("child", { id: "E2" }), /child-specific original/)
   assert.match(await h.controller.recall("s", { id: "E2" }), /No matching/)
@@ -630,7 +643,7 @@ test("historical forks recover their boundary from the archive after the parent 
   sessions.get("child").push(user("new", "child work"), running("child-cp"))
   const item = event("child")
   await h.controller.onCompaction(item)
-  assert.match(item.result.summary, /Archive through E3/)
+  assert.match(item.result.summary, /Older episodes and exact evidence/)
   sessions.set("child", [completed("child-cp", item.result)])
   await h.controller.onDeleted("s")
   sessions.delete("s")
@@ -695,7 +708,7 @@ test("failure to write the pending boundary falls back natively with a gap", asy
   const second = event()
   await h.controller.onCompaction(second)
   assert.match(second.result.summary, /Some original history was not archived/)
-  assert.match(second.result.summary, /Archive through E2/)
+  assert.match(second.result.summary, /Older episodes and exact evidence/)
   const adopted = await h.store.getCheckpoint("c1")
   assert.equal(adopted.parent, null)
   assert.equal(adopted.episode.gap, true)
@@ -761,7 +774,7 @@ test("revert follows only the active working-state chain; old evidence remains r
   const first = await compact([user("u1", "firstbranchneedle"), running("c1")])
   const c1 = completed("c1", first)
   const second = await compact([c1, user("u2", "abandonedbranchneedle"), running("c2")])
-  assert.match(second.summary, /Archive through E2/)
+  assert.match(second.summary, /Older episodes and exact evidence/)
   const c2 = completed("c2", second)
   h.state.rows = [c2]
   assert.match(await h.controller.recall("s", { id: "E1" }), /firstbranchneedle/)
@@ -791,7 +804,7 @@ test("an untitled handoff is named by its opening line, without a repair", async
   h.state.queue = [{ ...h.state.handoff, archive: "no title line" }]
   const result = await compactRows(h, [user("u1", "some words"), running("c1")])
   assert.equal(h.state.prompts.length, 1, "a missing Title line is not a failure")
-  assert.match(result.summary, /Archive through E1 \(no title line\): older tasks/)
+  assert.doesNotMatch(result.summary, /Conclusions of the last cut/, "a one-line note is all title: no conclusions ride with the state")
   assert.equal((await h.store.getCheckpoint("c1")).episode.summary, "Title: no title line")
 })
 
@@ -800,7 +813,7 @@ test("an invalid handoff is repaired once by the main model, carrying the exact 
   const valid = h.state.handoff
   h.state.queue = [{ ...valid, working: { ...valid.working, state: "not a list" } }, { ...valid, archive: "Title: Repaired\nfixed note" }]
   const result = await compactRows(h, [user("u1", "some words"), running("c1")])
-  assert.match(result.summary, /Archive through E1 \(Repaired\): older tasks/)
+  assert.match(result.summary, /Conclusions of the last cut \(E1\):\nfixed note/)
   assert.equal(h.state.prompts.length, 2)
   assert.doesNotMatch(h.state.prompts[0], /previous attempt failed/)
   assert.match(h.state.prompts.at(-1), /previous attempt failed: Handoff has an invalid handoff schema: state must be a string list/)
@@ -812,7 +825,7 @@ test("a separate compaction model's drifted handoff falls back to the main model
   await saveModel(h, { mode: "specific", model: cheap })
   h.state.queue = [{ ...h.state.handoff, archive: "Title: 修复标签\n中文笔记。" }]
   const result = await compactRows(h, [user("u1", "english words"), running("c1")])
-  assert.match(result.summary, /Archive through E1 \(Continue work\): older tasks/)
+  assert.match(result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\./)
   assert.equal(h.state.stateless.length, 1)
   assert.equal(h.state.prompts.length, 1)
   assert.match(h.state.prompts[0], /previous attempt failed: Archive note must stay in the language/)
@@ -889,7 +902,8 @@ test("a note in a language no user message anchors is repaired once, then reduce
   assert.match(h.state.prompts[1], /previous attempt failed: Archive note must stay in the language/)
   assert.equal(result.metadata.nextdcp.author, "compactor")
   assert.deepEqual((await h.store.getCheckpoint("c1")).episode.summary, "Title: E2", "the drifting note is reduced to the episode's name")
-  assert.match(stateOf(result.summary), /Archive through E2 \(E2\): older tasks/)
+  assert.match(stateOf(result.summary), /Older episodes and exact evidence: recall id=catalog; search: recall\(query\)\./)
+  assert.doesNotMatch(stateOf(result.summary), /Conclusions of the last cut/, "a note reduced to the episode's name carries no conclusions")
   assert.doesNotMatch(result.summary, /验证修复|再次验证/)
   assert.match(result.summary, /\n\nLast cut: The archive note was not in the language of the user's messages; it was reduced to "Title: E2"\.$/)
   assert.match(await h.storage.get("sessions/s/model/warning"), /accepted the shortest valid handoff rather than falling back to unbounded native compaction; its archive note was reduced to "Title: E2" \(/)
@@ -973,7 +987,7 @@ test("specific model replaces working state in one request without changing the 
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0, "saving makes no model request")
   const first = await compactRows(h, [user("u1", "PRIVATE_FIRST exact constraint 853"), running("c1")])
   const second = await compactRows(h, [completed("c1", first), user("u2", "PRIVATE_SECOND"), running("c2")])
-  assert.match(second.summary, /Archive through E2/)
+  assert.match(second.summary, /Older episodes and exact evidence/)
   assert.equal(h.state.stateless.length, 2)
   assert.equal(h.state.prompts.length, 0)
   for (const request of h.state.stateless) assert.deepEqual(request.model, cheap)
@@ -995,7 +1009,7 @@ test("the selected model receives readable text only: no hidden reasoning or row
     running("c1"),
   ]
   const result = await compactRows(h, rows)
-  assert.match(result.summary, /Archive through E1/)
+  assert.match(result.summary, /Older episodes and exact evidence/)
   const prompt = h.state.stateless[0].prompt
   assert.match(prompt, /VISIBLE_USER_TEXT/)
   assert.match(prompt, /VISIBLE_ASSISTANT_TEXT/)
@@ -1073,7 +1087,7 @@ test("unavailable, undersized, failed and empty models visibly fall back without
     if (mode === "failed") h.ctx.experimental.generate.text = async () => { throw new Error("SECRET provider request") }
     if (mode === "empty") h.ctx.experimental.generate.text = async () => ({ text: "  " })
     const result = await compactRows(h, [user("u1", "END_MARKER never truncate"), running("c1")])
-    assert.match(result.summary, /Archive through E1/)
+    assert.match(result.summary, /Older episodes and exact evidence/)
     assert.equal(h.state.prompts.length, 1)
     assert.ok(h.state.prompts[0].startsWith(WORKING_PROMPT))
     assert.equal(h.state.warnings.length, 1)
@@ -1094,7 +1108,7 @@ test("a missing experimental generate surface degrades to the main model with a 
   h.controller = createController(h.ctx)
   await h.controller.registerModels()
   const result = await compactRows(h, [user("u1", "END_MARKER never truncate"), running("c1")])
-  assert.match(result.summary, /Archive through E1/)
+  assert.match(result.summary, /Older episodes and exact evidence/)
   assert.equal(h.state.stateless.length, 0, "no stateless call was attempted")
   assert.equal(h.state.prompts.length, 1, "the main model produced the handoff")
   assert.match(h.state.warnings[0].data.message, /cannot run stateless generation in this OpenCode build\); using the main model[\s\S]*No transcript was truncated/)
@@ -1167,12 +1181,13 @@ test("100 checkpoints replace working state without a growing diary, directory, 
     const result = await compactRows(h, [...(previous ? [previous] : []), user(`u${i}`, `originaltopic${i}${i === 1 ? ". Preserve the exact request." : ""}`), running(`c${i}`)])
     assert.match(result.summary, /Preserve the exact request/)
     assert.match(result.summary, new RegExp(`currentfact${i}\\b`))
-    assert.doesNotMatch(result.summary, /archivekeyword|originaltopic/, "note bodies and originals stay out of the working state")
+    assert.match(result.summary, new RegExp(`Conclusions of the last cut \\(E${i}\\):\\narchivekeyword${i}\\.`), "the last cut's conclusions ride with the state")
+    assert.doesNotMatch(result.summary, /originaltopic/, "originals stay out of the working state")
+    assert.deepEqual(result.summary.match(/archivekeyword\d+/g), [`archivekeyword${i}`], "older notes wait for recall")
     if (i > 1) assert.doesNotMatch(result.summary, new RegExp(`currentfact${i - 1}\\b`))
     assert.ok(Math.ceil(result.summary.length / 4) <= 512)
-    // Baseline from the second episode on, once the archive anchor has appeared.
+    // Baseline from the second episode on: only the episode id grows, by digits.
     if (i > 1) firstSize ??= result.summary.length
-    // The archive anchor's episode count and endpoint ids grow by digits only — never per episode.
     if (firstSize !== undefined) assert.ok(result.summary.length <= firstSize + 24)
     previous = completed(`c${i}`, result)
     if (i % 10 === 0) h.controller = createController(h.ctx)
@@ -1214,12 +1229,14 @@ test("unrepairable state or constraint overflow commits the shortest valid artif
     const second = event()
     await h.controller.onCompaction(second)
     assert.ok(second.result?.summary.includes(material), "the whole state/constraint commits, never sliced to fit")
-    assert.ok((await h.store.getCheckpoint("c2")).working[field].includes(material), "the durable record keeps it whole")
+    const kept = (await h.store.getCheckpoint("c2")).working[field]
+    // A standing rule is a record; the material is its text, pinned to the user's message.
+    assert.ok(field === "constraints" ? kept.some((rule) => rule.rule === material) : kept.includes(material), "the durable record keeps it whole")
     assert.match(await h.store.getRow("u2"), /original never discarded/)
     // First cut, then the shared budget allows only patch + full regeneration.
     assert.equal(h.state.prompts.length, 3)
     assert.match(h.state.warnings.at(-1).data.message, /accepted the shortest valid handoff/)
-    assert.equal((await h.store.getCheckpoint("c1")).working.constraints[0], "Preserve the exact request.")
+    assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [stored("Preserve the exact request.")])
   }
 })
 
@@ -1813,7 +1830,7 @@ test("a plugin checkpoint without a stored record is adopted as a native episode
   assert.doesNotMatch(h.state.prompts[0], /kept facts/, "inline generation does not duplicate its native checkpoint")
   assert.match(projectHistory(h.state.rows).messages[0].content[0].text, /kept facts/)
   assert.match((await h.store.getCheckpoint("c1")).episode.summary, /kept facts/)
-  assert.match(result.summary, /Archive through E2/)
+  assert.match(result.summary, /Older episodes and exact evidence/)
 })
 
 test("the budget gate arms at the crossing and pays it at the next build", async () => {
@@ -1963,7 +1980,7 @@ test("successive main edits update the latest canonical state in the same round 
   assert.equal(saved.episode.summary, first.archive)
   assert.deepEqual(saved.episode.rowIDs, ["u2", "assistant"])
   assert.match(await h.store.getRow("assistant"), /checkpoint_now/, "the edit publication is archived like any other original")
-  assert.doesNotMatch(result.summary, /Current work and exact next action/, "the cold note is not appended to live working state")
+  assert.match(result.summary, /Conclusions of the last cut \(E2\):\nCurrent work and exact next action\./, "the main model's own conclusions ride into the next context")
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c1", result)]
   const second = edit({ next: ["Second next action"] })
@@ -2095,10 +2112,10 @@ test("an edit past the memory ceiling is refused with its repair and stages noth
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Admission is not completion/)
 })
 
-test("a large merged state under the ceiling commits unchanged without regeneration, and its size advice rides past the cut", async () => {
+test("a large merged state under the ceiling commits unchanged without regeneration; its size advice was given at staging and is not repeated", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
-  const input = { archive: `Title: Large edit\n${"coldnote ".repeat(600)}`, working: { ...h.state.handoff.working, state: [`${"😀".repeat(200)}${"verified state ".repeat(350)}END`] } }
+  const input = { archive: "Title: Large edit\nConclusions stay short.", working: { ...h.state.handoff.working, state: [`${"😀".repeat(200)}${"verified state ".repeat(350)}END`] } }
   const advice = /Above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\./
   const { output } = await publishCheckpoint(h, input)
   assert.match(output, new RegExp(`Prepared:.*edit staged — Merged state: 1 state, 1 next, 0 constraints, ~1\\d{3} tokens\\. ${advice.source} Continue with`))
@@ -2107,8 +2124,8 @@ test("a large merged state under the ceiling commits unchanged without regenerat
   assert.deepEqual((await h.store.getCheckpoint("c1")).working, input.working)
   assert.equal((await h.store.getCheckpoint("c1")).episode.summary, input.archive.trim())
   assert.match(result.summary, /END/)
-  assert.match(result.summary, /\n\nLast cut: The working state is ~1\d{3} tokens, above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\.$/,
-    "the advice reaches the next context, where the tool result no longer exists")
+  assert.match(result.summary, /Conclusions of the last cut \(E1\):\nConclusions stay short\./)
+  assert.doesNotMatch(result.summary, /Last cut:/, "an author who heard the advice at staging is not told again on every later request")
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0)
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "size is a fact, never a warning")
   // A cut re-entered while its row still runs re-renders the same bytes from the record alone.
@@ -2124,6 +2141,25 @@ test("a large merged state under the ceiling commits unchanged without regenerat
   await compactRows(h, [...h.state.rows, running("c2")])
   assert.deepEqual((await h.store.getCheckpoint("c2")).working.state, input.working.state)
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0)
+})
+
+test("a compactor state above the target carries its size finding into the next context; the riding conclusions count toward it", async () => {
+  const finding = /\n\nLast cut: The working state is ~1\d{3} tokens, above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\.$/
+  const cut = async (archive) => {
+    const h = harness()
+    h.state.handoff.archive = archive
+    h.state.handoff.working.state = [`${"verified state ".repeat(200)}END`]
+    const result = await compactRows(h, [user("u1", "work"), running("c1")])
+    assert.equal(result.metadata.nextdcp.author, "compactor")
+    return { h, result }
+  }
+  const lean = await cut(harness().state.handoff.archive)
+  assert.doesNotMatch(lean.result.summary, /Last cut:/, "the state alone is under the target")
+  const { h, result } = await cut(`Title: Wide conclusions\n${"conclusion ".repeat(150)}`)
+  assert.match(result.summary, finding, "the main model saw no tool result for a compactor's state, and the conclusions riding with it count toward its size")
+  const rerendered = event()
+  await h.controller.onCompaction(rerendered)
+  assert.equal(rerendered.result.summary, result.summary, "the finding is re-rendered from the record alone")
 })
 
 test("malformed edits are refused before admission, and a first seed needs the objective or {}", async () => {
@@ -2983,7 +3019,7 @@ test("native fallback facts and standing constraints both reach the next statele
   assert.match(prompt, /NATIVE_ONLY_FACT: the verified port is 4317/)
   assert.match(prompt, /Preserve the exact request\./)
   assert.equal((await h.store.getCheckpoint("c2")).working, undefined)
-  assert.deepEqual((await h.store.getCheckpoint("c3")).working.constraints, ["Preserve the exact request."])
+  assert.deepEqual((await h.store.getCheckpoint("c3")).working.constraints, [stored("Preserve the exact request.")])
 })
 
 test("selected-model failure plus invalid main fallback exhausts exactly TWO attempts", async (t) => {
@@ -3063,7 +3099,7 @@ test("the first checkpoint recognizes a real question reply without repair or na
     assert.match(await h.controller.checkpointNow({}, toolContext), /Prepared:/)
     const result = await compactRows(h, [...h.state.rows, running("c1")])
     assert.equal(result.metadata.nextdcp.author, "compactor")
-    assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [quote])
+    assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [stored(quote, "call_human_reply")], "the human's answer is the proof, never the tool's prose")
     assert.equal(h.state.prompts.length, stateless ? 0 : 1)
     assert.equal(h.state.stateless.length, stateless ? 1 : 0)
     assert.equal(h.state.warnings.length, 0)
@@ -3082,7 +3118,7 @@ test("main-authored seeds and later retirements share structured human-answer pr
   assert.match((await publishCheckpoint(h, input)).output, /Prepared:.*edit staged/)
   const first = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(first.metadata.nextdcp.author, "main")
-  assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [quote])
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [stored(quote, "call_question")], "pinned where the edit judged it")
   await h.controller.onCompactionFinished("s")
   const withdrawal = "You may stop remembering my web-search preference."
   h.state.rows = [completed("c1", first), questionRow([[withdrawal]], "call_withdrawal")]
@@ -3107,7 +3143,7 @@ test("an archived question answer authorizes a new protected constraint; a post-
   const kept = await publishCheckpoint(direct, edit({ constraints: [quote] }))
   assert.match(kept.output, /edit staged — Merged state: 0 state, 1 next, 1 constraints \(admitted: "Always ask before publishing\."\), ~\d+ tokens\./)
   assert.equal((await compactRows(direct, [...direct.state.rows, running("c2")])).metadata.nextdcp.author, "main")
-  assert.deepEqual((await direct.store.getCheckpoint("c2")).working.constraints, [quote])
+  assert.deepEqual((await direct.store.getCheckpoint("c2")).working.constraints, [stored(quote, "call_question")], "the cut keeps the rule where the edit pinned it")
 
   // An answer newer than the boundary is no one's evidence yet: dropped from the edit and named; the rest stages.
   const late = harness({ idle: false, budget: false })
@@ -3128,7 +3164,7 @@ test("an archived question answer authorizes a new protected constraint; a post-
   h.state.queue = [{ ...h.state.handoff, working: { ...h.state.handoff.working, constraints: [quote] } }]
   const admitted = await compactRows(h, [source, completed("c1", archived), user("u2", "Continue the task."), running("c2")])
   assert.equal(admitted.metadata.nextdcp.author, "compactor")
-  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [quote])
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(quote, "call_question")])
   assert.equal(h.state.prompts.length, 2, "one generation per cut; nothing is repaired")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined)
   const stray = harness(), lone = await compactRows(stray, [user("u1", "First task"), running("c1")])
@@ -3243,6 +3279,58 @@ test("the edit's result reports the merged state's counts, size and admitted rul
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "size is a fact in the result; the one refusal is too, never a warning")
 })
 
+test("an edit's result names each standing rule a replacing rule gathered, in the author's order", async () => {
+  const h = harness({ idle: false, budget: false })
+  const a = "Use go modules for every service.", b = "Keep it simple, KISS.", c = "Always ask before publishing."
+  h.state.handoff.working.constraints = [a, b, c]
+  const seed = await compactRows(h, [user("u1", `${a} ${b} ${c}`), running("c1")])
+  await h.controller.onCompactionFinished("s")
+  h.state.rows = [completed("c1", seed), user("u2", "One service at a time, each reviewed simply. Ask me first anyway.")]
+  // A merge of several is its own proof; a reformulation that gathers one rule still proves its quote.
+  const merged = "Build each service simply, on go modules.", asked = "Ask before anything is published, however small."
+  const input = edit({ ...h.state.handoff.working, constraints: [
+    { rule: merged, quote: merged, replaces: [a, b] }, { rule: asked, quote: "Ask me first anyway", replaces: [c] }] })
+  const { output } = await publishCheckpoint(h, input)
+  assert.match(output, /2 constraints \(admitted: "Build each service simply, on go modules\."; "Ask before anything is published, however small\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."; "Always ask before publishing\." → "Ask before anything is published, however small\."\. Continue with/,
+    "each replacing rule is followed by the rules it gathered, in the author's order")
+})
+
+test("rule text alone past ~200 tokens is said once, in the edit's result, with the way out; under it, not at all", async () => {
+  const h = harness({ idle: false, budget: false })
+  const rules = Array.from({ length: 12 }, (_, at) => `Release step ${at + 1} stays in the checklist, with the reason it exists and the name of its owner.`)
+  const weight = (many) => tokens(many.join("\n"))
+  assert.ok(weight(rules.slice(0, 8)) <= 200 && weight(rules) > 200, "the fixture straddles the target")
+  h.state.rows = [user("u1", rules.join(" "))]
+  const asRules = (many) => many.map((rule) => ({ rule, quote: rule }))
+  const light = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(rules.slice(0, 8)) }))
+  assert.match(light.output, /8 constraints \(admitted: .+\), ~\d+ tokens\. Continue with/, "under the target, the weight is not worth a word")
+  const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
+  const heavy = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(rules) }), true, later)
+  assert.match(heavy.output, new RegExp(`12 constraints \\(admitted: "Release step 9 .*"; "Release step 12 [^"]*"\\), ~\\d+ tokens\\. ` +
+    `Constraints alone are ~${weight(rules)} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces\\. Continue with`),
+    "only the new rules are admitted, yet the weight named is that of all of them")
+  assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "weight is a fact in the result, never a warning")
+})
+
+test("a staged edit that gathers standing rules is re-judged at the cut to the very state it staged, as the main model's", async () => {
+  const h = harness({ idle: false, budget: false })
+  const a = "Use go modules for every service.", b = "Keep it simple, KISS.", c = "Always ask before publishing."
+  h.state.handoff.working.constraints = [a, b, c]
+  const seed = await compactRows(h, [user("u1", `${a} ${b} ${c}`), running("c1")])
+  await h.controller.onCompactionFinished("s")
+  h.state.rows = [completed("c1", seed), user("u2", "Continue the task.")]
+  h.state.failGenerate = h.state.failStateless = true
+  const merged = "Build each service simply, on go modules."
+  const input = edit({ ...h.state.handoff.working, constraints: [{ rule: merged, quote: merged, replaces: [a, b] }] })
+  assert.match((await publishCheckpoint(h, input)).output, /edit staged — Merged state: 0 state, 1 next, 2 constraints \(admitted: "Build each service simply, on go modules\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."\. Continue with/)
+  const cut = await compactRows(h, [...h.state.rows, running("c2")])
+  assert.equal(cut.metadata.nextdcp.author, "main", "the staged edit is used as authored; nothing is regenerated")
+  // The rule the edit left alone comes back as it stands and restates itself; the merge gathers the same two again.
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(c), { rule: merged, quote: merged, messageID: "", replaces: [a, b] }])
+  assert.equal(h.state.prompts.length + h.state.stateless.length, 1, "only the seed was generated")
+  assert.equal(h.state.warnings.length, 0, "nothing was lost at the cut")
+})
+
 test("a rule quoted from a message an earlier cut archived is located through the recorded user sources, without reading the archive", async () => {
   const rule = "Please keep the code review short."
   const source = `${rule} Keep it simple, KISS.`
@@ -3256,13 +3344,13 @@ test("a rule quoted from a message an earlier cut archived is located through th
   assert.match(output, /edit staged — Merged state: 0 state, 1 next, 1 constraints \(admitted: "Please keep the code review short\."\), ~\d+ tokens\./)
   assert.ok(!h.storage.reads.includes("sessions/s/users-backfill"), "a complete chain needs no archive read")
   const cut = await compactRows(h, [...h.state.rows, running("c2")])
-  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [rule])
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(rule)], "the located sentence is the rule, pinned to its message")
   // The compactor's proposal is located the same way, in one generation.
   const k = harness()
   const seed = await compactRows(k, [user("u1", source), running("c1")])
   k.state.queue = [{ ...k.state.handoff, working: { ...k.state.handoff.working, constraints: ["keep code review short"] } }]
   await compactRows(k, [completed("c1", seed), user("u2", "Continue the task."), running("c2")])
-  assert.deepEqual((await k.store.getCheckpoint("c2")).working.constraints, [rule])
+  assert.deepEqual((await k.store.getCheckpoint("c2")).working.constraints, [stored(rule)])
   assert.equal(k.state.prompts.length, 2)
 })
 
@@ -3342,7 +3430,7 @@ test("native fallback's protected constraints reach inline generation without co
   assert.deepEqual(data.constraints, [constraint])
   assert.ok(!("previous" in data))
   assert.doesNotMatch(h.state.prompts.at(-1), /NATIVE_ONLY_FACT/)
-  assert.deepEqual((await h.store.getCheckpoint("c3")).working.constraints, [constraint])
+  assert.deepEqual((await h.store.getCheckpoint("c3")).working.constraints, [stored(constraint)])
 })
 
 test("a queued relevance hint cannot authorize a new standing constraint", async () => {

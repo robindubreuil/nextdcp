@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.23**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.26**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -145,14 +145,17 @@ of a readable episode chain.
 `checkpoint_now` accepts `archive`, partial `working` fields, and optional
 `retire: [{ constraint, quote }]`. Its base is the **latest canonical working state**,
 including earlier main-authored edits, not a frozen compactor seed. Omitted fields
-carry forward; present lists replace their predecessors. Standing constraints
-remain protected until explicitly retired with new-user evidence. Each rule the
-author sends is judged on its own (section 4): a quote located in user text — the
-new cut's rows or the user sources archived along the checkpoint chain — is
-added, a re-send of standing rules changes nothing, and anything else is dropped
-and named. The submitted quote is only a locator — the validator pins and stores
-the user's own source span, so unchecked paraphrases cannot become protected
-entries. No additional model-authored provenance envelope is needed. Each
+carry forward; present lists replace their predecessors. Standing rules remain
+protected until explicitly retired with new-user evidence or gathered by a
+main-authored edit. Each rule the author sends is judged on its own (section 4):
+a formulation `{ rule, quote }` whose quote resolves to user text — the new cut's
+rows or the user sources archived along the checkpoint chain — is added, a re-send
+of standing rules changes nothing, and anything else is dropped and named. The
+next context reads the formulation; the user's own source span, pinned to its
+message, is kept beside it as proof and never rendered, so an unchecked
+paraphrase cannot stick without its evidence. `replaces` gathers standing rules
+into the new one and is the main model's call alone. No additional model-authored
+provenance envelope is needed. Each
 direct edit carries its archive conclusions — a `Title:` line, then what the
 author concluded and why, ruled out, and is still unsure. It is the one
 whole-edit refusal left to a main author: a thinking model's reasoning is
@@ -169,8 +172,10 @@ payload cap; schema/constraint/reference checks still apply, and the complete
 merged state is measured against the size target — past the `memory.budget`
 ceiling it is not admitted, and the refusal names the repair. The result carries a
 digest of what the edit became — item counts, estimated size, each admitted
-rule with the text pinned to the user's words — and, past the target, the
-request to move reference detail into a file and keep its path. The prompt and
+rule, the rules a gather replaced (`Replaced: "old", … → "new"`) — and, past the
+target, the request to move reference detail into a file and keep its path; when
+the rules alone pass about 200 tokens, a nudge to keep only rules that outlive
+the task and gather near-duplicates. The prompt and
 the input schema ask for the same discipline: a one-sentence objective, `next`
 items that are executable steps at named places, an unsettled approach as a
 `state` item marked `UNVERIFIED` with the check that would settle it first in
@@ -206,19 +211,21 @@ and `main`/`compactor` authorship are durable and reused on repeated hooks.
 
 #### Compactor path
 
-One response contains a cold archive note and replacement working state:
+One response contains an archive note and replacement working state:
 
 ```text
 archive: Title line + the cut's conclusions (what was worked out and why,
          ruled out, still unsure; at most 150 words) and distinctive paths/symbols
-working: objective, constraints[], state[], next[], references[at most 3]
-retiredConstraints: exact old constraint + verbatim new-user evidence
+working: objective, constraints[{ rule, quote } | quote], state[], next[], references[at most 3]
+retiredConstraints: exact old rule + verbatim new-user evidence
 ```
 
 One prompt serves every cut. When the prior working state is structured, the
 handoff may hold only the changed fields: present lists replace whole fields,
 omitted fields carry forward, and the merged whole receives the same validation
-as a full handoff.
+as a full handoff. A stateless compaction model receives the prior state with
+rule texts alone, never their proofs; it proposes new rules and may neither
+restate nor gather standing ones — a gather is refused by name, every rule stands.
 
 After any failure, the remaining attempt requests a complete replacement and
 carries the failure text. If a selected compaction model failed, the remaining
@@ -273,25 +280,38 @@ an empty one: a model that sent nothing to change meant exactly that.
   as written, and a note without a title line is named by its opening line, cut
   to a label at a word boundary; when the title is cut from a longer line, that
   line stays in the body, so a label shortens a note without dropping its text.
-- **Constraints.** Prior standing constraints the author omits are carried
-  forward, including legacy rules without source metadata. Each sent rule is
-  judged on its own. The corpus is the user sources of the new cut's rows
-  followed by those recorded along the checkpoint chain, oldest first, so the
-  cut's own rows win when both match. A quote resolving to a span of a real
-  user row's text or a completed built-in `question` call's structured
-  `state.metadata.answers` is added: the quote is a locator, exact match first,
-  then whitespace/typography-normalized resolution, then a loose location of
-  the author's words in the user's sentence — every candidate word in order
-  inside one window of at most `max(12, 3n)` source words, or else a window of
-  `n ≥ 4` source words sharing four fifths of its words with the candidate.
-  The stored rule is the user's own text: the exact span, or on a loose hit the
-  whole sentence around it (its clauses when the sentence exceeds 240
-  characters). An exact, cut-down or merged re-send of standing rules *is* those
-  rules and changes nothing. Anything else is dropped and named, so unchecked
-  paraphrases cannot become protected entries. Only that human-answer envelope is
-  normalized as user evidence; question input, rendered tool prose, other tools'
-  metadata, attachments, injected skills and queued relevance hints hold no user
-  spans. Separate answers never form a joined quote.
+- **Rules.** Prior standing rules the author omits are carried forward,
+  including legacy rules without source metadata (a bare string: its text is the
+  user's pinned words, and its own quote). Each sent entry is judged on its own:
+  `{ rule, quote, replaces? }` — the author's formulation proved by the user's
+  words — or a bare string, a quote alone whose pinned words become the rule.
+  The corpus is the user sources of the new cut's rows followed by those
+  recorded along the checkpoint chain, oldest first, so the cut's own rows win
+  when both match. A quote resolving to a span of a real user row's text or a
+  completed built-in `question` call's structured `state.metadata.answers`
+  proves its rule: the quote is a locator, exact match first, then
+  whitespace/typography-normalized resolution, then a loose location of the
+  author's words in the user's sentence — every candidate word in order inside
+  one window of at most `max(12, 3n)` source words, or else a window of `n ≥ 4`
+  source words sharing four fifths of its words with the candidate. The stored
+  rule is `{ rule, quote, messageID, replaces? }`: the formulation the next
+  context reads, and beside it the proof that is never rendered — the user's
+  own text (the exact span, or on a loose hit the whole sentence around it, its
+  clauses when the sentence exceeds 240 characters) pinned to its message, so a
+  paraphrase cannot stick without its evidence. What a rule adds decides whether
+  it needs proof. An exact, cut-down or merged re-send of standing rules *is*
+  those rules and changes nothing — the standing rule it repeats keeps its text
+  and proof and takes over any gather. A merge of several standing rules stands
+  as written, its own quote and no message, and without a gather adds nothing.
+  Anything else is new, proves its quote first, and only then gathers. `replaces`
+  names standing rules by exact text, each one currently standing or the whole
+  entry is refused; it is the main model's call alone — a generated handoff's
+  gather is refused by name — and a rule sent back with the rules it already
+  gathered restates itself, whoever sends it. Anything unprovable is dropped and
+  named. Only that human-answer envelope is normalized as user evidence;
+  question input, rendered tool prose, other tools' metadata, attachments,
+  injected skills and queued relevance hints hold no user spans. Separate
+  answers never form a joined quote.
 - **Retirement.** Requires an exact prior constraint and a quote from such a new
   human source: explicit withdrawal or correction of a misattributed rule. The
   archived corpus plays no part: a rule leaves only on a message newer than the
@@ -304,10 +324,13 @@ an empty one: a model that sent nothing to change meant exactly that.
   Duplicates collapse; an unknown ID or a fourth is dropped and named; a present
   list replaces and an omitted one carries forward.
 
-These are source checks, **not proof** of semantic intent; the author must
-distinguish quoted evidence from actual standing instructions. Legacy rules are
+These are source checks, **not proof** of semantic intent or of a formulation's
+faithfulness to its quote; the author must distinguish quoted evidence from
+actual standing instructions and owns the wording of a rule. Legacy rules are
 not silently erased. Task-local requirements belong in state/next, not an
-ever-growing permanent list.
+ever-growing permanent list; the input schema says so, and when the rules alone
+pass about 200 tokens the digest nudges — a nudge, never a cap, since a rule is
+never truncated.
 
 Each checkpoint record carries the user sources of its span (`users`), written
 when a handoff is saved and when a native cut is adopted, and memory resolution
@@ -348,12 +371,24 @@ between them — which is why the
 result now returns counts and size instead of only a kept-whole note. The same
 caveat applies.
 
+Verbatim-only rules exposed the next loss in a third sample: 41 sessions, 25
+with constraints, 145 entries and about 3.3k tokens between them, up to 817 in
+one session — task steps, facts, one-off feedback quoted whole, a list and its
+translation, 97-token sentences, near-duplicates differing by one word. Three
+structural causes: a verbatim quote cannot be shortened, persist-unresent gave a
+wrongly admitted entry no exit, and nothing made the author classify standing
+against task. Hence the formulated rule with its proof kept beside it, the main
+model's `replaces`, and the size nudge in the digest. The same caveat applies.
+
 The author keeps only information needed for the next decision or action, an
 unresolved uncertainty, or expensive rediscovery. Host/project instructions stay
-in their authoritative sources. Cold notes are the cut's written conclusions and search cues — what was worked
+in their authoritative sources. Archive notes are the cut's written conclusions and search cues — what was worked
 out and why, what was ruled out, what is still unsure — not a second
-working-state copy, and no note body rides in the working state: its archive
-anchor names the latest episode as this cut's conclusions and how to fetch it.
+working-state copy. The latest note's body rides with the working state into the
+next context, headed by its episode id alone: the Title line labels the catalog
+entry, not a conclusion. A pointer alone did not work — across ten sessions the
+latest note was fetched after under a tenth of cuts, while the findings that
+mattered were written there. Older notes wait behind the pointer.
 Gate notices and reminders ask for normal work
 or direct authorship, never a preliminary summary for a compactor that already
 has the data — and they always send the model back to work: they state when the
@@ -371,7 +406,7 @@ parser does not prove semantic completeness.
 
 The normal working-state target is at most about 1,000 estimated tokens;
 `memory.budget` (default 2,000) above it is a ceiling. Count all rendered
-headings, constraints, references, archive anchor, and gap disclosure. A working
+headings, constraints, references, the riding conclusions, and gap disclosure. A working
 state sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail
 beside it; a staged cut applied at its call-time boundary instead names the row
 after it, keeping that newer work live. System instructions, tool schemas, and
@@ -393,16 +428,17 @@ Save the structured checkpoint and its archive note before returning
 `{ summary, metadata: { nextdcp: { version: 2, author: "main" | "compactor", model? } } }`:
 `model` names the stateless model that generated the state, when one did, and
 the record carries it as `generator`. The record also carries `note`, what the
-cut itself found — a state past its target, entries dropped at the cut, a staged
+cut itself found — a compactor-written state past its target (a main-authored
+edit already heard its size at staging), entries dropped at the cut, a staged
 edit left unused, a note reduced. The summary ends with it (`Last cut: …`), so
 the next model hears what a warning row never tells it, and a re-render from the
 record alone reproduces the stored summary byte for byte. OpenCode renders the
 checkpoint wrapper plus whatever `keepID` keeps live. A repeated hook with the
 same committed boundary renders that saved handoff without another model request.
 
-The live handoff contains current work, not an episode directory. One archive
-anchor gives coverage, episode endpoints, and `recall id=catalog` / `recall(query)`.
-Cold notes and old originals are fetched only when needed. Summaries remain lossy;
+The live handoff contains current work and the last cut's conclusions, not an
+episode directory. One pointer gives `recall id=catalog` / `recall(query)`.
+Older notes and old originals are fetched only when needed. Summaries remain lossy;
 recoverability depends on successful archive writes and use of recall.
 
 ## Scheduling: capacity first, preferences second
@@ -472,7 +508,9 @@ capacity check.
   diagnostic-only in `/memory`.
 - **Pause reminders (automatic, tail placement only, mid-round only):** a pause
   is the latest assistant step having at least 60 estimated tokens of visible
-  text, following the model's own previous step rather than a user row, and
+  text, or having applied edits (`edit`, `write`, `multiedit`: what it read went
+  into the files, so a cut now evicts nothing the next step still needs),
+  following the model's own previous step rather than a user row, and
   calling tools (so the round continues) with no newer user row and no
   `question` call pending a human answer. A finished round is left to
   next-prompt scheduling: a due cut runs before the user's next message is
@@ -656,7 +694,8 @@ Heavy tool arguments/results live in call originals. Shell output, activated
 skills, and decoded inline attachment text live in row originals. Dialogue tags
 point there rather than duplicating their bodies. Archive notes are the author's
 written conclusions — the most curated text in the archive — and rank at every
-depth, labeled as summaries. Hidden reasoning is stored with its raw row and
+depth, labeled as summaries, except the latest, which already rides with the
+summary. Hidden reasoning is stored with its raw row and
 rendered at the thinking layer alone, as past reasoning that is unverified and
 not evidence of results. Each step's head is too long and noisy to rank, so it
 is echo; only its settled tail — the shortest suffix estimated at 1,000 tokens,
@@ -668,8 +707,9 @@ evidence runs thin. Tails rank at every depth beside archive notes, below equal
 evidence, labeled, and never merge with the evidence they reason about; a query
 at the thinking layer ranks tails alone. Provider metadata is stored with raw
 rows and never rendered.
-Search indexes archived data, not already visible live history. Recall-output
-echoes are excluded from ranking while retaining fetchable text/page alignment.
+Search indexes archived data, not what is already visible: live history, the
+latest note riding with the summary, and recall-output echoes, which are excluded
+from ranking while retaining fetchable text/page alignment.
 
 BM25 ranks bounded passages, with Unicode-normalized terms and CJK unigrams and
 overlapping bigrams. Prefer compact weighted query coverage, whole/quoted phrases

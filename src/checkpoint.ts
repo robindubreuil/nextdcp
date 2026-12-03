@@ -2,11 +2,11 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, parseHandoff, type Handoff, type HandoffBase, type WorkingMemory } from "./working.ts"
+import { HandoffError, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
-  readonly working?: Partial<WorkingMemory>
+  readonly working?: Partial<Omit<WorkingMemory, "constraints">> & { readonly constraints?: readonly (string | RuleInput)[] }
   readonly retire?: readonly { readonly constraint: string; readonly quote: string }[]
 }
 type Users = Parameters<typeof parseHandoff>[2]
@@ -40,9 +40,9 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   const note = (input.archive ?? "").trim()
   if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED)
   // A first seed needs only the objective: the other fields start empty, and models
-  // habitually omit an empty list.
+  // habitually omit an empty list. A main model's edit may gather standing rules.
   return parseHandoff(JSON.stringify({ archive: note, working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
-    base, users, ids, archived)
+    base, users, ids, archived, true)
 }
 
 /** Hash semantic evidence, not mutable timing, billing or provider bookkeeping.
@@ -87,19 +87,29 @@ export function changedEvidence(before: Evidence, rows: readonly Row[], publicat
   return undefined
 }
 
-const text = { type: "string", minLength: 1 } as const
+// Always-on with the two tool descriptions, this schema stays under 1,000 estimated
+// tokens (test/prompts.test.mjs). The validator names every defect anyway — an empty
+// string, an unknown field — so the schema spends nothing on minLength or on closing
+// nested items; only the top-level objects are closed.
+const text = { type: "string" } as const
 const list = { type: "array", items: text } as const
+const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
     archive: { ...text, description: "Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
       objective: { ...text, description: "One sentence; required without prior state." },
-      constraints: { ...list, description: "Only NEW standing user rules, verbatim; task requirements go in state/next." },
-      state: { ...list, description: "Verified facts. An unsettled approach: UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
+      constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.",
+        items: entry(["rule", "quote"], {
+          rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },
+          quote: { ...text, description: "The user's words that state it (archived messages count)." },
+          replaces: { ...list, description: "Exact standing rules it gathers." },
+        }) },
+      state: { ...list, description: "Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
       next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first." },
-      references: { type: "array", maxItems: 3, description: "Existing episode IDs such as E12, never paths, URLs or call ids.", items: { type: "object", additionalProperties: false, required: ["id", "why"], properties: { id: text, why: text } } },
+      references: { type: "array", maxItems: 3, description: "Episode IDs such as E12, never paths, URLs or call ids.", items: entry(["id", "why"], { id: text, why: text }) },
     } },
-    retire: { type: "array", description: "New-user withdrawal of a standing rule: exact old constraint plus verbatim user quote.",
-      items: { type: "object", additionalProperties: false, required: ["constraint", "quote"], properties: { constraint: text, quote: text } } },
+    retire: { type: "array", description: "New-user withdrawal of a standing rule: exact old rule plus verbatim user quote.",
+      items: entry(["constraint", "quote"], { constraint: text, quote: text }) },
   },
 } as const

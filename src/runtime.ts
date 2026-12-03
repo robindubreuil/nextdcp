@@ -2,9 +2,9 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionCompaction, SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
-import { adoptNative, archiveAnchor, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
+import { adoptNative, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, workingPrompt } from "./prompts.ts"
-import { anchored, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase } from "./working.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -36,14 +36,24 @@ type Memory = ReturnType<typeof resolveMemory>
 /** The working-state target of a main-authored edit, in estimated tokens; the
  *  memory budget above it is a ceiling admission refuses, never a cap it trims. */
 const STATE_TARGET = 1_000
+/** Standing rules alone past this are mostly task steps and restatements: said
+ *  once, in the tool result, where the author can gather them. */
+const RULE_TARGET = 200
 const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
+/** The rule texts of a list that may still hold the bare strings of an older record. */
+const ruleTexts = (rules: readonly (string | Rule)[]): string[] => rules.map((item) => asRule(item).rule)
 /** What an edit became: the merged state's counts and size, each admitted rule
- *  with the text pinned to the user's words, and — past the target — where
- *  reference detail belongs instead of the state. */
-const digest = (handoff: Handoff, size: number, budget: number, previous: readonly string[]): string => {
-  const { state, next, constraints } = handoff.working, admitted = constraints.filter((rule) => !previous.includes(rule)), target = Math.min(STATE_TARGET, budget)
-  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
-    (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "")
+ *  with its proof pinned to the user's words, the standing rules it gathered, and —
+ *  past the target — where reference detail belongs instead of the state. */
+const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[]): string => {
+  const { state, next, constraints } = handoff.working
+  const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule)), target = Math.min(STATE_TARGET, budget)
+  const gathered = [...new Set(handoff.replaced.map((item) => item.by))].map((by) => `${handoff.replaced.filter((item) => item.by === by).map((item) => `"${item.old}"`).join(", ")} → "${by}"`)
+  const weight = tokens(ruleTexts(constraints).join("\n"))
+  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
+    (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
+    (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
+    (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces.` : "")
 }
 /** The cut's size finding for the summary it leaves behind: nothing under the target. */
 const sizeFinding = (size: number, budget: number): string => {
@@ -699,7 +709,7 @@ export function createController(context: Plugin.Context) {
       const context = { through: id, budget: memoryBudget,
         archives: [...new Set([id, ...(existing.through ? [existing.through] : []), ...(existing.working?.references.map((ref) => ref.id) ?? [])])],
         ...(queued ? { queued } : {}) }
-      // The exact episode record the handoff will commit; its anchor must be part of every
+      // The exact episode record the handoff will commit; its note is part of every
       // rendering of the working state, so the byte-identical summary can be re-rendered
       // from durable records alone when a fork boundary hides the native row.
       const episodeFor = (summary: string): Episode => ({
@@ -714,7 +724,7 @@ export function createController(context: Plugin.Context) {
       let chosen: Settled | undefined
       const prior: HandoffBase = existing // a checkpoint's shape already: its working state, or only its constraints
       const settle = (handoff: Handoff, generator?: string): Settled => {
-        const { rendered, size } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episodeFor(handoff.archive)]))
+        const { rendered, size } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
         return { handoff, summary: rendered, size, ...(generator ? { generator } : {}) }
       }
       let author: Checkpoint["author"] = "compactor"
@@ -730,7 +740,7 @@ export function createController(context: Plugin.Context) {
           const stale = changedEvidence(before, rows.filter((row) => within.has(row.id)), proposal.publication, true)
           if (stale) throw new HandoffError(stale)
           const handoff = await parseArchived(event.sessionID, existing,
-            (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, archived))
+            (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, archived, true))
           // Re-judged at the cut under the cut's own limits. The staged edit is a
           // main model's: a drifting note or an oversized state refuses it outright.
           const settled = settle(anchored(handoff))
@@ -767,8 +777,8 @@ export function createController(context: Plugin.Context) {
         // Inline generation already sees the checkpoint and user text. Only a
         // stateless model needs the prior state copied into its prompt. Native
         // fallback may have lost protected rules from its summary: supply those.
-        const prompt = workingPrompt(target ? { ...context, previous: existing.working ?? renderHandoff(existing) }
-          : !existing.working && existing.constraints.length ? { ...context, constraints: existing.constraints } : context, failure)
+        const prompt = workingPrompt(target ? { ...context, previous: existing.working ? { ...existing.working, constraints: ruleTexts(existing.working.constraints) } : renderHandoff(existing) }
+          : !existing.working && existing.constraints.length ? { ...context, constraints: ruleTexts(existing.constraints) } : context, failure)
         const generator = target ? modelLabel(target) : undefined
         try {
           await lifecycle.assertOpen(event.sessionID)
@@ -805,7 +815,7 @@ export function createController(context: Plugin.Context) {
       // warning row never reaches the model: what to shed, what was dropped, and
       // when the staged edit gave way to generation.
       const note = [
-        sizeFinding(size, memoryBudget),
+        author === "compactor" ? sizeFinding(size, memoryBudget) : "",
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
         stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut.` : "",
         reduced ? `The archive note was not in the language of the user's messages; it was reduced to "Title: ${id}".` : "",
@@ -1180,7 +1190,8 @@ export function createController(context: Plugin.Context) {
           const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID))
           if (thinking) documents.push({ ...thinking, episodes: [episode.id] })
           const { title, body } = episodeNote(episode.summary)
-          if (title || body) documents.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
+          // The latest note already rides with the summary: a hit on it would only point back at context in view.
+          if ((title || body) && episode.id !== memory.through) documents.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
             text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
               ...(episode.start === undefined ? {} : { start: episode.start }), ...(episode.end === undefined ? {} : { end: episode.end }) }) })
         }
@@ -1281,8 +1292,7 @@ export function createController(context: Plugin.Context) {
       const existing = await memoryAt(sessionID, rows, checkpoint)
       const handoff = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
         new Set(existing.catalog.keys()), archived)))
-      const episode: Episode = { id: "next", summary: handoff.archive, rowIDs: [] }
-      const { size } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).title, archiveAnchor([...existing.episodes, episode]))
+      const { size } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).body)
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
       if (size > memoryBudget) throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling; ${DETAIL}, then re-send, or send {} for compactor generation`)
