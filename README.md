@@ -610,7 +610,10 @@ relevant verified state, unfinished work, at most three evidence references, and
 the last cut's written conclusions are kept visible. Completed work is archived,
 not appended to the handoff. An
 unproven constraint or retirement, or an unknown reference, is dropped and disclosed — by a
-warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. Inline generation already sees
+warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. One case raises no warning: an
+entry quoting the user's message being admitted as the cut runs is dropped and
+named in the note as waiting for that message, which reaches the next model by
+itself; the next cut holds it as a row and can prove it. Inline generation already sees
 the checkpoint and user text, so its prompt does
 not repeat the prior state or a directory of user-message snippets. A stateless
 compaction model still receives the complete prior state and readable new cut.

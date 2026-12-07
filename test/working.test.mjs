@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, measureWorking, nearDuplicates, parseHandoff, refusedNote, renderWorking } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { questionRow } from "./support/question.ts"
 
@@ -447,6 +447,43 @@ test("a formulated rule is admitted on its proof alone: the user's pinned span a
   const archived = parseHandoff(raw({ working: working({ constraints: [formulated(MODULES, "go modules for every service")] }) }), structured(working()), [], ids,
     [{ id: "old", text: "I want go modules for every service, honestly." }])
   assert.deepEqual(archived.working.constraints, [{ rule: MODULES, quote: "go modules for every service", messageID: "old" }], "an exact span of the archived words")
+})
+
+test("an entry quoting the prompt being admitted is dropped as waiting for that message, never as unproven: it is the user's own words, but no row of the cut yet", () => {
+  const rule = "Always ask before publishing."
+  const queued = "Right. From now on always ask before publishing, and you can drop go modules: vendor everything."
+  const waiting = (kind, value) => ({ ...refusal(kind, value, QUEUED), queued: true })
+  const proposed = raw({ working: working({ constraints: [rule] }) })
+  assert.deepEqual(parseHandoff(proposed, rules, [], ids).refused, [refusal("constraint", rule, UNQUOTED)], "without the prompt it is an ordinary unproven rule")
+  const parsed = parseHandoff(proposed, rules, [], ids, [], false, queued)
+  assert.deepEqual(parsed.refused, [waiting("constraint", rule)])
+  assert.deepEqual(parsed.working.constraints, [stored(MODULES), stored(FORCE), stored(GREEN)], "dropped all the same: nothing is kept on trust")
+  assert.equal(refusedNote(parsed.refused), `constraint "${rule}" (${QUEUED})`, "still named where the next context reads what the cut dropped")
+  assert.equal(needsArchive(parsed), false, "a waiting rule asks for nothing: the archive cannot hold the message it quotes")
+  assert.equal(needsArchive(parseHandoff(proposed, rules, [], ids)), true, "the same rule without the prompt asks for the archive, as any rule the rows do not prove")
+  assert.deepEqual(parseHandoff(proposed, rules, [user("u9", rule)], ids).working.constraints, [stored(MODULES), stored(FORCE), stored(GREEN), stored(rule, "u9")],
+    "once the message is a row of the cut, the same proposal is proven")
+  // A formulated rule is located by its quote and named by its rule.
+  const ask = formulated("Ask before publishing.", "always ask before publishing")
+  const formulatedRule = raw({ working: working({ constraints: [ask] }) })
+  assert.deepEqual(parseHandoff(formulatedRule, rules, [], ids).refused, [refusal("constraint", "Ask before publishing.", UNPROVEN)])
+  assert.deepEqual(parseHandoff(formulatedRule, rules, [], ids, [], false, queued).refused, [waiting("constraint", "Ask before publishing.")])
+  // A quote the prompt does not hold is an ordinary refusal.
+  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: ["Deploy on Fridays."] }) }), rules, [], ids, [], false, queued).refused,
+    [refusal("constraint", "Deploy on Fridays.", UNQUOTED)])
+  // A withdrawal quoting the prompt waits the same way: the rule stays.
+  const retirement = raw({ retiredConstraints: [{ constraint: MODULES, quote: "you can drop go modules" }] })
+  assert.deepEqual(parseHandoff(retirement, rules, [], ids).refused, [refusal("retirement", MODULES, NOT_FOUND)])
+  const held = parseHandoff(retirement, rules, [], ids, [], false, queued)
+  assert.deepEqual(held.refused, [waiting("retirement", MODULES)])
+  assert.deepEqual([held.retiredConstraints, held.working.constraints], [[], [stored(MODULES), stored(FORCE), stored(GREEN)]])
+  // A quote that echoes a standing rule's wording counts only where the user wrote exactly that.
+  const echoRule = formulated("Force pushes need a review first.", "never force-push the main branch")
+  const echoed = raw({ working: working({ constraints: [echoRule] }) })
+  assert.deepEqual(parseHandoff(echoed, rules, [], ids, [], false, "Fine by me: NEVER  force-push the main branch.").refused,
+    [waiting("constraint", "Force pushes need a review first.")], "case and typography folded, as for a row")
+  assert.deepEqual(parseHandoff(echoed, rules, [], ids, [], false, "Fine by me: don't force push main.").refused,
+    [refusal("constraint", "Force pushes need a review first.", `quote not found in a user message: ${ECHO}`)], "a paraphrase of the wording proves nothing, queued or not")
 })
 
 test("gathering standing rules into one is the main model's call alone: a compactor's gather is refused by name and leaves every rule standing", () => {

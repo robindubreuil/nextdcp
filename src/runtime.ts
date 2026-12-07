@@ -766,9 +766,12 @@ export function createController(context: Plugin.Context) {
       const validate = async (result: Handoff, generator?: string) => {
         // A rule the compactor proposed without a new-user quote is dropped, not kept on
         // trust: say so, because a user instruction may be going out of the working state.
-        const lost = result.refused.filter((item) => item.kind === "constraint")
+        // An entry quoting the prompt being admitted (`queued`) is no such loss: the
+        // user's message enters the context beside the summary, and the next cut holds
+        // it as a row. Dropped and noted all the same, never a warning.
+        const lost = result.refused.filter((item) => item.kind === "constraint" && !item.queued)
         if (lost.length) await warnCycle(`The compactor's handoff dropped ${lost.length} proposed constraint${lost.length === 1 ? "" : "s"}: ${refusedNote(lost)}. Standing rules are unchanged.`)
-        const unretired = result.refused.filter((item) => item.kind === "retirement")
+        const unretired = result.refused.filter((item) => item.kind === "retirement" && !item.queued)
         if (unretired.length) await warnCycle(`The compactor's handoff proposed ${unretired.length} retirement${unretired.length === 1 ? "" : "s"} without proof: ${refusedNote(unretired)}. Standing rules are unchanged.`)
         const settled = settle(result, generator)
         // Either defect leaves a valid state: keep it, and spend the repair on the defect.
@@ -798,7 +801,7 @@ export function createController(context: Plugin.Context) {
           } else raw = (await ctx.session.generate({ sessionID: event.sessionID, prompt }, { signal: lifecycle.signal(event.sessionID) })).text
           await lifecycle.assertOpen(event.sessionID)
           await validate(await parseArchived(event.sessionID, existing,
-            (archived) => parseHandoff(raw, prior, transcriptRows, ids, archived)), generator)
+            (archived) => parseHandoff(raw, prior, transcriptRows, ids, archived, false, queued ?? "")), generator)
           break
         } catch (error) {
           await lifecycle.assertOpen(event.sessionID)

@@ -60,18 +60,33 @@ export type Handoff = {
    *  loses only its note. */
   readonly drift?: true
 }
-export type Refused = { readonly kind: "constraint" | "reference" | "retirement"; readonly value: string; readonly reason: string }
+export type Refused = { readonly kind: "constraint" | "reference" | "retirement"; readonly value: string; readonly reason: string
+  /** The entry quotes the prompt whose admission this cut precedes: the user's own
+   *  words, but no row of this cut, so no proof yet. Dropped like any refusal, with
+   *  nothing to alarm: the next cut holds that message as a row and proves it. */
+  readonly queued?: true }
 /** The report as one sentence fragment: each dropped entry, and why. */
 export const refusedNote = (refused: readonly Refused[]): string =>
   refused.map((item) => `${item.kind} "${item.value}" (${item.reason})`).join("; ")
+/** Why an entry quoting the prompt being admitted is dropped: that message is no
+ *  row of this cut. Nothing alarms — the next cut holds it as a row. */
+export const QUEUED = "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it"
+/** Whether a quote the cut's rows do not hold is in the prompt whose admission this
+ *  cut precedes: `admitting`, one source with no row of its own. The user's own
+ *  words, yet no proof here, so what quotes them is dropped without alarm, for the
+ *  next cut to prove. As in the corpus, a quote that echoes a standing rule's
+ *  wording counts only where the user wrote exactly that. */
+const inQueued = (admitting: readonly UserSource[], quote: string, echoes: boolean): boolean => !!matchSource(admitting, quote, undefined, !echoes)
 /** The language refusal, named: carried verbatim into a main model's answer. */
 export const LANGUAGE_FAILURE = "Archive note must stay in the language of the user's messages: no user message is CJK prose, but the note mostly is"
 /** Why a quote that copies a rule's wording is refused: it is the author's
  *  memory of the rule, not the user's words, so it proves nothing. */
 const ECHO = "it repeats a standing rule's wording — quote the user's own words"
 /** Whether a handoff asks for the archive before its verdict stands: a rule it
- *  could not prove, or a note whose language no recorded user message supports. */
-export const needsArchive = (handoff: Handoff): boolean => handoff.drift === true || handoff.refused.some((item) => item.kind === "constraint")
+ *  could not prove, or a note whose language no recorded user message supports.
+ *  A waiting rule asks for nothing: the message it quotes is no row, so the
+ *  archive cannot hold it. */
+export const needsArchive = (handoff: Handoff): boolean => handoff.drift === true || handoff.refused.some((item) => item.kind === "constraint" && !item.queued)
 /** A main model's edit, or a staged one re-judged at the cut, is refused for a
  *  drifting note: its author is in the loop and can write the note again. The
  *  compactor loop never sees this refusal — it repairs, then salvages. */
@@ -250,12 +265,15 @@ const nearRules = (name: string, rules: readonly Rule[]): Rule[] => {
  *  with its quote pinned to the exact source span. The rule named is resolved
  *  like a gather's target and recorded by its standing text. A retirement that
  *  fails any test is refused and named, never fatal: the rule stays, and the
- *  author hears why. */
-function shellRetirements(items: readonly unknown[], previous: readonly (string | Rule)[], users: readonly UserSource[], refused: Refused[]): Retirement[] {
+ *  author hears why. `admitting` is the prompt whose admission this cut precedes:
+ *  a retirement quoting it is dropped like any other, but as waiting for that
+ *  message, not as unproven. */
+function shellRetirements(items: readonly unknown[], previous: readonly (string | Rule)[], users: readonly UserSource[], refused: Refused[],
+  admitting: readonly UserSource[] = []): Retirement[] {
   const standing = previous.map(asRule), retired = new Set<string>(), withdrawals: Retirement[] = []
   for (const item of items) {
     const value = object(item) && text(item.constraint) ? item.constraint : JSON.stringify(item) ?? String(item)
-    const refuse = (reason: string) => refused.push({ kind: "retirement", value, reason })
+    const refuse = (reason: string, queued = false) => { refused.push({ kind: "retirement", value, reason, ...(queued ? { queued: true } : {}) }) }
     if (!object(item) || !keys(item, ["constraint", "messageID", "quote"]) || !text(item.constraint) || !text(item.quote) ||
         item.messageID !== undefined && !text(item.messageID)) { refuse("malformed: {constraint, quote} strings, quote non-empty, optional messageID"); continue }
     const { constraint, quote, messageID } = item
@@ -267,7 +285,7 @@ function shellRetirements(items: readonly unknown[], previous: readonly (string 
     if (retired.has(found.rule)) { refuse("retired more than once in this handoff"); continue }
     // A quote that repeats a rule's wording is the author's memory, not proof of a withdrawal: it counts only where the user wrote it.
     const echoes = echoesRule(quote, wordingsOf(standing)), user = matchSource(users, quote, messageID, !echoes)
-    if (!user) { refuse(`quote not found in a user message of this cut${echoes ? `: ${ECHO}` : ""}`); continue }
+    if (!user) { const waiting = inQueued(admitting, quote, echoes); refuse(waiting ? QUEUED : `quote not found in a user message of this cut${echoes ? `: ${ECHO}` : ""}`, waiting); continue }
     retired.add(found.rule)
     withdrawals.push({ constraint: found.rule, messageID: user.id, quote: user.text })
   }
@@ -410,10 +428,12 @@ const onlyRules = (key: string, rules: readonly string[]): boolean =>
  *  words other than the proof that proved the gathered rule. A quote that
  *  repeats a standing rule's wording is the author's memory, not the user's
  *  words: it counts only where the user wrote exactly that. Anything unprovable
- *  is refused and named, never fatal. A source older than the cut keeps a rule
- *  reachable after its message left the context; the cut's own rows still win
- *  when both match. */
-const mergeConstraints = (previous: readonly (string | Rule)[], retired: ReadonlySet<string>, next: readonly (string | RuleInput)[], corpus: readonly UserSource[], refused: Refused[], replace = false):
+ *  is refused and named, never fatal; what quotes the prompt being admitted
+ *  (`admitting`) is refused as waiting for that message, not as unproven. A
+ *  source older than the cut keeps a rule reachable after its message left the
+ *  context; the cut's own rows still win when both match. */
+const mergeConstraints = (previous: readonly (string | Rule)[], retired: ReadonlySet<string>, next: readonly (string | RuleInput)[], corpus: readonly UserSource[], refused: Refused[], replace = false,
+  admitting: readonly UserSource[] = []):
   { readonly rules: Rule[]; readonly replaced: Replacement[]; readonly resent: Resent[] } => {
   const standing = previous.map(asRule).filter((item) => !retired.has(item.rule)), replaced: Replacement[] = [], resent: Resent[] = []
   const gone = [...retired].map(foldKey)
@@ -426,6 +446,13 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
   const locate = (quote: string): UserSource | undefined => matchSource(corpus, quote, undefined, !echo(quote))
   const again = (rule: string, olds: readonly Rule[]) => { for (const old of olds) resent.push({ rule, standing: old.rule }) }
   const retiredAgain = (value: string) => refused.push({ kind: "constraint", value, reason: "retired in this handoff, so not kept" })
+  /** A rule no user row proves: refused with `reason` — unless its quote is in the message being
+   *  admitted, the user's own words on their way in: dropped all the same, but as waiting for that
+   *  message, never as an alarm. */
+  const unproven = (value: string, quote: string | undefined, reason: string): Refused => {
+    const waiting = quote !== undefined && inQueued(admitting, quote, echo(quote))
+    return { kind: "constraint", value, reason: waiting ? QUEUED : reason, ...(waiting ? { queued: true } : {}) }
+  }
   for (const item of next) {
     if (typeof item === "string") {
       const source = locate(item), key = foldKey(source?.text ?? item)
@@ -434,7 +461,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
       const matches = standing.filter((one) => reSends(key, one, source))
       if (matches.length) { again(item, matches); continue }
       if (source) standing.push({ rule: source.text, quote: source.text, messageID: source.id })
-      else refused.push({ kind: "constraint", value: item, reason: echo(item) ? `not a quote from a user message: ${ECHO}` : "not a quote from a user message, and no standing rule matches it" })
+      else refused.push(unproven(item, item, echo(item) ? `not a quote from a user message: ${ECHO}` : "not a quote from a user message, and no standing rule matches it"))
       continue
     }
     const rule = item.rule.trim(), olds = [...new Set(item.replaces ?? [])]
@@ -469,7 +496,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
     // A restatement or a merge of several is its own proof: no message, the rule its own quote.
     const said = own ? { text: rule, id: "" } : quote
     if (!said) {
-      refused.push({ kind: "constraint", value: item.rule, reason: item.quote === undefined ? "no quote: send the user's words that state the rule" : `quote not found in a user message${echo(item.quote) ? `: ${ECHO}` : ""}` })
+      refused.push(unproven(item.rule, item.quote, item.quote === undefined ? "no quote: send the user's words that state the rule" : `quote not found in a user message${echo(item.quote) ? `: ${ECHO}` : ""}`))
       continue
     }
     const by = kept?.rule ?? rule, sources = unique([...(kept?.sources ?? []), ...moved.flatMap(proofs)]), texts = moved.map((old) => old.rule)
@@ -489,8 +516,11 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
  *  `archived` are the user sources recorded along the checkpoint chain: they
  *  locate new rules and anchor the note's language, never retirements, which
  *  need a message newer than the cut. `replace` lets a main-authored edit gather
- *  standing rules; a generated handoff never does. */
-export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = [], replace = false): Handoff {
+ *  standing rules; a generated handoff never does. `queued` is the prompt whose
+ *  admission this cut precedes, when a deferred marker was resumed: it is no row
+ *  of this cut and proves nothing here, but an entry quoting it is the user's
+ *  own message on its way in — refused as waiting for it, never as an alarm. */
+export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = [], replace = false, queued = ""): Handoff {
   const value = parseShell(raw)
   const problems = fieldProblems(value.working)
   if (problems.length) throw new HandoffError(`Handoff has an invalid handoff schema: ${problems.join("; ")}`)
@@ -498,9 +528,10 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const objective = fields.objective ?? prior?.objective
   if (objective === undefined) throw new HandoffError("Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it")
   const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []
+  const admitting: UserSource[] = queued ? [{ id: "", text: queued }] : []
   const { archive, drift } = shellArchive(value.archive, [...archived, ...users])
   const priorRules = base?.working?.constraints ?? base?.constraints ?? []
-  const withdrawn = shellRetirements(value.retiredConstraints, priorRules, users, refused)
+  const withdrawn = shellRetirements(value.retiredConstraints, priorRules, users, refused, admitting)
   const earlier = base?.retired ?? [], retiredConstraints = [...earlier, ...withdrawn]
   // At most three references survive, and only to episodes that exist: an invented
   // id is dropped and named rather than failing an otherwise valid handoff.
@@ -510,7 +541,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     if (references.length === 3) { refused.push({ kind: "reference", value: ref.id, reason: "beyond the three references kept" }); continue }
     references.push(ref)
   }
-  const { rules, replaced, resent } = mergeConstraints(priorRules, new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused, replace)
+  const { rules, replaced, resent } = mergeConstraints(priorRules, new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused, replace, admitting)
   const working: WorkingMemory = {
     objective,
     constraints: rules,

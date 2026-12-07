@@ -3634,16 +3634,70 @@ test("native fallback's protected constraints reach inline generation without co
 test("a queued relevance hint cannot authorize a new standing constraint", async () => {
   const h = harness({ idle: 1 })
   const constraint = "Always ask before publishing."
+  const proposing = { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: [constraint] } }
   h.state.rows = [user("u1", "finished this task")]
   await idle(h)
   await h.controller.onPrompt({ ...prompt(), prompt: { text: constraint, files: [] } })
-  h.state.queue = [{ ...h.state.handoff, working: { ...h.state.handoff.working, constraints: [constraint] } }]
+  h.state.queue = [proposing]
   const result = await compactRows(h, [user("u1", "finished this task"), running("c1")])
   assert.equal(h.state.prompts.length, 1, "the queued text is not an admitted user source: the unproven rule is dropped, not repaired")
-  assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\./)
-  assert.doesNotMatch(stateOf(result.summary), /Always ask before publishing/)
-  assert.match(result.summary, /\n\nLast cut: Dropped at the cut: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)\.$/, "the next model hears what the cut dropped")
   assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [])
+  assert.doesNotMatch(stateOf(result.summary), /Always ask before publishing/)
+  assert.match(result.summary, /\n\nLast cut: Dropped at the cut: constraint "Always ask before publishing\." \(its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it\)\.$/,
+    "the next model hears what the cut dropped, and that the user's own message is on its way in")
+  assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "a rule quoting the prompt being admitted raises no alarm: that message reaches the next context itself")
+  assert.equal(h.state.warnings.length, 0, "and no toast")
+  h.state.queue = [proposing]
+  await h.controller.onCompactionFinished("s")
+  await compactRows(h, [completed("c1", result), user("u2", constraint), running("c2")])
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(constraint, "u2")], "the next cut holds that message as a row and proves the same proposal")
+  assert.equal(h.state.warnings.length, 0)
+})
+
+test("a handoff quoting the prompt being admitted alarms only for what that prompt does not explain", async (t) => {
+  t.mock.method(console, "warn", () => {})
+  const h = harness({ idle: 1 })
+  await h.controller.registerModels() // As install() does: without it no toast can reach a client.
+  const pin = "Never change a component pin assignment on your own; propose it instead."
+  const jumpers = "Avoid jumpers as much as possible; change the interconnect if necessary; find the right balance, the absolute best approach, make it truly perfect."
+  const firmware = "Carry pin-assignment changes unattended only when they change nothing on firmware, such as the MCU."
+  const echoed = "Avoid jumpers as much as possible; change the interconnect if necessary; find the best balance."
+  const withdrawal = `From now on: ${firmware}`
+  const words = "carry pin-assignment changes unattended only when they change nothing on firmware"
+  h.state.queue = [{ ...h.state.handoff, working: { ...h.state.handoff.working, constraints: [pin, jumpers] } }]
+  const first = await compactRows(h, [user("u0", pin), user("u1", jumpers), running("c0")])
+  assert.deepEqual((await h.store.getCheckpoint("c0")).working.constraints, [stored(pin, "u0"), stored(jumpers, "u1")])
+  await h.controller.onCompactionFinished("s")
+  h.state.rows = [completed("c0", first), user("u2", "The schematic is updated.")]
+  await idle(h)
+  await h.controller.onPrompt({ ...prompt(), prompt: { text: `${withdrawal} Understood?`, files: [] } })
+  assert.equal(h.state.compact, 1, "the marker is admitted before the queued message")
+  // What a compactor makes of that prompt: the pin rule withdrawn and replaced, both proven by words
+  // no row holds yet, and a standing rule sent again in its own wording.
+  const quoting = { retiredConstraints: [{ constraint: pin, quote: withdrawal }], constraints: [{ rule: firmware, quote: words }] }
+  const echo = { rule: echoed, quote: "Avoid jumpers as much as possible, change the interconnect if necessary, find the best balance." }
+  h.state.queue = [{ ...h.state.handoff, retiredConstraints: quoting.retiredConstraints, working: { ...h.state.handoff.working, constraints: [...quoting.constraints, echo] } }]
+  const result = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(h.state.prompts.length, 2, "an entry waiting for its message is no failure, so there is no repair")
+  const waiting = "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it"
+  const echoedWhy = "quote not found in a user message: it repeats a standing rule's wording — quote the user's own words"
+  const dropped = result.summary.split("\n").find((line) => line.startsWith("Last cut: Dropped at the cut: "))
+  assert.equal(dropped, `Last cut: Dropped at the cut: retirement "${pin}" (${waiting}); constraint "${firmware}" (${waiting}); constraint "${echoed}" (${echoedWhy}).`,
+    "the next model hears of every dropped entry, each with its reason")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [stored(pin, "u0"), stored(jumpers, "u1")], "nothing is kept on the prompt alone: the pin rule stands, the new one waits")
+  assert.deepEqual(h.state.warnings.map((item) => item.data.message), [
+    `The compactor's handoff dropped 1 proposed constraint: constraint "${echoed}" (quote not found in a user message: it repeats a standing rule's wording — quote the user's own words). Standing rules are unchanged.`,
+  ], "one toast, for the echo alone: no alarm for the user's own message on its way in")
+  assert.equal(await h.storage.get("sessions/s/model/warning"), h.state.warnings[0].data.message)
+  // Admitted as a row, the same words prove both entries at the next cut. A quote is a locator: found loosely
+  // (the author lower-cased "Carry"), it pins the user's whole sentence, never the author's wording.
+  await h.controller.onCompactionFinished("s")
+  h.state.queue = [{ ...h.state.handoff, retiredConstraints: quoting.retiredConstraints, working: { ...h.state.handoff.working, constraints: quoting.constraints } }]
+  await compactRows(h, [completed("c1", result), user("u3", `${withdrawal} Understood?`), running("c2")])
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints,
+    [stored(jumpers, "u1"), { rule: firmware, quote: withdrawal, messageID: "u3" }])
+  assert.deepEqual((await h.store.getCheckpoint("c2")).retiredConstraints, [{ constraint: pin, messageID: "u3", quote: withdrawal }])
+  assert.equal(h.state.warnings.length, 1, "the proven entries raise nothing")
 })
 
 test("the next build rechecks complete capacity before honoring an already-held round", async () => {

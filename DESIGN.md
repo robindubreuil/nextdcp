@@ -366,7 +366,13 @@ Refusals are disclosed where they happen: a main edit reports them in its tool
 result (`Dropped from the edit: …`); a compactor handoff by a warning and by the
 cut's note in the summary it leaves behind (`Last cut: Dropped at the cut: …`),
 because a user instruction may be leaving the working state and a warning row
-never reaches the model. The live session database that motivated per-item judgement held 198
+never reaches the model. An entry whose quote is in the prompt being admitted is
+the one exception: `queued` is the prompt that resumed the deferred marker, the
+same text the compactor was shown as `Data.queued`, and no row of this cut.
+Such an entry is dropped and named in the cut's note as waiting for that
+message, with no warning, because the user's own words reach the next model by
+themselves; the next cut holds that message as a row and proves the same
+proposal. The live session database that motivated per-item judgement held 198
 `checkpoint_now` calls over ten days, 92 of them refused whole: 48 for a
 constraint entry that was not a quote from new user text — in those calls 226 of
 the 325 entries were re-sends of standing rules, 83 of them cut down or merged,
