@@ -86,14 +86,15 @@ export async function linkBin(uri, env = process.env, platform = process.platfor
   try { status = await lstat(link); } catch (error) { if (error.code !== "ENOENT") throw error; }
   const managed = status !== null && status.isSymbolicLink() &&
     resolve(dirname(link), await readlink(link)).startsWith(releases + sep);
-  if (!existsSync(join(fileURLToPath(parsed), "cli.js"))) {
+  const launcher = join(fileURLToPath(parsed), "bin", "ocq.mjs");
+  if (!existsSync(launcher)) {
     if (managed) { await rm(link); return { action: "removed", path: link }; }
     return null;
   }
   if (status === null) await mkdir(dirname(link), { recursive: true });
   else if (!managed) return null;
   else await rm(link);
-  await symlink(join(fileURLToPath(parsed), "cli.js"), link);
+  await symlink(launcher, link);
   return { action: "linked", path: link };
 }
 

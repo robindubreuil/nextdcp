@@ -1,25 +1,22 @@
 {
   "name": "nextdcp",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Bounded task-focused working memory and archived recall for OpenCode V2",
   "type": "module",
   "bin": {
-    "ocq": "dist/cli.js"
+    "ocq": "bin/ocq.mjs"
   },
   "exports": {
-    ".": "./dist/index.js",
-    "./tui": "./dist/tui.js"
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts"
   },
   "files": [
-    "dist",
     "src",
+    "bin",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "esbuild src/index.ts src/tui.ts src/cli.ts --bundle --platform=node --format=esm --target=es2023 --external:@opencode/plugin --external:@opencode/plugin/tui --external:@opentui/core --outdir=dist",
-    "prepack": "npm run build",
-    "pretest": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.mjs\"",
     "prerelease:local": "npm run typecheck && npm test",
@@ -29,7 +26,7 @@
     "install:local": "node scripts/install.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18"
   },
   "repository": {
     "type": "git",
@@ -43,11 +40,18 @@
     "@opencode/plugin": ">=2.3.2 <3",
     "@opentui/core": ">=0.8.4 <1"
   },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    },
+    "@opentui/core": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@opencode/plugin": "2.3.2",
     "@opentui/core": "0.8.4",
     "@types/node": "26.6.6",
-    "esbuild": "0.28.2",
     "typescript": "7.0.2"
   },
   "license": "MIT"

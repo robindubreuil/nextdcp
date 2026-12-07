@@ -32,15 +32,19 @@ const TYPO: Record<string, string> = {
 }
 
 /** Fold typography and collapse each whitespace run to one space (dropped at the
- *  edges), recording the [start, end) source span behind every folded character. */
-function fold(text: string): { readonly chars: string; readonly spans: readonly (readonly [number, number])[] } {
+ *  edges), recording the [start, end) source span behind every folded character.
+ *  Case folds too, but only on request: a loosely located quote pins the user's
+ *  whole sentence, which already ignores case, while a strict one has no
+ *  looser step behind it and must not miss the user's words over a capital. */
+function fold(text: string, caseFold: boolean): { readonly chars: string; readonly spans: readonly (readonly [number, number])[] } {
   let chars = ""
   const spans: (readonly [number, number])[] = []
   for (let at = 0; at < text.length;) {
     const run = /\s/.test(text[at])
     let end = at + 1
     while (run && end < text.length && /\s/.test(text[end])) end++
-    const folded = run ? chars === "" ? "" : " " : TYPO[text[at]] ?? text[at]
+    const char = TYPO[text[at]] ?? text[at], lower = char.toLowerCase()
+    const folded = run ? chars === "" ? "" : " " : caseFold && lower.length === 1 ? lower : char
     for (const char of folded) { chars += char; spans.push([at, end]) }
     at = end
   }
@@ -51,8 +55,11 @@ function fold(text: string): { readonly chars: string; readonly spans: readonly 
  *  user source — an exact substring first, then a whitespace/typography-folded
  *  match, then the author's words located loosely in the user's sentence — and
  *  return the source's own text as the pinned quote. The latest matching source
- *  wins; messageID restricts resolution to one durable row or question call. */
-export function matchSource(sources: readonly UserSource[], quote: string, messageID?: string): UserSource | undefined {
+ *  wins; messageID restricts resolution to one durable row or question call.
+ *  With `loose` off the folded match is the last step and also folds case: a
+ *  quote that may be a rule's own wording counts only where the user wrote
+ *  exactly that. */
+export function matchSource(sources: readonly UserSource[], quote: string, messageID?: string, loose = true): UserSource | undefined {
   const locator = quote.trim()
   if (!locator) return undefined
   const inScope = (source: UserSource) => messageID === undefined || source.id === messageID
@@ -62,16 +69,16 @@ export function matchSource(sources: readonly UserSource[], quote: string, messa
     const exact = source.text.indexOf(quote)
     if (exact >= 0) return { id: source.id, text: source.text.slice(exact, exact + quote.length) }
   }
-  const pattern = fold(locator)
+  const pattern = fold(locator, !loose)
   for (let at = sources.length - 1; at >= 0; at--) {
     const source = sources[at]
     if (!inScope(source)) continue
-    const body = fold(source.text)
+    const body = fold(source.text, !loose)
     const hit = body.chars.indexOf(pattern.chars)
     if (hit >= 0) return { id: source.id, text: source.text.slice(body.spans[hit][0], body.spans[hit + pattern.chars.length - 1][1]) }
   }
   const words = wordsOf(locator).text
-  if (!words.length) return undefined
+  if (!loose || !words.length) return undefined
   for (let at = sources.length - 1; at >= 0; at--) {
     const source = sources[at]
     if (inScope(source)) {
@@ -80,6 +87,26 @@ export function matchSource(sources: readonly UserSource[], quote: string, messa
     }
   }
   return undefined
+}
+
+const counted = (words: readonly string[]) => words.reduce((times, word) => times.set(word, (times.get(word) ?? 0) + 1), new Map<string, number>())
+
+/** Whether a quote repeats a standing rule's wording: at least four fifths of
+ *  its words, counted as a multiset, are the words of ONE rule. Such a quote is
+ *  the author's memory of the rule rather than the user's words, so it must not
+ *  locate loosely — a loose hit would pin an unrelated user sentence as proof.
+ *  It counts only where the user wrote exactly that (matchSource with `loose`
+ *  off). */
+export function echoesRule(quote: string, rules: readonly string[]): boolean {
+  const words = wordsOf(quote).text
+  if (!words.length) return false
+  const times = counted(words)
+  return rules.some((rule) => {
+    const inside = counted(wordsOf(rule).text)
+    let common = 0
+    for (const [word, n] of times) common += Math.min(n, inside.get(word) ?? 0)
+    return common * 5 >= words.length * 4
+  })
 }
 
 type Words = { readonly text: readonly string[]; readonly spans: readonly (readonly [number, number])[] }

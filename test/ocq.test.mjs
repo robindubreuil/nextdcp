@@ -2,15 +2,15 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
 
-const [major, minor] = process.versions.node.split(".").map(Number)
-const skip = major > 22 || (major === 22 && minor >= 13) ? false : "node:sqlite needs Node >= 22.13"
-const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url))
+const CLI = fileURLToPath(new URL("../bin/ocq.mjs", import.meta.url))
+/** Runs a program under a Node that reports 22.17.0: one release under the package's floor. */
+const OLDER_NODE = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "versions", { value: { ...process.versions, node: "22.17.0" } })')}`
 
 // Tool parts as the host stores them. The fixture inserts these strings
 // verbatim and the assertions parse them back, so no test restates a part.
@@ -135,6 +135,7 @@ const spawn = (db, env, args) => {
   const base = { ...process.env }
   delete base.OPENCODE_SESSION_ID
   const result = spawnSync(process.execPath, [CLI, "--db", db, ...args], { encoding: "utf8", env: { ...base, ...env } })
+  assert.doesNotMatch(result.stderr, /\(node:\d+\) \w+Warning/, "stderr carries ocq's own words only, never a notice from Node")
   return { status: result.status, out: result.stdout, err: result.stderr }
 }
 const run = (db, ...args) => spawn(db, {}, args)
@@ -156,7 +157,7 @@ const lines = (out) => {
 const cells = (line) => line.trim().split(/\s{2,}/)
 const json = (db, ...args) => JSON.parse(run(db, ...args, "--json", "--all").out)
 
-test("sessions lists, sorts, greps and truncates", { skip }, async (t) => {
+test("sessions lists, sorts, greps and truncates", async (t) => {
   const { db } = await fixture(t)
   const byDate = run(db, "sessions", "--all")
   assert.equal(byDate.status, 0)
@@ -174,7 +175,7 @@ test("sessions lists, sorts, greps and truncates", { skip }, async (t) => {
   assert.equal(truncated.out.trim().split("\n").length, 3, "header plus two rows")
 })
 
-test("sessions --json exposes raw column values", { skip }, async (t) => {
+test("sessions --json exposes raw column values", async (t) => {
   const { db } = await fixture(t)
   const rows = JSON.parse(run(db, "sessions", "--json", "--all").out)
   assert.equal(rows.length, 5)
@@ -189,7 +190,7 @@ test("sessions --json exposes raw column values", { skip }, async (t) => {
   assert.equal(empty.tokens.total, 0)
 })
 
-test("sessions --tool lists the sessions that called a tool, counted across both storage eras", { skip }, async (t) => {
+test("sessions --tool lists the sessions that called a tool, counted across both storage eras", async (t) => {
   const { db } = await fixture(t)
   const table = lines(run(db, "sessions", "--tool", "read", "--all").out)
   assert.match(table[0], /^ID\s+TITLE\s+MSGS\s+CALLS\s+IN\s+OUT\s+RSN\s+RD\s+COST\s+UPDATED$/)
@@ -206,7 +207,7 @@ test("sessions --tool lists the sessions that called a tool, counted across both
   assert.ok(json(db, "sessions").every((row) => !("calls" in row)), "no calls field without --tool")
 })
 
-test("messages filter, meter and time exactly as the plugin would", { skip }, async (t) => {
+test("messages filter, meter and time exactly as the plugin would", async (t) => {
   const { db } = await fixture(t)
   const all = run(db, "messages", "alpha-one", "--all")
   assert.equal(all.status, 0)
@@ -237,7 +238,7 @@ test("messages filter, meter and time exactly as the plugin would", { skip }, as
   assert.deepEqual(beta.map((row) => row.preview), ["legacy question", "legacy body [read,edit]", "done [read]"])
 })
 
-test("show renders re-attached parts, clips, and prints raw JSON on demand", { skip }, async (t) => {
+test("show renders re-attached parts, clips, and prints raw JSON on demand", async (t) => {
   const { db } = await fixture(t)
   const last = run(db, "show", "alpha-one")
   assert.equal(last.status, 0)
@@ -275,7 +276,7 @@ test("show renders re-attached parts, clips, and prints raw JSON on demand", { s
   assert.match(run(db, "show", "beta").out, /#1 tool read \(completed\)\n {2}in:  \{"path":"c\.ts"\}\n {2}out: c body/, "latest message")
 })
 
-test("session references resolve by id, prefix and slug, or name the ambiguity", { skip }, async (t) => {
+test("session references resolve by id, prefix and slug, or name the ambiguity", async (t) => {
   const { db } = await fixture(t)
   assert.equal(run(db, "messages", "ses_alpha0001", "--all").status, 0)
   assert.equal(run(db, "messages", "alpha-one", "--all").out.trim().split("\n").length, 4, "exact slug")
@@ -298,7 +299,7 @@ test("session references resolve by id, prefix and slug, or name the ambiguity",
   }
 })
 
-test("calls list a session's tool calls across both storage eras, filtered in SQL", { skip }, async (t) => {
+test("calls list a session's tool calls across both storage eras, filtered in SQL", async (t) => {
   const { db } = await fixture(t)
   // ses_beta0002 spans the split: an inline call and an edit, then a session_part call.
   const table = lines(run(db, "calls", "beta-two", "--all").out)
@@ -339,7 +340,7 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   assert.deepEqual(json(db, "calls", "empty"), [])
 })
 
-test("cuts name who authored every compaction row", { skip }, async (t) => {
+test("cuts name who authored every compaction row", async (t) => {
   const { db } = await fixture(t)
   const table = lines(run(db, "cuts", "cut-four", "--all").out)
   assert.match(table[0], /^SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+SUMMARY\s+TIME$/)
@@ -373,7 +374,7 @@ test("cuts name who authored every compaction row", { skip }, async (t) => {
   assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "cuts", "--json", "--all").out).map((cut) => cut.seq), [1], "the own session, when no reference is given")
 })
 
-test("state reads the checkpoint chain, the latest working state and every warning", { skip }, async (t) => {
+test("state reads the checkpoint chain, the latest working state and every warning", async (t) => {
   const { db } = await fixture(t)
   const state = run(db, "state", "cut-four")
   assert.equal(state.status, 0)
@@ -410,7 +411,7 @@ test("state reads the checkpoint chain, the latest working state and every warni
   assert.deepEqual(JSON.parse(own(db, "ses_beta0002", "state", "--json").out).map((entry) => entry.head), [null], "the own session, when no reference is given")
 })
 
-test("the database is only ever read, and bad invocations fail loudly", { skip }, async (t) => {
+test("the database is only ever read, and bad invocations fail loudly", async (t) => {
   const { root, db } = await fixture(t)
   const before = createHash("sha256").update(await readFile(db)).digest("hex")
   for (const args of [
@@ -448,4 +449,27 @@ test("the database is only ever read, and bad invocations fail loudly", { skip }
   assert.match(run(db, "show", "alpha-one", "abc").err, /seq must be a non-negative integer/)
   assert.equal(run(db, "--help").status, 0)
   assert.ok(!existsSync(join(root, "missing.db")), "failures never create the database")
+})
+
+test("ocq runs from an installed package, where Node itself refuses to strip TypeScript", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "nextdcp-ocq-install-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const checkout = fileURLToPath(new URL("../", import.meta.url))
+  const installed = join(root, "node_modules", "nextdcp")
+  await cp(join(checkout, "src"), join(installed, "src"), { recursive: true })
+  await cp(join(checkout, "bin"), join(installed, "bin"), { recursive: true })
+  const bare = spawnSync(process.execPath, [join(installed, "src", "cli.ts"), "--help"], { encoding: "utf8" })
+  assert.notEqual(bare.status, 0, "the package's sources alone do not run from under node_modules")
+  assert.match(bare.stderr, /ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/)
+  const help = spawnSync(process.execPath, [join(installed, "bin", "ocq.mjs"), "--help"], { encoding: "utf8" })
+  assert.equal(help.status, 0)
+  assert.match(help.stdout, /usage:/)
+  assert.equal(help.stderr, "")
+})
+
+test("ocq turns a Node under 22.18 away before it loads a source", () => {
+  const refused = spawnSync(process.execPath, ["--import", OLDER_NODE, CLI, "--help"], { encoding: "utf8" })
+  assert.equal(refused.status, 1)
+  assert.equal(refused.stderr, "ocq: needs Node >= 22.18; this is Node 22.17.0.\n")
+  assert.equal(refused.stdout, "")
 })

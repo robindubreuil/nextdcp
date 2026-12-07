@@ -100,9 +100,9 @@ export const CHECKPOINT_INPUT = {
     working: { type: "object", additionalProperties: false, properties: {
       objective: { ...text, description: "One sentence; required without prior state." },
       constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.",
-        items: entry(["rule", "quote"], {
+        items: entry(["rule"], {
           rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },
-          quote: { ...text, description: "The user's words that state it (archived messages count)." },
+          quote: { ...text, description: "The user's words that state it (archived messages count); merging several rules needs none." },
           replaces: { ...list, description: "Exact standing rules it gathers." },
         }) },
       state: { ...list, description: "Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },

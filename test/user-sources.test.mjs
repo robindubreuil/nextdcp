@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { matchSource, questionSource, userSources } from "../src/user-sources.ts"
+import { echoesRule, matchSource, questionSource, userSources } from "../src/user-sources.ts"
 import { questionRow } from "./support/question.ts"
 
 test("human sources include user text and separate completed question answers with durable call IDs", () => {
@@ -58,6 +58,28 @@ test("quotes are locators: the resolved span is the source's own text, not the a
   assert.equal(matchSource(users, 'Keep the "plugin" safe- always.', "nobody"), undefined, "an out-of-scope source stays silent")
   assert.equal(matchSource(users, "Keep the plugin safe at all times."), undefined, "a paraphrase with foreign words has no span")
   assert.equal(matchSource(users, "  \t "), undefined, "an empty locator resolves nothing")
+})
+
+test("strict location folds case and stops at the folded match: a quote that may echo a rule's wording still finds the user's words over a capital, and nothing looser", () => {
+  const users = [{ id: "u1", text: "Please KEEP the build green." }]
+  assert.deepEqual(matchSource(users, "keep the build green", undefined, false), { id: "u1", text: "KEEP the build green" }, "the user's capitals are pinned, not the author's")
+  assert.deepEqual(matchSource(users, "keep the build green"), { id: "u1", text: "Please KEEP the build green." }, "the loose lanes pin the sentence these words sit in")
+  assert.equal(matchSource(users, "keep the build green always", undefined, false), undefined, "a word the user never wrote finds nothing strictly")
+  assert.deepEqual(matchSource(users, "keep the build green always"), { id: "u1", text: "Please KEEP the build green." }, "where the loose lanes would have located it")
+  assert.deepEqual(matchSource([{ id: "u1", text: "Please keep the build green." }], "KEEP the build green", undefined, false), { id: "u1", text: "keep the build green" },
+    "the author's capitals fold too: the user's own casing is what gets pinned")
+})
+
+test("a quote echoes a rule when four fifths of its words — counted as a multiset — are the words of one rule", () => {
+  const rules = ["Do not disturb the active plugin.", "Never force-push the main branch."]
+  assert.equal(echoesRule("Do not disturb the active plu", rules), true, "five of six words: the author's memory of the rule, its last word misspelt")
+  assert.equal(echoesRule("Never disturb the plugin.", rules), false, "three of four words is under the bar, and words spread over two rules echo neither")
+  assert.equal(echoesRule("disturb disturb disturb disturb the plugin", rules), false, "a word counts as often as the rule says it")
+  assert.equal(echoesRule("✅", rules), false, "no words echo nothing")
+  assert.equal(echoesRule("Never force-push the main", rules), true, "all five words")
+  assert.equal(echoesRule("Never force-push the mainline", rules), true, "four of five words is at the bar")
+  assert.equal(echoesRule("Never force-push the mainline deploys", rules), false, "four of six words is under it")
+  assert.equal(echoesRule("Do not force-push the plugin.", rules), false, "words spread over two rules echo neither, even together")
 })
 
 test("a quote with words dropped or skipped locates the user's sentence: its words in order, inside a bounded window", () => {

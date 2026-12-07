@@ -6,23 +6,59 @@ safeguard, read-only `/memory` accounting and project-lifetime graduated
 notes in OpenCode V2 (**v2.3.2+**). The host supplies
 `@opencode/plugin`; the declared
 peer range is `>=2.3.2 <3`. There are no additional runtime dependencies. The
-published package contains separate, self-contained ESM server and TUI bundles;
-a source checkout builds them with a development-only esbuild dependency.
+package ships as TypeScript sources that the host loads directly; nothing is
+built. Node 22.18+ is needed for the `ocq` command-line inspector and for the
+scripts in a source checkout.
 
-## Install locally
+## Install
 
-Run `npm ci` then `npm run release:local` from a source checkout. This builds,
-tests, and copies both bundles to a content-addressed release under the user's
-application-data directory: `%LOCALAPPDATA%/opencode/nextdcp/releases/` on
-Windows, `~/Library/Application Support/opencode/nextdcp/releases/` on macOS,
-and `$XDG_DATA_HOME/opencode/nextdcp/releases/` (or `~/.local/share/…`) on
-Linux. `npm run install:local` then switches OpenCode to that release for you,
-after the same typecheck and tests: the configuration gets a dated
-`*.bak-nextdcp-install-*` copy beside it, only the nextdcp plugin URI changes,
-and the previous URI is printed as the rollback. With no nextdcp entry to
-replace it refuses and prints the one to add. To switch by hand, add the
-printed absolute file URI to the existing OpenCode configuration, preserving
-its other settings:
+**From GitHub, following releases.** Keep the quotes: the shell would otherwise
+read `>` as a redirect.
+
+```sh
+opencode plugin add 'github:robindubreuil/nextdcp#semver:>=0.27.0'
+```
+
+OpenCode installs the newest release tag in that range, records the spec in its
+global configuration, and keeps following it: when it starts, and every 24
+hours, it looks for a newer tag, installs it by itself and reloads the plugin.
+A new version that fails to load is dropped in favour of the running one.
+Pre-releases are never picked, and nothing older than 0.27.0 is, because earlier
+tags point at built files a Git checkout does not contain. A spec without a
+range — a bare `github:robindubreuil/nextdcp`, a tag or a commit hash — stays
+pinned instead. `opencode plugin check` and `opencode plugin update` show and
+apply a pending release without waiting. `plugin add` does not set the
+compaction option described below, so complete the configuration by hand:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": { "background": false },
+  "plugins": ["github:robindubreuil/nextdcp#semver:>=0.27.0"]
+}
+```
+
+An entry may also be `{ "package": "<spec>", "options": {} }`. If nextdcp is
+already configured, for example as a local release, change that entry's package
+to the spec instead of adding a second one.
+
+**`compaction.background: false` is required.** Current OpenCode enables background
+compaction by default; its held-summary path does not provide the durable cut this
+plugin needs. The obsolete `experimental.background_compaction` key is not a substitute.
+
+**From a source checkout.** With Node 22.18+, run `npm ci` then
+`npm run release:local`. Its prerequisite typechecks and runs the tests, then it
+copies the shipped `src/` and `bin/` to a content-addressed release under the
+user's application-data directory: `%LOCALAPPDATA%/opencode/nextdcp/releases/`
+on Windows, `~/Library/Application Support/opencode/nextdcp/releases/` on
+macOS, and `$XDG_DATA_HOME/opencode/nextdcp/releases/` (or `~/.local/share/…`)
+on Linux. `npm run install:local` does the same and then switches OpenCode to
+that release: the configuration gets a dated `*.bak-nextdcp-install-*` copy
+beside it, only the nextdcp entry's package string changes — a GitHub spec is
+replaced the same way — and the previous one is printed as the rollback. With
+no nextdcp entry to replace it refuses and prints the one to add. To switch by
+hand, put the printed absolute file URI in place of the configured package,
+preserving the other settings:
 
 ```jsonc
 {
@@ -34,26 +70,20 @@ its other settings:
 }
 ```
 
-**`compaction.background: false` is required.** Current OpenCode enables background
-compaction by default; its held-summary path does not provide the durable cut this
-plugin needs. The obsolete `experimental.background_compaction` key is not a substitute.
-
-Use the actual URI printed by the release script, not the example digest. Do not
-run nextdcp alongside another context-management plugin (such as
+Use the actual URI printed by the release script, not the example digest. Do
+not run nextdcp alongside another context-management plugin (such as
 `opencode-dcp`) in the same session. Since 0.20.0 the release also carries the
 `ocq` command-line inspector; `install:local` symlinks it into
 `$XDG_BIN_HOME` (or `~/.local/bin`) and removes the link again when rolling
 back to a release without it. It never touches an `ocq` that is not its own
-symlink. The package can also be packed with
-`npm pack`; no registry
-release is assumed. `npm pack` builds automatically; installed packages use the
-same bundle through their package entrypoint. **Do not point a live installation
-at the development `dist` directory.** Editing or rebuilding source cannot change
-an installed release. Build a new release, deliberately change the configured URI,
-and verify it in the target session. The release script never overwrites
-an existing release or edits OpenCode configuration; the previous URI is a rollback.
-The single-file entries avoid stale imported source modules during host reloads.
-Use `/reload` to force a reload, then check `opencode api get /api/plugin` for
+symlink. **Do not point a live installation at a development checkout**: the
+host loads these sources directly, so an edit goes live at the next reload.
+Release, deliberately change the configured package, and verify it in the
+target session. The release script never overwrites an existing release or
+edits OpenCode configuration; the previous package is a rollback. `npm pack`
+packs the same `src/`, `bin/`, README and LICENSE without a build; no registry
+release is assumed. Use `/reload` to force a reload, then check
+`opencode api get /api/plugin` for
 an active `nextdcp`. The TUI part is discovered from the same directory; no
 separate terminal configuration is needed unless terminal plugins were disabled.
 Inspect the project's explicit Location: the server's default directory may differ
@@ -70,16 +100,22 @@ commit subject, which must start with `<version>: `, and the notes are `# nextdc
 <version>` over `## What's changed` and the commit body; `--title` and
 `--notes-file` replace either. It refuses an existing release or a tag pointing
 elsewhere, pushes a missing lightweight tag, and marks the release Latest unless
-`--no-latest` is given, so backfill older versions first.
+`--no-latest` is given, so backfill older versions first. Every `v<version>`
+tag it pushes is what GitHub installs following the range pick up next.
 
 ## ocq — reading the session database
 
 `ocq` is a strictly read-only inspector for the OpenCode session database that
-ships with nextdcp releases. It complements the curated recall archive with raw
+ships with nextdcp. It complements the curated recall archive with raw
 facts straight from the live database: which sessions exist, what each message
 cost in estimated tokens, and exactly what a message stored. The database is
-opened with `node:sqlite` in read-only mode (Node >= 22.13; the plugin itself
-runs on older Node) and no code path writes, creates, or moves anything.
+opened with `node:sqlite` in read-only mode and no code path writes, creates,
+or moves anything.
+
+An `install:local` release puts `ocq` on `PATH` as described above. A GitHub
+plugin install keeps its files to itself, so for the command alone run
+`npm install -g 'github:robindubreuil/nextdcp#semver:>=0.27.0'`; it needs Node
+22.18+ on `PATH`, and re-running it installs the newest tag in the range.
 
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
@@ -264,25 +300,36 @@ checkpoint_now({
   stored, shown by `ocq state`, never rendered. A bare string is a quote alone, and
   the user's pinned words become the rule — the only shape before 0.26.0, still
   read from every older record. Standing rules persist unresent: a restatement, a
-  cut-down or a merged re-send of them changes nothing. To shorten one or gather
-  near-duplicates, send the new formulation with `replaces: ["exact standing rule", …]`.
-  Only a main-authored edit may gather — a compactor handoff's is refused by name —
-  every named rule must be standing (a stray refuses the whole entry), and the
-  gather happens only once the entry is otherwise admitted. A merge of several
-  rules is its own proof; a reformulation of one, or a rule extended by new words,
-  proves its quote first. Any entry no user message proves is **dropped from the
-  edit and named** — never kept on trust, never fatal. Task steps, facts and
-  one-off feedback live in `state`/`next` only while that task is active.
+  cut-down or a merged re-send of them changes nothing, and so does a **reworded
+  re-send** — a formulation that adds no significant word (no number, no
+  negation) over a standing rule or one it gathered, at four fifths word overlap;
+  under the rule's own proof it may also cut the rule down or extend it by two
+  words. The result counts them: `N standing rules re-sent — already kept; send
+  only new rules.` To shorten one or gather near-duplicates, send the new
+  formulation with `replaces: ["exact standing rule", …]`; a target also resolves
+  by its text up to case and punctuation, or as the one standing rule it is near
+  — several near ones refuse the entry and name them. Only a
+  main-authored edit may gather — a compactor handoff's is refused by name — and
+  a stray refuses the whole entry. A merge of several rules is its own proof and
+  needs no quote; a reformulation of one proves its quote first — by new user
+  words, or it is judged like any other re-send. A quote that repeats a standing
+  rule's wording is your memory of the rule, not the user's words: it counts only
+  where the user wrote exactly that. Any entry no user message proves is
+  **dropped from the edit and named** — never kept on trust, never fatal. Task
+  steps, facts and one-off feedback live in `state`/`next` only while that task
+  is active.
 - A rule leaves only through
   `retire: [{ constraint: "exact old rule", quote: "verbatim new-user evidence" }]`:
-  explicit user withdrawal or correction of a misattributed rule. Quotes resolve
-  only against actual new user text or completed `question` calls' structured human
-  answers: an archived earlier message can admit a rule but never retire one. Tool
-  prose/metadata, attachments, skill bodies and queued hints hold no user spans.
-  A retirement that fails a test — malformed, not a current rule, a quote no user
-  message of this cut holds — is dropped and named like an unproven rule, and the
-  rule stays. Validation proves source text, not its intent; the
-  author must distinguish instructions from quotations and temporary requirements.
+  explicit user withdrawal or correction of a misattributed rule. The rule is
+  named like a `replaces` target: exactly, or as the one standing rule near the
+  name. Quotes resolve only against actual new user text or completed `question`
+  calls' structured human answers: an archived earlier message can admit a rule
+  but never retire one. Tool prose/metadata, attachments, skill bodies and queued
+  hints hold no user spans. A retirement that fails a test — malformed, not a
+  current rule, several near matches, a quote no user message of this cut holds —
+  is dropped and named like an unproven rule, and the rule stays. Validation
+  proves source text, not its intent; the author must distinguish instructions
+  from quotations and temporary requirements.
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
   An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
   and call IDs belong in the archive note.
@@ -307,10 +354,12 @@ checkpoint_now({
   reference detail to move into a file; above `memory.budget` (default 2k) the edit
   is **not admitted**, and the refusal names the repair — move the detail, then
   re-send, or send `{}` for compactor generation. The result reports what the edit
-  became — item counts, estimated size, each admitted rule, and the rules a gather
-  replaced (`Replaced: "old", … → "new"`). When the standing rules alone run past
-  ~200 tokens it adds a nudge to keep only rules that outlive the task and gather
-  near-duplicates: a nudge, never a cap — rules are never truncated.
+  became — item counts, estimated size, each admitted rule, the standing rules it
+  re-sent (`2 standing rules re-sent — already kept; send only new rules.`), and
+  the rules a gather replaced (`Replaced: "old", … → "new"`). When the standing
+  rules alone run past ~200 tokens it adds a nudge to keep only rules that
+  outlive the task and gather near-duplicates, naming up to three pairs it found
+  (`"A" ≈ "B"`): a nudge, never a cap — rules are never truncated.
 
 Use the tool as the **only tool call in its step**. At the actual cut the staged
 edit is revalidated against its base and against the evidence inside its own span:
@@ -336,7 +385,13 @@ boundary**, not yet committed: the model's next action decides when it lands. To
 work that continues the round applies the staged cut at its call-time boundary — the
 episode ends at the call itself, and newer work rides live beside the summary. A
 final reply keeps the context intact; the cut then lands at the user's next message,
-still at the staged boundary and with its edit. A refused apply is explicit and
+still at the staged boundary and with its edit — **unless the state still lists
+`next` steps**: a turn that stops right after a staged checkpoint, its last step
+a plain reply, ended by accident, so the plugin sends one synthetic follow-up
+notice (never a user's words) and the work continues in the same execution; the
+next tool call lands the cut. It is sent once per staged boundary, at most twice
+per execution, and never for a question asked of the user, background work still
+running, or a subagent reporting to its parent. A refused apply is explicit and
 immediately re-stageable. Pending, duplicate-boundary and three-minute cooldown
 safeguards remain; there is **no once-per-round limit** after a successful cut moves
 the boundary. A later call in the same round **re-stages** instead of being turned
@@ -715,5 +770,5 @@ and backups accordingly.
   cost or better task accuracy.
 
 From a source checkout, run `npm test` with Node.js 22.18+ (native TypeScript
-type stripping). It builds the shipped entry before running the TypeScript
-tests; `npm run typecheck` checks `src/` under `strict` mode.
+type stripping); nothing is built first. `npm run typecheck` checks `src/`
+under `strict` mode.

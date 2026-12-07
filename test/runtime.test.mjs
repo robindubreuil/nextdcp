@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises"
 import test from "node:test"
 import { projectHistory } from "./support/history.ts"
 import { questionRow } from "./support/question.ts"
-import { WORKING_PROMPT, RECALL_DESCRIPTION, CHECKPOINT_NOW_DESCRIPTION, budgetGateNotice } from "../src/prompts.ts"
+import { WORKING_PROMPT, RECALL_DESCRIPTION, CHECKPOINT_NOW_DESCRIPTION, RESUME_NOTICE, budgetGateNotice } from "../src/prompts.ts"
 import { tokens } from "../src/tokens.ts"
 import { durableTokens, latestProviderUsage, requestTokens, retainedTokens, usageScale } from "../src/estimate.ts"
 import { THERMOSTAT_VERSION } from "../src/thermostat.ts"
@@ -68,7 +68,7 @@ function harness(options = {}, storage = new MemoryStorage()) {
     handoff: { archive: "Title: Continue work\nWork: preserve the exact request.", working: { objective: "Continue current work", constraints: [],
       state: [], next: ["Continue the task"], references: [] }, retiredConstraints: [] },
     models: [{ ...model, enabled: true, capabilities: { input: ["text"], output: ["text"] }, variants: [], limit: { context: 100_000, output: 8_192 } }],
-    configured: undefined, warnings: [], permissions: [], tools: new Map(), rpcs: new Map(),
+    configured: undefined, warnings: [], permissions: [], tools: new Map(), rpcs: new Map(), synthetic: [],
     agents: [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }],
   }
   const ctx = {
@@ -97,6 +97,7 @@ function harness(options = {}, storage = new MemoryStorage()) {
         return { text: JSON.stringify(state.queue?.length ? state.queue.shift() : state.handoff) }
       },
       hook: async (name, callback) => { state.hooks.set(name, callback); return { dispose: async () => {} } },
+      synthetic: async (input) => { state.synthetic.push(input) },
     },
     experimental: { generate: { text: async (input) => {
       state.stateless.push(input)
@@ -1700,6 +1701,170 @@ test("a hold whose boundary left this cycle never blocks a fresh call", async ()
   assert.match(await same.controller.checkpointNow({}, toolContext), /^Already pending: a staged checkpoint is waiting for your next action\./)
 })
 
+const idleHook = (h, background = []) => h.controller.onIdleHook({ sessionID: "s", background })
+const callAt = (n) => ({ ...toolContext, messageID: `assistant-${n}`, id: `checkpoint-${n}` })
+const withNext = (h, next) => edit({ ...h.state.handoff.working, next })
+const saying = (text, id = "step-final") => ({ id, type: "assistant", content: [{ type: "text", text }] })
+
+test("the idle backstop continues, once per staged boundary, a round that stopped right after a staged checkpoint", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work that the staged state means to continue")]
+  assert.match((await publishCheckpoint(h, withNext(h, ["Run the tests"]), true, callAt(1))).output, /edit staged/)
+  await idleHook(h)
+  assert.equal(h.state.synthetic.length, 0, "the call's own tool part is work, not a stop")
+  h.state.rows.push(finish("step-final"))
+  await idleHook(h)
+  assert.deepEqual(h.state.synthetic, [{ sessionID: "s", text: RESUME_NOTICE, metadata: { source: "nextdcp" } }],
+    "one synthetic notice, attributed to nextdcp — never a user's words")
+  await idleHook(h)
+  assert.equal(h.state.synthetic.length, 1, "a staged boundary is continued once")
+  // The notice's turn runs on in the same execution: its tool work lands the staged cut at the staged boundary.
+  h.state.rows.push(continuation("step-next"))
+  await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+  await setImmediate()
+  assert.equal(h.state.compact, 1, "the continuation applies the staged cut")
+  h.state.rows.push(running("c1"))
+  const cut = await compactRows(h, h.state.rows)
+  assert.equal(cut.metadata.nextdcp.author, "main", "the staged edit is the cut's working state, as authored")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working.next, ["Run the tests"])
+  assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant-1"], "the episode ends at the staged boundary")
+  await idleHook(h)
+  assert.equal(h.state.synthetic.length, 1, "a landed cut leaves nothing to continue")
+})
+
+test("a final reply is still a stop beside reasoning that asks, or the client's idle row", async () => {
+  const said = (text) => ({ id: "step-final", type: "assistant", content: [{ type: "text", text }] })
+  for (const last of [
+    [{ ...said("All done."), content: [{ type: "reasoning", text: "What should come next?" }, ...said("All done.").content] }],
+    [said("All done."), { id: "idle-1", type: "idle" }],
+  ]) {
+    const h = harness({ idle: false, budget: false })
+    h.state.rows = [user("u1", "work")]
+    await publishCheckpoint(h, withNext(h, ["Run the tests"]), true, callAt(1))
+    h.state.rows.push(...last)
+    await idleHook(h)
+    assert.equal(h.state.synthetic.length, 1, "only the reply's own text can ask the user, and only rows count")
+  }
+})
+
+test("a stop that may be deliberate is left alone: no staged next steps, a question, new input, tool work, other rows, background work or a subagent's report", async () => {
+  const staged = async (h, input = withNext(h, ["Run the tests"])) => {
+    h.state.rows = [user("u1", "work")]
+    return publishCheckpoint(h, input, true, callAt(1))
+  }
+  const silent = async (name, prepare, background) => {
+    const h = harness({ idle: false, budget: false })
+    await prepare(h)
+    await idleHook(h, background)
+    assert.equal(h.state.synthetic.length, 0, name)
+  }
+  const stoppedWith = (last) => async (h) => { await staged(h); h.state.rows.push(last) }
+  await silent("nothing is staged", async (h) => { h.state.rows = [user("u1", "work"), finish("step-final")] })
+  await silent("the compactor was to write the state, so no next steps are staged", async (h) => {
+    h.state.rows = [user("u1", "work")]
+    await publishCheckpoint(h, {}, true, callAt(1))
+    h.state.rows.push(finish("step-final"))
+  })
+  await silent("the staged state lists no next step", async (h) => { await staged(h, withNext(h, [])); h.state.rows.push(finish("step-final")) })
+  await silent("the final reply asks the user", stoppedWith(saying("Is the tag pushed?")))
+  await silent("a fullwidth question mark asks too", stoppedWith(saying("标签推了吗\uFF1F")))
+  await silent("the final step asked through a form", stoppedWith(questionRow([["Keep going."]])))
+  await silent("a tool call came after the checkpoint", stoppedWith(continuation("step-next")))
+  await silent("the final reply carries a part that is neither text nor reasoning", stoppedWith({ id: "step-final", type: "assistant", content: [{ type: "tool" }, "done"] }))
+  await silent("a user message came between the call and the stop", async (h) => {
+    const { row } = await staged(h)
+    h.state.rows = [user("u1", "work"), row, user("u2", "Hold on: one more thing."), finish("step-final")]
+  })
+  await silent("the last row is no assistant reply", stoppedWith({ id: "step-shell", type: "shell", command: "npm test" }))
+  await silent("background work still runs", stoppedWith(saying("All done.")), [{ id: "shell-1", command: "npm test" }])
+  await silent("a subagent reports to its parent", async (h) => {
+    h.state.info = { model, time: { busy: 1 }, parentID: "ses_parent" }
+    await stoppedWith(saying("Reported."))(h)
+  })
+  await silent("the boundary left the transcript", async (h) => { await staged(h); h.state.rows = [user("u1", "work"), finish("step-final")] })
+  // The read yields a snapshot of the transcript: a hold replaced meanwhile by a later call of the round — staged afresh, with or
+  // without a validated edit — is not the hold that stopped. Its answer is asserted outside the hook, whose own catch would
+  // hide a failure inside the read.
+  let restaged = ""
+  await silent("the hold was re-staged while the transcript was read", async (h) => {
+    await stoppedWith(finish("step-final"))(h)
+    const read = h.ctx.session.context
+    let once = true
+    h.ctx.session.context = async (...args) => {
+      const rows = (await read(...args)).slice()
+      if (once) {
+        once = false
+        const input = withNext(h, ["Run the linter"])
+        h.state.rows.push(publication(input, callAt(2)))
+        restaged = await h.controller.checkpointNow(input, callAt(2))
+      }
+      return rows
+    }
+  })
+  assert.match(restaged, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call/, "the earlier call was really re-staged while the transcript was read")
+})
+
+test("at most two notices an execution: a landed cut does not start the count afresh, an ended execution does", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  const stageAndStop = async (n) => {
+    assert.match((await publishCheckpoint(h, withNext(h, [`Run step ${n}`]), true, callAt(n))).output, /edit staged/)
+    h.state.rows.push(finish(`final-${n}`))
+    await idleHook(h)
+  }
+  /** The turn's tool work lands the staged cut — or an execution's end already asked for it — and the host's compaction completes. */
+  const landed = async (n, continued = true) => {
+    if (continued) {
+      h.state.rows.push(continuation(`next-${n}`))
+      await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+    }
+    await setImmediate()
+    assert.equal(h.state.compact, n, "one compaction asked per landed cut")
+    h.state.rows.push(running(`c${n}`))
+    const cut = await compactRows(h, h.state.rows)
+    h.state.rows[h.state.rows.length - 1] = completed(`c${n}`, cut)
+    await h.controller.onCompactionFinished("s")
+    assert.deepEqual((await h.store.getCheckpoint(`c${n}`)).working.next, [`Run step ${n}`], "each landed cut keeps its own staged edit")
+  }
+  await stageAndStop(1)
+  assert.equal(h.state.synthetic.length, 1, "the first stop is continued")
+  await landed(1)
+  await stageAndStop(2)
+  assert.equal(h.state.synthetic.length, 2, "and the second, later in the same execution")
+  await landed(2)
+  await stageAndStop(3)
+  assert.equal(h.state.synthetic.length, 2, "a third stop in one execution is left to the user")
+  // The execution completes: its staged cut applies at the staged boundary, and the next execution counts afresh.
+  await h.controller.onIdle("s")
+  await landed(3, false)
+  await stageAndStop(4)
+  assert.equal(h.state.synthetic.length, 3, "a new execution after a completed one")
+  await landed(4)
+  await stageAndStop(5)
+  assert.equal(h.state.synthetic.length, 4, "two again")
+  await landed(5)
+  await stageAndStop(6)
+  assert.equal(h.state.synthetic.length, 4, "the limit holds")
+  await h.controller.onRoundEnded("s")
+  await landed(6, false)
+  await stageAndStop(7)
+  assert.equal(h.state.synthetic.length, 5, "a new execution after one that failed or was interrupted")
+})
+
+test("a notice the host refuses is logged and never retried; the hook itself does not fail", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {})
+  const h = harness({ idle: false, budget: false, debug: true })
+  h.state.rows = [user("u1", "work")]
+  await publishCheckpoint(h, withNext(h, ["Run the tests"]), true, callAt(1))
+  h.state.rows.push(finish("step-final"))
+  let attempts = 0
+  h.ctx.session.synthetic = async () => { attempts++; throw new Error("synthetic message refused") }
+  await idleHook(h)
+  await idleHook(h)
+  assert.equal(attempts, 1, "the boundary counts as continued even though its notice was not delivered")
+  assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("idle hook: synthetic message refused")), "the failure is reported")
+})
+
 test("a failed compaction keeps the hint for its next attempt; committing consumes it", async (t) => {
   t.mock.method(console, "warn", () => {})
   const h = harness({ idle: 1 })
@@ -2649,7 +2814,7 @@ test("the plugin needs no permission surface, and a broken tool registration fai
   const h = harness()
   h.ctx.permission = undefined
   await install(h.ctx)
-  assert.deepEqual([...h.state.hooks.keys()], ["prompt", "context", "compaction", "fork"], "the awaited fork hook registers without any permission surface")
+  assert.deepEqual([...h.state.hooks.keys()], ["prompt", "context", "compaction", "fork", "experimental.idle"], "the awaited fork and idle hooks register without any permission surface")
   assert.deepEqual([...h.state.tools.keys()], ["recall", "checkpoint_now"], "recall and checkpoint_now are the whole tool surface; the round hold is automatic, not a tool")
   assert.equal(warnings.length, 0, "nothing is optional, so nothing warns")
 
@@ -2676,7 +2841,7 @@ test("setup registers success-only idle events and clears the subscription", asy
   }
   const cleanup = await setup(h.ctx)
   await setImmediate()
-  assert.deepEqual([...h.state.hooks.keys()], ["prompt", "context", "compaction", "fork"])
+  assert.deepEqual([...h.state.hooks.keys()], ["prompt", "context", "compaction", "fork", "experimental.idle"])
   assert.deepEqual(subscribed, ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.compaction.ended", "session.compaction.failed", "session.deleted"])
   assert.equal(h.state.tool.name, "recall")
   assert.equal(h.state.tool.description, RECALL_DESCRIPTION)
@@ -3272,8 +3437,9 @@ test("the edit's result reports the merged state's counts, size and admitted rul
   assert.match(output, /edit staged — Merged state: 1 state, 1 next, 1 constraints \(admitted: "Keep it simple, KISS\."\), ~\d+ tokens\. Continue with/, "a small state carries no nudge")
   const later = (step) => ({ ...toolContext, messageID: `assistant-${step}`, id: `checkpoint-${step}` })
   // 300 × 16 characters render to ~1.3k estimated tokens: above the 1k target, under the 2k ceiling. 600 exceed both.
+  // Re-staged over the first call, the same bare quote is a rule already staged: re-sent, already kept.
   const above = await publishCheckpoint(h, sized(300), true, later(2))
-  assert.match(above.output, /~1\d{3} tokens\. Above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\. Continue with/)
+  assert.match(above.output, /~1\d{3} tokens\. 1 standing rule re-sent — already kept; send only new rules\. Above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\. Continue with/)
   const over = await publishCheckpoint(h, sized(600), true, later(3))
   assert.match(over.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling; move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "size is a fact in the result; the one refusal is too, never a warning")
@@ -3307,9 +3473,39 @@ test("rule text alone past ~200 tokens is said once, in the edit's result, with 
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const heavy = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(rules) }), true, later)
   assert.match(heavy.output, new RegExp(`12 constraints \\(admitted: "Release step 9 .*"; "Release step 12 [^"]*"\\), ~\\d+ tokens\\. ` +
+    `8 standing rules re-sent — already kept; send only new rules\\. ` +
     `Constraints alone are ~${weight(rules)} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces\\. Continue with`),
-    "only the new rules are admitted, yet the weight named is that of all of them")
+    "only the new rules are admitted, the eight sent back are named re-sent, yet the weight named is that of all of them — no pair named, for each step adds its number")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "weight is a fact in the result, never a warning")
+})
+
+test("past the rule target, the result names the near-duplicate pairs to gather with replaces, by their texts in list order", async () => {
+  const h = harness({ idle: false, budget: false })
+  const plain = "Always ask before publishing.", scoped = "Always ask before publishing to npm."
+  const steps = Array.from({ length: 10 }, (_, at) => `Release step ${at + 1} stays in the checklist, with the reason it exists and the name of its owner.`)
+  const first = [...steps, plain]
+  h.state.rows = [user("u1", first.join(" "))]
+  const asRules = (many) => many.map((rule) => ({ rule, quote: rule }))
+  await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(first) }))
+  // The scoped rule adds one word to the plain one's: proven by the same user message it would be that
+  // rule re-sent; by a later message it is the user's own refinement — kept, and named as the pair to gather.
+  h.state.rows.push(user("u2", scoped))
+  const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
+  const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules([...first, scoped]) }), true, later)
+  const weight = tokens([...first, scoped].join("\n"))
+  assert.match(output, new RegExp(`12 constraints \\(admitted: "${scoped}"\\), ~\\d+ tokens\\. 11 standing rules re-sent — already kept; send only new rules\\. ` +
+    `Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces \\("${plain}" ≈ "${scoped}"\\)\\. Continue with`),
+    "the pair is named where the weight is; the numbered steps pair with nothing")
+})
+
+test("re-sent rules are counted, not entries: two entries repeating one standing rule name it once", async () => {
+  const h = harness({ idle: false, budget: false })
+  const rule = "Always ask before publishing."
+  h.state.rows = [user("u1", rule)]
+  await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: [{ rule, quote: rule }] }))
+  const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
+  const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: ["always ask before publishing", { rule, quote: rule }] }), true, later)
+  assert.match(output, /1 constraints, ~\d+ tokens\. 1 standing rule re-sent — already kept; send only new rules\. Continue with/)
 })
 
 test("a staged edit that gathers standing rules is re-judged at the cut to the very state it staged, as the main model's", async () => {
@@ -3325,8 +3521,10 @@ test("a staged edit that gathers standing rules is re-judged at the cut to the v
   assert.match((await publishCheckpoint(h, input)).output, /edit staged — Merged state: 0 state, 1 next, 2 constraints \(admitted: "Build each service simply, on go modules\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."\. Continue with/)
   const cut = await compactRows(h, [...h.state.rows, running("c2")])
   assert.equal(cut.metadata.nextdcp.author, "main", "the staged edit is used as authored; nothing is regenerated")
-  // The rule the edit left alone comes back as it stands and restates itself; the merge gathers the same two again.
-  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(c), { rule: merged, quote: merged, messageID: "", replaces: [a, b] }])
+  // The rule the edit left alone comes back as it stands and restates itself; the merge gathers the same two again, and
+  // keeps the proofs of the rules it gathered: a reworded re-send of one of them is still that rule.
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(c), { rule: merged, quote: merged, messageID: "", replaces: [a, b],
+    sources: [{ id: "u1", text: a }, { id: "u1", text: b }] }])
   assert.equal(h.state.prompts.length + h.state.stateless.length, 1, "only the seed was generated")
   assert.equal(h.state.warnings.length, 0, "nothing was lost at the cut")
 })

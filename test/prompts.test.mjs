@@ -36,12 +36,14 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
   // A rule is the model's formulation; the user's words behind it are proof. The tool description states
   // the policy, the field descriptions the shapes, and nothing twice.
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Standing rules persist unresent: send only new ones, or one that gathers them through replaces; unproven entries are dropped and reported\./)
+  // 0.27.0: a reworded re-send is a standing rule again, so rewording is no way to send one; a quote
+  // is required of everything but a restatement and a merge of several rules, which prove themselves.
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Standing rules persist, reworded or not: send only new ones, or a merge through replaces; unproven entries are dropped and reported\./)
   const rules = CHECKPOINT_INPUT.properties.working.properties.constraints
   assert.equal(rules.description, "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.")
-  assert.deepEqual(rules.items.required, ["rule", "quote"])
+  assert.deepEqual(rules.items.required, ["rule"], "a merge of several standing rules is its own proof and sends no quote")
   assert.equal(rules.items.properties.rule.description, "Your formulation: one imperative of at most ~20 words, self-contained.")
-  assert.equal(rules.items.properties.quote.description, "The user's words that state it (archived messages count).")
+  assert.equal(rules.items.properties.quote.description, "The user's words that state it (archived messages count); merging several rules needs none.")
   assert.equal(rules.items.properties.replaces.description, "Exact standing rules it gathers.")
   assert.equal(rules.items.properties.replaces.items.type, "string", "a gather names standing rules by their exact text")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens \(soft: never truncate essentials\): no history, finished work, re-injected instructions, or detail that files or recall restore/)
@@ -58,7 +60,7 @@ test("the compactor is asked for continuation state and written conclusions, nev
   // compactor proposes, never rewrites: a restatement is skipped, a gather refused by name.
   assert.match(WORKING_PROMPT, /as \{"rule":"your formulation: one imperative of at most ~20 words, self-contained","quote":"the user's words that state it"\}: the validator pins each quote to its source \(archived earlier messages count too\) and drops an entry no user message holds/)
   assert.match(WORKING_PROMPT, /verbatim user evidence/)
-  assert.match(WORKING_PROMPT, /Existing rules persist until retired; never restate or gather them\./)
+  assert.match(WORKING_PROMPT, /Existing rules persist until retired; never restate, reword or gather them\./)
   assert.match(WORKING_PROMPT, /task.*state\/next|state\/next.*task/i)
   assert.match(WORKING_PROMPT, /next decision|next action/)
   assert.match(WORKING_PROMPT, /label every unverified claim or inference unverified — later turns take state as truth/)

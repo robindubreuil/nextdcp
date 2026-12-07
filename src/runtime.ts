@@ -1,10 +1,10 @@
 import type { Plugin } from "@opencode/plugin"
-import type { SessionCompaction, SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
+import type { SessionCompaction, SessionContext, SessionIdle, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
-import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase, type Rule } from "./working.ts"
+import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -43,17 +43,21 @@ const DETAIL = "move reference detail (tables, payloads, geometry) into a file a
 /** The rule texts of a list that may still hold the bare strings of an older record. */
 const ruleTexts = (rules: readonly (string | Rule)[]): string[] => rules.map((item) => asRule(item).rule)
 /** What an edit became: the merged state's counts and size, each admitted rule
- *  with its proof pinned to the user's words, the standing rules it gathered, and —
- *  past the target — where reference detail belongs instead of the state. */
+ *  with its proof pinned to the user's words, the standing rules it re-sent and
+ *  gathered, and — past the target — where reference detail belongs instead of
+ *  the state. */
 const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[]): string => {
   const { state, next, constraints } = handoff.working
   const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule)), target = Math.min(STATE_TARGET, budget)
   const gathered = [...new Set(handoff.replaced.map((item) => item.by))].map((by) => `${handoff.replaced.filter((item) => item.by === by).map((item) => `"${item.old}"`).join(", ")} → "${by}"`)
   const weight = tokens(ruleTexts(constraints).join("\n"))
+  const resent = new Set((handoff.resent ?? []).map((item) => item.standing)).size
+  const pairs = nearDuplicates(constraints).map(([one, other]) => `"${one}" ≈ "${other}"`)
   return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
+    (resent ? ` ${resent} standing rule${resent === 1 ? "" : "s"} re-sent — already kept; send only new rules.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
     (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
-    (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces.` : "")
+    (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
 }
 /** The cut's size finding for the summary it leaves behind: nothing under the target. */
 const sizeFinding = (size: number, budget: number): string => {
@@ -87,8 +91,11 @@ type SessionState = {
   /** A checkpoint call held at its call-time boundary, with the main-authored edit
    *  it validated. Tool work continues the round and applies the cut at once; a
    *  round end defers it to the next prompt. Either way the cut lands at that
-   *  boundary and keeps the edit: later rows ride live beside the summary. */
-  hold?: { readonly boundary: string; readonly round: Round; readonly proposal?: Proposal; readonly at: number }
+   *  boundary and keeps the edit: later rows ride live beside the summary.
+   *  `resumed` marks a boundary the idle backstop already continued: once each. */
+  hold?: { readonly boundary: string; readonly round: Round; readonly proposal?: Proposal; readonly at: number; resumed?: boolean }
+  /** Idle-backstop notices sent in the current execution; each execution starts afresh. */
+  resumes?: number
   /** The queued message that triggered a deferred-marker compaction; evidence for the
    *  working state, consumed only by whichever generation commits its handoff. Failed
    *  generations keep the signal for their retry; the round's end clears what never ran. */
@@ -116,6 +123,9 @@ const INDEX_CACHE_CHARS = 8_000_000
 /** The measurement window for the live growth rate: the most recent assistant
  *  turns whose durable tokens one backwards walk counts. */
 const RECENT_TURNS = 10
+/** At most this many idle-backstop notices per execution: a model that stages a
+ *  checkpoint and stops again after each nudge is not nudged without end. */
+const RESUME_LIMIT = 2
 
 /** Controller is independent of hook registration so fallback and concurrency can be tested. */
 export function createController(context: Plugin.Context) {
@@ -860,6 +870,7 @@ export function createController(context: Plugin.Context) {
     if (entry === undefined) return
     const { gate, deferral, hold } = entry
     entry.gate = entry.deferral = entry.hint = entry.evidence = undefined
+    entry.resumes = 0
     // A failed or interrupted round continues the same work, so a staged cut applies at
     // its boundary — later steering only resumes this task. An open gate's crossing is
     // repaid here too: at the next prompt when the machinery is live, so even a failed
@@ -884,6 +895,8 @@ export function createController(context: Plugin.Context) {
     }
   }
   const onIdle = async (sessionID: SessionID) => {
+    const finished = sessions.get(sessionID)
+    if (finished) finished.resumes = 0
     try {
       const [info, rows] = await Promise.all([
         sessionInfo(sessionID), ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) }),
@@ -950,6 +963,28 @@ export function createController(context: Plugin.Context) {
       if (entry) entry.deferral = undefined
       log("idle", error)
     }
+  }
+  /** The idle backstop, run by the host between turns, before the execution
+   *  completes. A round that stops right after a staged checkpoint — its last
+   *  step text only, while the staged state still lists next steps — stopped by
+   *  accident: the cut waits for a tool call that never comes. A synthetic notice,
+   *  never a user's words, continues the work in the same execution: once per
+   *  staged boundary, at most RESUME_LIMIT times per execution. What could be a
+   *  deliberate stop rules the notice out: new input, a question asked of the
+   *  user, background work still running (its notice wakes the session again), a
+   *  subagent reporting to its parent. */
+  const onIdleHook = async ({ sessionID, background }: SessionIdle) => {
+    const entry = sessions.get(sessionID), held = entry?.hold
+    if (!entry || !held?.proposal || held.resumed || !held.proposal.handoff.working.next.length) return
+    if (background.length || entry.owner?.subagent || (entry.resumes ?? 0) >= RESUME_LIMIT) return
+    try {
+      const rows = await ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) })
+      // The read yielded: a hold re-staged, applied or consumed meanwhile is not this one.
+      if (sessions.get(sessionID)?.hold !== held || !stoppedAfterCheckpoint(rows, held.boundary)) return
+      held.resumed = true
+      entry.resumes = (entry.resumes ?? 0) + 1
+      await ctx.session.synthetic({ sessionID, text: RESUME_NOTICE, metadata: { source: "nextdcp" } })
+    } catch (error) { log("idle hook", error) }
   }
   const onPrompt = async (event: SessionPrompt) => {
     const entry = sessions.get(event.sessionID)
@@ -1406,6 +1441,7 @@ export function createController(context: Plugin.Context) {
     onContext: (event: SessionContext) => lifecycle.run(event.sessionID, () => onContext(event), undefined),
     onCompaction: (event: SessionCompaction) => lifecycle.run(event.sessionID, () => exclusive(keyFor(event.sessionID, "cut"), () => onCompaction(event)), undefined),
     onIdle: (id: SessionID) => lifecycle.run(id, () => onIdle(id), undefined),
+    onIdleHook: (event: SessionIdle) => lifecycle.run(event.sessionID, () => onIdleHook(event), undefined),
     onRoundEnded: (id: SessionID) => lifecycle.run(id, async () => onRoundEnded(id), undefined),
     onCompactionFinished: (id: string, failed = false) => lifecycle.run(id, async () => onCompactionFinished(id, failed), undefined),
     onDeleted: deleteSession,
@@ -1454,6 +1490,7 @@ export async function install(ctx: Plugin.Context) {
   await ctx.session.hook("context", controller.onContext)
   await ctx.session.hook("compaction", controller.onCompaction)
   await ctx.session.hook("fork", ({ sessionID }) => controller.onFork(sessionID))
+  await ctx.session.hook("experimental.idle", controller.onIdleHook)
   return controller
 }
 
@@ -1476,6 +1513,27 @@ function recentToolFailure(rows: readonly Row[], now = Date.now()): boolean {
       object(part) && part.type === "tool" && object(part.state) && part.state.status === "error")
   }
   return false
+}
+
+/** Whether a round stopped by accident right after a staged checkpoint: its
+ *  boundary row is visible, nothing but assistant text and reasoning came after
+ *  it — no user message, no tool call, a question's ask included — and that
+ *  text asks nothing of the user. */
+function stoppedAfterCheckpoint(rows: readonly Row[], boundary: string): boolean {
+  const at = rows.findIndex((row) => row.id === boundary)
+  const after = at < 0 ? [] : rows.slice(at + 1).filter((row) => row.type !== "idle")
+  const last = after.at(-1)
+  if (last?.type !== "assistant") return false
+  let text = ""
+  for (const row of after) {
+    if (row.type === "user") return false
+    if (row.type !== "assistant") continue
+    for (const part of row.content ?? []) {
+      if (!object(part) || part.type === "tool") return false
+      if (part.type === "text" && typeof part.text === "string") text += `${part.text}\n`
+    }
+  }
+  return !/[?\uFF1F]/.test(text)
 }
 
 function textOnly(row: Row): boolean {

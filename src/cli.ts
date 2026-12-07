@@ -135,14 +135,18 @@ function list(options: Options, name: string): string[] | undefined {
   return entries
 }
 
-/** Every placeholder is numbered, so a fixed ?1 session parameter and the
- *  filters that follow never renumber each other. */
-function binder(params: SQLInputValue[]) {
-  return (entry: SQLInputValue) => { params.push(entry); return `?${params.length}` }
+type Bind = (entry: SQLInputValue) => string
+
+/** Places a value and returns its placeholder. Every placeholder is anonymous
+ *  and values are bound in the order the statement reads them: Node 22.18's
+ *  SQLite counts a numbered `?1` as a named parameter and then refuses
+ *  positional values, which broke each statement that bound one. */
+function binder(params: SQLInputValue[]): Bind {
+  return (entry) => { params.push(entry); return "?" }
 }
 
 /** --seq A, A:B, :B or A: → SQL conditions and their parameters. */
-function seqFilter(options: Options, where: string[], bind: ReturnType<typeof binder>) {
+function seqFilter(options: Options, where: string[], bind: Bind) {
   const range = value(options, "seq")
   if (range !== undefined && !/^\d*(?::\d*)?$/.test(range)) fail(`--seq expects A, A:B, :B or A:, got "${range}"`)
   const [from, to] = (range?.split(":") ?? []).map((part) => (part === "" || part === undefined ? undefined : Number(part)))
@@ -229,11 +233,11 @@ type SessionRef = { id: string; slug: string | null; title: string | null }
 
 /** Full id or slug, else a unique id or slug prefix. Ambiguity lists candidates. */
 function resolveSession(database: Database, ref: string): string {
-  const exact = database.prepare("SELECT id FROM session_v2 WHERE id = ?1 OR slug = ?1 ORDER BY time_updated DESC").get(ref)
+  const exact = database.prepare("SELECT id FROM session_v2 WHERE id = ? OR slug = ? ORDER BY time_updated DESC").get(ref, ref)
   if (object(exact) && typeof exact.id === "string") return exact.id
   const rows = database
     .prepare(`SELECT id, slug, title FROM session_v2
-              WHERE id LIKE ?1 ESCAPE '\\' OR slug LIKE ?2 ESCAPE '\\'
+              WHERE id LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\'
               ORDER BY time_updated DESC`)
     .all(`${escapeLike(ref.startsWith("ses_") ? ref : `ses_${ref}`)}%`, `${escapeLike(ref)}%`) as SessionRef[]
   if (rows.length === 1) return rows[0]!.id
@@ -264,32 +268,33 @@ const ORDERS = {
 } as const
 
 // A tool by name across both storage eras, as a condition on session_v2 alias s
-// and as a call count; P is the bound placeholder of the name.
-const TOOL_IN_SESSIONS = (p: string) => `s.id IN (SELECT session_id FROM session_part WHERE type = 'tool' AND json_extract(data, '$.name') = ${p})
+// and as a call count. Each placeholder takes the name's value through bind.
+const TOOL_IN_SESSIONS = (bind: Bind, name: string) => `s.id IN (SELECT session_id FROM session_part WHERE type = 'tool' AND json_extract(data, '$.name') = ${bind(name)})
     OR s.id IN (SELECT m.session_id FROM session_message m, json_each(m.data, '$.content') j
-                WHERE json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${p})`
-const TOOL_COUNT = (p: string) => `(SELECT COUNT(*) FROM session_part p WHERE p.session_id = s.id AND p.type = 'tool' AND json_extract(p.data, '$.name') = ${p})
+                WHERE json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${bind(name)})`
+const TOOL_COUNT = (bind: Bind, name: string) => `(SELECT COUNT(*) FROM session_part p WHERE p.session_id = s.id AND p.type = 'tool' AND json_extract(p.data, '$.name') = ${bind(name)})
     + (SELECT COUNT(*) FROM session_message m, json_each(m.data, '$.content') j
-       WHERE m.session_id = s.id AND json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${p})`
+       WHERE m.session_id = s.id AND json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${bind(name)})`
 
 function sessionsCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length) fail(`sessions takes no arguments (got ${args.map((a) => `"${a}"`).join(", ")})`)
   const sort = value(options, "sort") ?? "date"
   if (!Object.hasOwn(ORDERS, sort)) fail(`--sort expects date, tokens or cost, got "${sort}"`)
+  // Values follow the order the statement reads them: the select list, then the conditions.
   const conditions: string[] = [], params: SQLInputValue[] = [], bind = binder(params)
+  const tool = value(options, "tool")
+  const callCount = tool === undefined ? "" : `, ${TOOL_COUNT(bind, tool)} AS calls`
   const grep = value(options, "grep")
   if (grep !== undefined) {
     conditions.push(`(title LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\' OR slug LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\')`)
   }
-  const tool = value(options, "tool")
-  const placeholder = tool === undefined ? "" : bind(tool)
-  if (tool !== undefined) conditions.push(`(${TOOL_IN_SESSIONS(placeholder)})`)
+  if (tool !== undefined) conditions.push(`(${TOOL_IN_SESSIONS(bind, tool)})`)
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""
   const rows = database
     .prepare(`SELECT id, slug, title, directory, cost, tokens_input, tokens_output, tokens_reasoning,
                      tokens_cache_read, tokens_cache_write, time_created, time_updated,
                      (SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id) AS msgs
-                     ${tool === undefined ? "" : `, ${TOOL_COUNT(placeholder)} AS calls`}
+                     ${callCount}
               FROM session_v2 s ${where} ORDER BY ${ORDERS[sort as keyof typeof ORDERS]}`)
     .all(...params) as unknown as (SessionRow & { calls?: number })[]
   const total = rows.length
@@ -355,7 +360,7 @@ const rawJson = (input: unknown): unknown => {
 }
 
 function reader(database: Database) {
-  const parts = database.prepare("SELECT data FROM session_part WHERE message_id = ?1 ORDER BY ordinal")
+  const parts = database.prepare("SELECT data FROM session_part WHERE message_id = ? ORDER BY ordinal")
   return (stored: StoredMessage): Message => {
     const parsed = rawJson(stored.data), data = object(parsed) ? parsed : {}
     const detached = (parts.all(stored.id) as { data: unknown }[]).map((part) => rawJson(part.data))
@@ -415,7 +420,7 @@ function timings(data: MessageData): { ttft: number | undefined; stream: number 
 function messagesCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length > 1) fail("messages takes at most one session reference")
   const id = ownSession(args, "messages", database)
-  const where = ["session_id = ?1"], params: SQLInputValue[] = [id], bind = binder(params)
+  const where = ["session_id = ?"], params: SQLInputValue[] = [id], bind = binder(params)
   const types = list(options, "type")
   if (types !== undefined) where.push(`type IN (${types.map((entry) => bind(entry)).join(",")})`)
   seqFilter(options, where, bind)
@@ -457,17 +462,17 @@ function messagesCommand(args: readonly string[], options: Options, database: Da
 
 // Tool calls of one session across both storage eras: session_part rows, and
 // the inline content of assistant rows written before the host split the table.
-// ?1 is the session id; name and status are extracted so the filters run in
-// SQL without loading the calls' payloads.
+// The first two placeholders are the session id, once per era; name and status
+// are extracted so the filters run in SQL without loading the calls' payloads.
 const CALLS = `SELECT m.seq, p.ordinal, p.time_created, p.time_updated, p.data,
        json_extract(p.data, '$.name') AS name, json_extract(p.data, '$.state.status') AS status
      FROM session_part p JOIN session_message m ON m.id = p.message_id
-     WHERE m.session_id = ?1 AND p.type = 'tool'
+     WHERE m.session_id = ? AND p.type = 'tool'
      UNION ALL
      SELECT m.seq, j.key, m.time_created, m.time_updated, j.value,
        json_extract(j.value, '$.name'), json_extract(j.value, '$.state.status')
      FROM session_message m, json_each(m.data, '$.content') j
-     WHERE m.session_id = ?1 AND m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'`
+     WHERE m.session_id = ? AND m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'`
 
 type CallRow = { seq: number; ordinal: number; time_created: number; time_updated: number; data: unknown; name: unknown; status: unknown }
 
@@ -496,7 +501,7 @@ function toCall(row: CallRow): Call {
 function callsCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length > 1) fail("calls takes at most one session reference")
   const id = ownSession(args, "calls", database)
-  const where: string[] = [], params: SQLInputValue[] = [id], bind = binder(params)
+  const where: string[] = [], params: SQLInputValue[] = [id, id], bind = binder(params)
   for (const [option, column] of [["name", "name"], ["status", "status"]] as const) {
     const entries = list(options, option)
     if (entries !== undefined) where.push(`${column} IN (${entries.map((entry) => bind(entry)).join(",")})`)
@@ -566,9 +571,9 @@ function showCommand(args: readonly string[], options: Options, database: Databa
   const [reference, seq] = args.length === 1 && /^\d+$/.test(args[0]!) ? [undefined, args[0]] : args
   if (seq !== undefined && !/^\d+$/.test(seq)) fail(`seq must be a non-negative integer, got "${seq}"`)
   const id = ownSession(reference === undefined ? [] : [reference], "show", database)
-  const selector = "SELECT id, seq, type, time_created, data FROM session_message WHERE session_id = ?1"
+  const selector = "SELECT id, seq, type, time_created, data FROM session_message WHERE session_id = ?"
   const row = seq !== undefined
-    ? database.prepare(`${selector} AND seq = ?2`).get(id, Number(seq)) as StoredMessage | undefined
+    ? database.prepare(`${selector} AND seq = ?`).get(id, Number(seq)) as StoredMessage | undefined
     : database.prepare(`${selector} ORDER BY seq DESC LIMIT 1`).get(id) as StoredMessage | undefined
   if (!row) fail(`no ${seq !== undefined ? `message ${seq} ` : "messages "}in ${id}`)
   const message = reader(database)(row)
@@ -702,7 +707,7 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
 function storedRecords(database: Database, id: string | undefined): Map<string, Records> {
   const from = STORE + (id === undefined ? "" : `${encodeURIComponent(id)}/`), to = `${from.slice(0, -1)}0`
   const rows = database.prepare(`SELECT key, value, time_updated FROM kv
-    WHERE key >= ?1 AND key < ?2 AND (key LIKE '%/checkpoints/%' OR key LIKE '%/model/warnings')`).all(from, to) as
+    WHERE key >= ? AND key < ? AND (key LIKE '%/checkpoints/%' OR key LIKE '%/model/warnings')`).all(from, to) as
     { key: string; value: string; time_updated: number }[]
   const sessions = new Map<string, Records>()
   for (const row of rows) {
@@ -804,10 +809,6 @@ function stateCommand(args: readonly string[], options: Options, database: Datab
 
 // --- dispatch --------------------------------------------------------------------
 
-const [major, minor] = process.versions.node.split(".").map(Number)
-if (!(major > 22 || major === 22 && minor >= 13)) {
-  fail(`needs Node >= 22.13 for node:sqlite; this is Node ${process.versions.node}. The nextdcp plugin itself is unaffected.`)
-}
 const { DatabaseSync } = await import("node:sqlite")
 
 const { options, positionals } = parseArgs(process.argv.slice(2))

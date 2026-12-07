@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, measureWorking, parseHandoff, refusedNote, renderWorking } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, measureWorking, nearDuplicates, parseHandoff, refusedNote, renderWorking } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { questionRow } from "./support/question.ts"
 
@@ -18,7 +18,10 @@ const user = (id, text) => ({ id, type: "user", text })
 const refusal = (kind, value, reason) => ({ kind, value, reason })
 const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
 const NOT_FOUND = "quote not found in a user message of this cut"
+/** A quote that repeats a standing rule's wording locates only where the user wrote exactly that. */
+const ECHO = "it repeats a standing rule's wording — quote the user's own words"
 const MALFORMED = "malformed: {constraint, quote} strings, quote non-empty, optional messageID"
+const MALFORMED_RULES = "constraints must be a list of rules {rule, quote?, replaces?} or user quotes"
 /** A stored rule: the formulation the next context reads, the user's pinned words, their message. */
 const stored = (rule, messageID = "") => ({ rule, quote: rule, messageID })
 
@@ -171,10 +174,9 @@ test("malformed or incomplete responses fail closed without leaking output", () 
   for (const [invalid, problem] of [
     [null, "working must be an object"], [[], "working must be an object"], [{ ...working(), unknown: "x" }, "unknown field unknown"],
     [working({ objective: "" }), "objective must be text"], [working({ state: [""] }), "state must be a string list"],
-    [working({ constraints: "not a list" }), "constraints must be a list of rules {rule, quote, replaces?} or user quotes"],
-    [working({ constraints: [{ rule: "A rule without proof." }] }), "constraints must be a list of rules {rule, quote, replaces?} or user quotes"],
-    [working({ constraints: [{ rule: "A rule.", quote: "proof", replaces: "one rule, not a list" }] }), "constraints must be a list of rules {rule, quote, replaces?} or user quotes"],
-    [working({ constraints: [{ rule: "", quote: "proof" }] }), "constraints must be a list of rules {rule, quote, replaces?} or user quotes"],
+    [working({ constraints: "not a list" }), MALFORMED_RULES],
+    [working({ constraints: [{ rule: "A rule.", quote: "proof", replaces: "one rule, not a list" }] }), MALFORMED_RULES],
+    [working({ constraints: [{ rule: "", quote: "proof" }] }), MALFORMED_RULES],
     [working({ references: [{ id: "E1" }] }), "references must be a list of {id, why} pairs"],
   ]) {
     // A malformed present field fails the whole handoff; a prior state never patches it.
@@ -214,10 +216,11 @@ test("a re-sent standing rule is that rule — exact, cut-down, case-folded or m
   assert.deepEqual(extend([user("u1", more)]).working.constraints, [stored(constraint), stored(more, "u1")])
   assert.deepEqual(extend([]).working.constraints, [stored(constraint)])
   assert.deepEqual(extend([]).refused, [refusal("constraint", more, UNQUOTED)])
-  for (const item of ["Do not disturb the active plu", "✅"]) {
-    const mangled = parseHandoff(raw({ working: working({ constraints: [item] }) }), structured(constrained()), [], ids)
-    assert.deepEqual(mangled.refused, [refusal("constraint", item, UNQUOTED)], JSON.stringify(item))
-  }
+  // A quote that repeats a standing rule's wording is the author's memory, not the user's words: it
+  // counts only where the user wrote exactly that, and its refusal says so.
+  const mangled = (item) => parseHandoff(raw({ working: working({ constraints: [item] }) }), structured(constrained()), [], ids).refused
+  assert.deepEqual(mangled("Do not disturb the active plu"), [refusal("constraint", "Do not disturb the active plu", `not a quote from a user message: ${ECHO}`)])
+  assert.deepEqual(mangled("✅"), [refusal("constraint", "✅", UNQUOTED)])
 })
 
 test("references name only archived episodes, at most three; a present list replaces and an omitted one carries forward", () => {
@@ -335,7 +338,8 @@ test("archived user sources locate new rules that left the context; retirement s
   const retirement = raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint: rule, quote: rule }] })
   const refused = parseHandoff(retirement, structured(working({ constraints: [rule] })), [], ids, archived)
   assert.deepEqual(refused.working.constraints, [stored(rule)])
-  assert.deepEqual(refused.refused, [refusal("retirement", rule, NOT_FOUND)])
+  // Its quote is the rule's own wording, the author's memory: the user wrote it before the cut, not in it.
+  assert.deepEqual(refused.refused, [refusal("retirement", rule, `${NOT_FOUND}: ${ECHO}`)])
   assert.deepEqual(parseHandoff(retirement, structured(working({ constraints: [rule] })), [user("new", `Forget it: ${rule}`)], ids, archived).working.constraints, [])
 })
 
@@ -527,6 +531,121 @@ test("a merge of several standing rules stands as written — its own quote, no 
   const unproven = main(edit, rules)
   assert.deepEqual(unproven.refused, [refusal("constraint", extended, UNPROVEN)])
   assert.deepEqual([unproven.working.constraints, unproven.replaced], [[stored(MODULES), stored(FORCE), stored(GREEN)], []])
+})
+
+test("a reworded rule that adds no significant word is a standing rule again, whatever its proof: the standing text and proof stay, and the re-send is named", () => {
+  const said = "the stash is user work, don't force-discard it"
+  const kept = { rule: "Treat the 5 unpushed commits and the stash as potential user work; do not force-discard without confirmation.", quote: said, messageID: "u5" }
+  const base = structured(working({ constraints: [kept, stored(GREEN)] }))
+  const reworded = "Treat unpushed commits and the stash as user work; never force-discard without confirmation."
+  // Any proof — none, an unrelated user sentence, the user's own words, a quote that locates nothing, the rule's own text.
+  for (const [item, users] of [[reworded, []], [reworded, [user("u9", "Something else entirely.")]], [formulated(reworded, said), [user("u9", `Please: ${said}.`)]],
+    [formulated(reworded, "words no user wrote"), []], [formulated(reworded, kept.rule), []]]) {
+    const parsed = parseHandoff(raw({ working: working({ constraints: [item] }) }), base, users, ids)
+    assert.deepEqual(parsed.working.constraints, [kept, stored(GREEN)], JSON.stringify(item))
+    assert.deepEqual(parsed.refused, [], JSON.stringify(item))
+    assert.deepEqual(parsed.resent, [{ rule: reworded, standing: kept.rule }], JSON.stringify(item))
+  }
+  // A word of its own — a condition — is a new rule, and proves its quote like one.
+  const before = "Treat unpushed commits and the stash as user work before discarding anything."
+  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: [formulated(before, "words no user wrote")] }) }), base, [], ids).refused, [refusal("constraint", before, UNPROVEN)])
+  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: [before] }) }), base, [user("u9", "Something else entirely.")], ids).refused, [refusal("constraint", before, UNQUOTED)])
+})
+
+test("under the proof that proved a standing rule a formulation may also cut it down or extend it by two words; a longer or mixed one, or the same under another proof, is a new rule on its own proof", () => {
+  const said = "keep it efficient, reliable, clean, tested, documented, portable, KISS"
+  const kept = { rule: "Keep it efficient, reliable, clean, tested, documented, portable, KISS.", quote: said, messageID: "u5" }
+  const base = structured(working({ constraints: [kept, stored(GREEN)] }))
+  const users = [user("u5", `Please ${said}, always.`)]
+  const edit = (rule, quote = said, rows = users, prior = base) => parseHandoff(raw({ working: working({ constraints: [formulated(rule, quote)] }) }), prior, rows, ids)
+  // A cut-down below four fifths Dice, an extension by one word, by two: the rule again, under its own proof.
+  for (const rule of ["Keep it clean and KISS", "Keep the work efficient, reliable, clean, tested, documented, portable, KISS.", "Keep today's work efficient, reliable, clean, tested, documented, portable, KISS"]) {
+    const parsed = edit(rule)
+    assert.deepEqual(parsed.working.constraints, [kept, stored(GREEN)], rule)
+    assert.deepEqual(parsed.refused, [], rule)
+    assert.deepEqual(parsed.resent, [{ rule, standing: kept.rule }], rule)
+  }
+  // Under another proof the same cut-down is new: it stands on the quote it proves, or is refused without one.
+  const cut = "Keep it clean and KISS", elsewhere = structured(working({ constraints: [{ ...kept, messageID: "u7", quote: "efficient and clean wins" }, stored(GREEN)] }))
+  assert.deepEqual(edit(cut, "words no user wrote", users, elsewhere).refused, [refusal("constraint", cut, UNPROVEN)])
+  assert.deepEqual(edit(cut, said, users, elsewhere).working.constraints, [{ ...kept, messageID: "u7", quote: "efficient and clean wins" }, stored(GREEN), { rule: cut, quote: said, messageID: "u5" }])
+  // Three added words still pass four fifths Dice here, and are new anyway, whatever the proof: the one
+  // that proved the rule, fresh user words, or none.
+  const wider = "Keep today's PCB work efficient, reliable, clean, tested, documented, portable, KISS", fresh = "keep the PCB work clean"
+  assert.deepEqual(edit(wider).working.constraints, [kept, stored(GREEN), { rule: wider, quote: said, messageID: "u5" }])
+  assert.deepEqual(edit(wider, "words no user wrote").refused, [refusal("constraint", wider, UNPROVEN)])
+  assert.deepEqual(edit(wider, fresh, [user("u6", `Please ${fresh}.`)]).working.constraints, [kept, stored(GREEN), { rule: wider, quote: fresh, messageID: "u6" }])
+  // Adding and dropping is no extension, even under the proof that proved the rule: it stands beside the rule.
+  const mixed = "Keep the PCB work efficient, reliable, clean, tested, documented, portable."
+  assert.deepEqual(edit(mixed).working.constraints, [kept, stored(GREEN), { rule: mixed, quote: said, messageID: "u5" }])
+  assert.equal(edit(mixed).resent, undefined)
+})
+
+test("a formulation that drops a negation is never the rule again on another proof or on none — it stands on the user's new words, or is refused — and the proof that proved the rule cannot turn it around", () => {
+  const said = "don't force-push to main, keep the history linear"
+  const kept = { rule: "Do not force-push to main: the history must stay linear.", quote: said, messageID: "u5" }
+  const base = structured(working({ constraints: [kept, stored(GREEN)] }))
+  const flipped = "The history must stay linear; force-push to main."
+  const edit = (item, rows) => parseHandoff(raw({ working: working({ constraints: [item] }) }), base, rows, ids)
+  // Another proof: the user's new words stand beside the rule they reverse, in plain sight.
+  const fresh = "force-push to main"
+  const reversed = edit(formulated(flipped, fresh), [user("u9", `From now on, ${fresh}.`)])
+  assert.deepEqual(reversed.working.constraints, [kept, stored(GREEN), { rule: flipped, quote: fresh, messageID: "u9" }])
+  assert.equal(reversed.resent, undefined)
+  // No proof: refused like any new rule — formulated, or bare, where its wording is the rule's.
+  assert.deepEqual(edit(formulated(flipped, "words no user wrote"), []).refused, [refusal("constraint", flipped, UNPROVEN)])
+  assert.deepEqual(edit(flipped, []).refused, [refusal("constraint", flipped, `not a quote from a user message: ${ECHO}`)])
+  // The proof that proved the rule said the opposite: the formulation is that rule cut down, and the rule stays as it is.
+  const same = edit(formulated(flipped, said), [user("u5", `Please ${said}.`)])
+  assert.deepEqual(same.working.constraints, [kept, stored(GREEN)])
+  assert.deepEqual(same.resent, [{ rule: flipped, standing: kept.rule }])
+})
+
+test("the near-duplicate pairs named to an author are rules that re-send each other whatever their proof, either way round, at most three and in list order — never a rule beside its reverse, a sibling or a numbered step", () => {
+  const plain = "Always ask before publishing.", scoped = "Always ask before publishing to npm."
+  // One rule's words are all in the other's — a narrowing or a cut-down.
+  for (const pair of [[plain, scoped], [plain, "Always ask before anything is published."]]) for (const order of [pair, [...pair].reverse()]) {
+    assert.deepEqual(nearDuplicates(order), [order], order.join(" | "))
+    assert.deepEqual(nearDuplicates(order.map((rule) => stored(rule))), [order], "stored rules pair by their text")
+  }
+  // Each keeps a word of its own, or turns the other around: two rules, no pair.
+  for (const pair of [["Never force-push the main branch.", "Force-push the main branch."], ["Never force-push the main branch.", "Never force-push the develop branch."],
+    ["Release step 1 stays in the checklist.", "Release step 2 stays in the checklist."], ["Ask before publishing.", "Ask after publishing."], [plain, "Publish nothing."]]) {
+    assert.deepEqual(nearDuplicates(pair), [], pair.join(" | "))
+    assert.deepEqual(nearDuplicates([...pair].reverse()), [], pair.join(" | "))
+  }
+  // A pair is found in list order, the earlier rule first, and three are enough to name.
+  const modules = "Use go modules.", cli = "Use go modules for the CLI.", simple = "Keep it simple.", kiss = "Keep it simple, KISS."
+  assert.deepEqual(nearDuplicates([stored(plain), stored(simple), stored(scoped), stored(kiss)]), [[plain, scoped], [simple, kiss]])
+  assert.deepEqual(nearDuplicates([stored(plain), stored(scoped), stored(simple), stored(kiss), stored(modules), stored(cli)]), [[plain, scoped], [simple, kiss], [modules, cli]])
+  const asked = "Ask me first.", releases = "Ask me first for releases."
+  assert.deepEqual(nearDuplicates([stored(plain), stored(scoped), stored(simple), stored(kiss), stored(modules), stored(cli), stored(asked), stored(releases)]),
+    [[plain, scoped], [simple, kiss], [modules, cli]], "a fourth pair, later in the list, is not named")
+  // One rule against four later ones: three pairs are still enough.
+  const feeds = ["Always ask before publishing to npm.", "Always ask before publishing to git.", "Always ask before publishing to pypi.", "Always ask before publishing to homebrew."]
+  assert.deepEqual(nearDuplicates([stored(plain), ...feeds.map(stored)]), feeds.slice(0, 3).map((feed) => [plain, feed]), "a fourth pair of the same rule is not named")
+  assert.deepEqual(nearDuplicates([]), [])
+})
+
+test("a new formulation gathering one rule claims a refinement: it proves its quote first, in user words other than the proof that proved the gathered rule", () => {
+  const ONE = "Every service is a Go module."
+  // Without a quote it is neither a re-send nor proven: refused by name, and the rule it would gather still stands.
+  const bare = main(raw({ working: working({ constraints: [{ rule: ONE, replaces: [MODULES] }] }) }), rules)
+  assert.deepEqual(bare.refused, [refusal("constraint", ONE, "no quote: send the user's words that state the rule")])
+  assert.deepEqual([bare.working.constraints, bare.replaced], [[stored(MODULES), stored(FORCE), stored(GREEN)], []])
+  const said = "go modules for every service", today = "Use Go modules for every service today"
+  const kept = { rule: MODULES, quote: said, messageID: "u5" }
+  const base = structured(working({ constraints: [kept, stored(GREEN)] }))
+  const edit = (quote, rows) => main(raw({ working: working({ constraints: [formulated(today, quote, [MODULES])] }) }), base, rows)
+  // The words that proved the gathered rule prove that rule, not a refinement: the formulation is the rule again.
+  const again = edit(said, [user("u5", `Please use ${said}.`)])
+  assert.deepEqual(again.working.constraints, [kept, stored(GREEN)])
+  assert.deepEqual([again.replaced, again.refused], [[], []])
+  assert.deepEqual(again.resent, [{ rule: today, standing: MODULES }])
+  // New user words make the refinement stand, carrying the proof of the rule it gathered.
+  const refined = edit("go modules today as well", [user("u6", "From now on, go modules today as well.")])
+  assert.deepEqual(refined.working.constraints, [stored(GREEN), { rule: today, quote: "go modules today as well", messageID: "u6", replaces: [MODULES], sources: [{ id: "u5", text: said }] }])
+  assert.deepEqual([refined.replaced, refined.refused, refined.resent], [[{ by: today, old: MODULES }], [], undefined])
 })
 
 test("a record older than formulations still holds: bare strings render as rules and retire on proof, and a native record renders rule texts alone", () => {

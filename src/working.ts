@@ -1,6 +1,6 @@
 import { tokens } from "./tokens.ts"
 import { object } from "./guards.ts"
-import { matchSource, userSources, type SourceRow, type UserSource } from "./user-sources.ts"
+import { echoesRule, matchSource, userSources, type SourceRow, type UserSource } from "./user-sources.ts"
 
 export const DEFAULT_MEMORY_BUDGET = 2_000
 export class HandoffError extends Error {}
@@ -8,19 +8,25 @@ export class HandoffError extends Error {}
  *  own words, pinned to their source, that state it. A rule that merges standing
  *  rules is its own quote, with no message. `replaces` names the standing rules a
  *  main model's edit gathered into this one — kept so a staged edit re-judged at
- *  the cut merges the same way twice. */
-export type Rule = { readonly rule: string; readonly quote: string; readonly messageID: string; readonly replaces?: readonly string[] }
-/** What an author sends for one rule. A message ID rides only on a stored rule's
- *  way back through validation; the validator resolves sources itself. */
-export type RuleInput = { readonly rule: string; readonly quote: string; readonly replaces?: readonly string[]; readonly messageID?: string }
+ *  the cut merges the same way twice. `sources` are the proofs of the rules it
+ *  gathered: where they were the user's, the merge is proven there too. */
+export type Rule = { readonly rule: string; readonly quote: string; readonly messageID: string; readonly replaces?: readonly string[]; readonly sources?: readonly UserSource[] }
+/** What an author sends for one rule: its formulation, the user's words behind it
+ *  and the standing rules it gathers. A quote is owed by every rule but a merge
+ *  of several or a restatement, which are their own proof. Message ID and sources
+ *  ride only on a stored rule's way back through validation; the validator
+ *  resolves sources itself and never takes the author's. */
+export type RuleInput = { readonly rule: string; readonly quote?: string; readonly replaces?: readonly string[]; readonly messageID?: string; readonly sources?: readonly UserSource[] }
 export type Replacement = { readonly by: string; readonly old: string }
+/** An entry that only re-sent a standing rule: the author's wording, and the rule that stands for it. */
+export type Resent = { readonly rule: string; readonly standing: string }
 /** A rule inherited from a record written before formulations existed is its own
  *  quote: its text is the user's pinned words. */
 export const asRule = (item: string | Partial<Rule>): Rule => {
   if (typeof item === "string") return { rule: item, quote: item, messageID: "" }
   const rule = String(item.rule)
   return { rule, quote: typeof item.quote === "string" ? item.quote : rule, messageID: typeof item.messageID === "string" ? item.messageID : "",
-    ...(item.replaces?.length ? { replaces: item.replaces } : {}) }
+    ...(item.replaces?.length ? { replaces: item.replaces } : {}), ...(item.sources?.length ? { sources: item.sources } : {}) }
 }
 export type WorkingMemory = {
   readonly objective: string
@@ -42,6 +48,9 @@ export type Handoff = {
   readonly retiredConstraints: readonly Retirement[]
   /** Standing rules this handoff gathered into the rules that replace them. */
   readonly replaced: readonly Replacement[]
+  /** Entries that only re-sent standing rules, reworded or not: what the author
+   *  sent, and the rule that already stands for it. Absent when nothing was. */
+  readonly resent?: readonly Resent[]
   /** Entries the author sent that were not admitted. An unprovable rule, a
    *  retirement without its proof, or an unknown reference is dropped and named
    *  here; it never fails the handoff. */
@@ -57,6 +66,9 @@ export const refusedNote = (refused: readonly Refused[]): string =>
   refused.map((item) => `${item.kind} "${item.value}" (${item.reason})`).join("; ")
 /** The language refusal, named: carried verbatim into a main model's answer. */
 export const LANGUAGE_FAILURE = "Archive note must stay in the language of the user's messages: no user message is CJK prose, but the note mostly is"
+/** Why a quote that copies a rule's wording is refused: it is the author's
+ *  memory of the rule, not the user's words, so it proves nothing. */
+const ECHO = "it repeats a standing rule's wording — quote the user's own words"
 /** Whether a handoff asks for the archive before its verdict stands: a rule it
  *  could not prove, or a note whose language no recorded user message supports. */
 export const needsArchive = (handoff: Handoff): boolean => handoff.drift === true || handoff.refused.some((item) => item.kind === "constraint")
@@ -70,10 +82,12 @@ export const anchored = (handoff: Handoff): Handoff => {
 const text = (value: unknown): value is string => typeof value === "string" && !!value.trim()
 const list = (value: unknown): value is string[] => Array.isArray(value) && value.every(text)
 const keys = (value: Record<string, unknown>, expected: readonly string[]) => Object.keys(value).every((key) => expected.includes(key))
+const source = (value: unknown): value is UserSource => object(value) && keys(value, ["id", "text"]) && text(value.id) && text(value.text)
 /** One entry as an author sends it: a quote alone, or a formulated rule with the
- *  user's words behind it. */
-const ruleInput = (value: unknown): value is string | RuleInput => text(value) || (object(value) && keys(value, ["rule", "quote", "replaces", "messageID"]) &&
-  text(value.rule) && text(value.quote) && (value.replaces === undefined || list(value.replaces)) && (value.messageID === undefined || typeof value.messageID === "string"))
+ *  user's words behind it and the standing rules it gathers. */
+const ruleInput = (value: unknown): value is string | RuleInput => text(value) || (object(value) && keys(value, ["rule", "quote", "replaces", "messageID", "sources"]) &&
+  text(value.rule) && (value.quote === undefined || text(value.quote)) && (value.replaces === undefined || list(value.replaces)) &&
+  (value.messageID === undefined || typeof value.messageID === "string") && (value.sources === undefined || (Array.isArray(value.sources) && value.sources.every(source))))
 
 const validField = {
   objective: (value: unknown): value is string => text(value),
@@ -86,7 +100,7 @@ const validField = {
 
 /** Per-field shape failures, named: the offending key and its accepted shape. */
 const fieldProblems = (fields: Record<string, unknown>): string[] => {
-  const shape: Record<string, string> = { objective: "must be text", constraints: "must be a list of rules {rule, quote, replaces?} or user quotes", state: "must be a string list",
+  const shape: Record<string, string> = { objective: "must be text", constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs" }
   return Object.keys(fields).map((key) => key in shape
     ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key]}`
@@ -213,25 +227,49 @@ function shellArchive(note: string, corpus: readonly UserSource[]): { readonly a
   return cjkProse(archive) && !corpus.some((row) => cjkProse(row.text)) ? { archive, drift: true } : { archive }
 }
 
+/** The standing rule an author names — in a gather or a retirement: by its exact
+ *  text, then by its folded text (a stray period), then by the ONE rule near the
+ *  name (three quarters Dice, no number the rule lacks, the same negations).
+ *  Several near rules name none: "ambiguous" asks for the exact text; nothing
+ *  near is a stray. */
+const resolveRule = (name: string, rules: readonly Rule[]): Rule | "ambiguous" | undefined => {
+  const key = foldKey(name), exact = rules.find((one) => one.rule === name) ?? rules.find((one) => foldKey(one.rule) === key)
+  if (exact) return exact
+  const found = nearRules(name, rules)
+  return found.length === 1 ? found[0] : found.length > 1 ? "ambiguous" : undefined
+}
+/** The standing rules near a name: at least three quarters Dice, adding no
+ *  number or negation the rule lacks and dropping none of its negations. */
+const nearRules = (name: string, rules: readonly Rule[]): Rule[] => {
+  const fresh = sig(name)
+  return fresh.length ? rules.filter((rule) => { const kept = sig(rule.rule); return !!kept.length && dice(fresh, kept) >= 3 / 4 && noNewFact(minus(fresh, kept)) && !minus(kept, fresh).includes("not") }) : []
+}
+
 /** An omission is NOT evidence that a standing instruction stopped applying.
  *  Retirement must be explicit, auditable, and grounded in a new user message,
- *  with its quote pinned to the exact source span. A retirement that fails any
- *  test is refused and named, never fatal: the rule stays, and the author hears
- *  why. */
-function shellRetirements(items: readonly unknown[], previous: readonly string[], users: readonly UserSource[], refused: Refused[]): Retirement[] {
-  const retired = new Set<string>(), withdrawals: Retirement[] = []
+ *  with its quote pinned to the exact source span. The rule named is resolved
+ *  like a gather's target and recorded by its standing text. A retirement that
+ *  fails any test is refused and named, never fatal: the rule stays, and the
+ *  author hears why. */
+function shellRetirements(items: readonly unknown[], previous: readonly (string | Rule)[], users: readonly UserSource[], refused: Refused[]): Retirement[] {
+  const standing = previous.map(asRule), retired = new Set<string>(), withdrawals: Retirement[] = []
   for (const item of items) {
     const value = object(item) && text(item.constraint) ? item.constraint : JSON.stringify(item) ?? String(item)
     const refuse = (reason: string) => refused.push({ kind: "retirement", value, reason })
     if (!object(item) || !keys(item, ["constraint", "messageID", "quote"]) || !text(item.constraint) || !text(item.quote) ||
         item.messageID !== undefined && !text(item.messageID)) { refuse("malformed: {constraint, quote} strings, quote non-empty, optional messageID"); continue }
     const { constraint, quote, messageID } = item
-    if (!previous.includes(constraint)) { refuse("not a current standing rule"); continue }
-    if (retired.has(constraint)) { refuse("retired more than once in this handoff"); continue }
-    const user = matchSource(users, quote, messageID)
-    if (!user) { refuse("quote not found in a user message of this cut"); continue }
-    retired.add(constraint)
-    withdrawals.push({ constraint, messageID: user.id, quote: user.text })
+    const found = resolveRule(constraint, standing)
+    if (!found) { refuse("not a current standing rule"); continue }
+    if (found === "ambiguous") {
+      refuse(`names several standing rules (${nearRules(constraint, standing).map((one) => `"${one.rule}"`).join("; ")}): use the exact text`); continue
+    }
+    if (retired.has(found.rule)) { refuse("retired more than once in this handoff"); continue }
+    // A quote that repeats a rule's wording is the author's memory, not proof of a withdrawal: it counts only where the user wrote it.
+    const echoes = echoesRule(quote, wordingsOf(standing)), user = matchSource(users, quote, messageID, !echoes)
+    if (!user) { refuse(`quote not found in a user message of this cut${echoes ? `: ${ECHO}` : ""}`); continue }
+    retired.add(found.rule)
+    withdrawals.push({ constraint: found.rule, messageID: user.id, quote: user.text })
   }
   return withdrawals
 }
@@ -239,6 +277,94 @@ function shellRetirements(items: readonly unknown[], previous: readonly string[]
 /** Case, typography and punctuation fold: the loose identity that two spellings
  *  of one rule share — a dropped final period, a merge of adjacent rules. */
 const foldKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, " ").trim()
+
+/** The words that carry a rule's meaning. A negation is one word, "not"; the
+ *  words left are stemmed, so that "searching" and "search" are one. Digits are
+ *  never stemmed: a number is a fact of its own. */
+const SPLIT = /[^\p{L}\p{N}]+/u
+const token = (text: string): string[] => text.normalize("NFKC").replace(/\u2019/g, "'").toLowerCase()
+  .replace(/\bwon't\b/g, "will not").replace(/\bcan't\b/g, "can not").replace(/n't\b/g, " not").split(SPLIT).filter(Boolean)
+const NEG = new Set(["not", "no", "never", "none", "nothing", "neither", "nor", "without", "unless", "cannot"])
+/** Pure function words. NOT here: modality (must, should, can, may, always, only),
+ *  time and condition (if, when, until, before, after, instead) — "ask before
+ *  publishing" and "ask after publishing" are two rules. */
+const STOP = new Set(("a an the i me my mine myself we us our ours ourselves you your yours yourself he him his himself she her hers herself it its itself they them their theirs themselves " +
+  "this that these those who whom whose which what there each every all any some more most many much few several other another " +
+  "and or but so such also both either am is are was were be been being do does did done have has had having will would shall " +
+  "in on at by for with about against between into through during above below to from up down out off over under of as than onto upon per via among across along around beyond within " +
+  "s t re ve ll d m").split(" "))
+const stem = (word: string): string => {
+  if (!/^\p{L}+$/u.test(word) || word.length < 4) return word
+  let kept = word
+  if (kept.endsWith("sses")) kept = kept.slice(0, -2)
+  else if (kept.endsWith("ies")) kept = `${kept.slice(0, -3)}i`
+  else if (!/ss|us|is$/u.test(kept) && kept.endsWith("s")) kept = kept.slice(0, -1)
+  if (kept.length >= 6 && kept.endsWith("ing")) kept = kept.slice(0, -3)
+  else if (kept.length >= 5 && kept.endsWith("ed")) kept = kept.slice(0, -2)
+  if (kept.length >= 5 && kept.endsWith("e")) kept = kept.slice(0, -1)
+  if (kept.length > 3 && /(.)\1$/u.test(kept) && !/[aeiou]|ss|ll|ff|zz$/u.test(kept)) kept = kept.slice(0, -1)
+  return kept
+}
+/** The significant words of a text, stemmed, each negation as "not". */
+const sig = (text: string): string[] => token(text).map((word) => NEG.has(word) ? "not" : STOP.has(word) ? "" : stem(word)).filter(Boolean)
+/** `one` minus `other`, as multisets: what `one` holds that `other` does not. */
+const minus = (one: readonly string[], other: readonly string[]): string[] => {
+  const left = new Map<string, number>()
+  for (const word of other) left.set(word, (left.get(word) ?? 0) + 1)
+  return one.filter((word) => { const times = left.get(word) ?? 0; if (times > 0) left.set(word, times - 1); return times === 0 })
+}
+const digit = (word: string) => /\p{N}/u.test(word)
+/** Multiset Dice of two bags of words: twice what they share over their total. */
+const dice = (one: readonly string[], other: readonly string[]): number => one.length + other.length ? (2 * (one.length - minus(one, other).length)) / (one.length + other.length) : 0
+/** Where a standing rule is proven: its own message, then the proofs of the rules it gathered. */
+const proofs = (rule: Rule): UserSource[] => [...(rule.messageID ? [{ id: rule.messageID, text: rule.quote }] : []), ...(rule.sources ?? [])]
+const unique = (items: readonly UserSource[]): UserSource[] => items.filter((one, at) => items.findIndex((other) => other.id === one.id && other.text === one.text) === at)
+const holds = (long: string, short: string): boolean => { const a = foldKey(long), b = foldKey(short); return !!a && !!b && a.includes(b) }
+/** The same proof: one message, and one wording that contains the other. */
+const sameProof = (rule: Rule, quote: UserSource): boolean =>
+  proofs(rule).some((proof) => proof.id === quote.id && (holds(proof.text, quote.text) || holds(quote.text, proof.text)))
+/** What `text` adds to `wording` and what it drops, by significant word. */
+const difference = (text: string, wording: string): { readonly up: string[]; readonly down: string[] } => {
+  const fresh = sig(text), kept = sig(wording)
+  return { up: minus(fresh, kept), down: minus(kept, fresh) }
+}
+/** No new fact in what a formulation adds over a wording: no number, no negation. */
+const noNewFact = (up: readonly string[]) => !up.some((word) => digit(word) || word === "not")
+/** Whether a formulation adds nothing over a wording — no negation dropped either —
+ *  and is near it, at four fifths Dice. */
+const near = (text: string, wording: string): boolean => {
+  const fresh = sig(text), kept = sig(wording), { up, down } = difference(text, wording)
+  return fresh.length > 0 && kept.length > 0 && !up.length && !down.includes("not") && dice(fresh, kept) >= 4 / 5
+}
+/** Whether a formulation re-sends a standing rule, against one of its wordings
+ *  (its text, then the texts it gathered). For any proof it must add nothing
+ *  and drop no negation, at four fifths Dice; for the proof that proved the rule
+ *  it may also cut the rule down, or extend it by at most two words at four
+ *  fifths. The standing text always stays, so a cut-down loses nothing. A
+ *  rewording proven by the words that proved the rule is the rule again. */
+const reSends = (text: string, standing: Rule, quote: UserSource | undefined): boolean => {
+  const fresh = sig(text)
+  for (const wording of [standing.rule, ...(standing.replaces ?? [])]) {
+    const kept = sig(wording), up = minus(fresh, kept), down = minus(kept, fresh)
+    if (!fresh.length || !kept.length || !noNewFact(up)) continue
+    const overlap = dice(fresh, kept)
+    if (!up.length && !down.includes("not") && overlap >= 4 / 5) return true
+    if (quote && sameProof(standing, quote) && (!up.length || up.length <= 2 && !down.length && overlap >= 4 / 5)) return true
+  }
+  return false
+}
+/** Every wording a standing list owns: each rule's text and the texts it gathered. */
+const wordingsOf = (rules: readonly Rule[]): string[] => rules.flatMap((one) => [one.rule, ...(one.replaces ?? [])])
+
+/** Pairs of standing rules that re-send each other for any proof — duplicates
+ *  their author should gather. At most three, in list order. */
+export const nearDuplicates = (rules: readonly (string | Rule)[]): readonly (readonly [string, string])[] => {
+  const items = rules.map(asRule), pairs: [string, string][] = []
+  for (let one = 0; one < items.length && pairs.length < 3; one++)
+    for (let other = one + 1; other < items.length && pairs.length < 3; other++)
+      if (near(items[one].rule, items[other].rule) || near(items[other].rule, items[one].rule)) pairs.push([items[one].rule, items[other].rule])
+  return pairs
+}
 
 /** Rule-in-rule containment on word boundaries: a short rule never swallows a
  *  longer, different one ("use go" is not inside "use graphql"). */
@@ -275,31 +401,52 @@ const onlyRules = (key: string, rules: readonly string[]): boolean =>
  *  only moves the gather onto it, while a merge of several rules stands as
  *  written, its own quote, and without a gather adds nothing. A rule sent back
  *  with the rules it already gathered restates itself, whoever sends it: only a
- *  gather beyond those is the main model's call. Anything unprovable is refused
- *  and named, never fatal. A source older than the cut keeps a rule reachable
- *  after its message left the context; the cut's own rows still win when both
- *  match. */
-const mergeConstraints = (previous: readonly (string | Rule)[], retired: ReadonlySet<string>, next: readonly (string | RuleInput)[], corpus: readonly UserSource[], refused: Refused[], replace = false): { readonly rules: Rule[]; readonly replaced: Replacement[] } => {
-  const standing = previous.map(asRule).filter((item) => !retired.has(item.rule)), replaced: Replacement[] = []
-  const gone = [...retired].map(foldKey), restating = (key: string, rules: readonly Rule[]) => onlyRules(key, rules.map((item) => foldKey(item.rule)))
+ *  gather beyond those is the main model's call. A reworded re-send is reported
+ *  the same way, and a formulation that re-sends a standing rule it gathers
+ *  nothing from is that rule again whatever its proof: it adds no significant
+ *  word over the rule, at four fifths Dice — for the proof that proved the rule
+ *  it may also cut it down or extend it by two words. A formulation that gathers
+ *  claims a refinement: like any new rule it proves its quote first, in user
+ *  words other than the proof that proved the gathered rule. A quote that
+ *  repeats a standing rule's wording is the author's memory, not the user's
+ *  words: it counts only where the user wrote exactly that. Anything unprovable
+ *  is refused and named, never fatal. A source older than the cut keeps a rule
+ *  reachable after its message left the context; the cut's own rows still win
+ *  when both match. */
+const mergeConstraints = (previous: readonly (string | Rule)[], retired: ReadonlySet<string>, next: readonly (string | RuleInput)[], corpus: readonly UserSource[], refused: Refused[], replace = false):
+  { readonly rules: Rule[]; readonly replaced: Replacement[]; readonly resent: Resent[] } => {
+  const standing = previous.map(asRule).filter((item) => !retired.has(item.rule)), replaced: Replacement[] = [], resent: Resent[] = []
+  const gone = [...retired].map(foldKey)
+  const restating = (key: string) => onlyRules(key, standing.map((item) => foldKey(item.rule)))
+  /** The standing rules a strict restatement repeats: the one containing it, or the ones it is assembled from. */
+  const repeats = (key: string) => standing.filter((one) => containsRule(foldKey(one.rule), key) || containsRule(key, foldKey(one.rule)))
+  // A quote that repeats a standing wording — a rule's own, or one it gathered — is the author's
+  // memory, not the user's words: it counts only where the user wrote exactly that.
+  const echo = (quote: string) => echoesRule(quote, wordingsOf(standing))
+  const locate = (quote: string): UserSource | undefined => matchSource(corpus, quote, undefined, !echo(quote))
+  const again = (rule: string, olds: readonly Rule[]) => { for (const old of olds) resent.push({ rule, standing: old.rule }) }
   const retiredAgain = (value: string) => refused.push({ kind: "constraint", value, reason: "retired in this handoff, so not kept" })
   for (const item of next) {
     if (typeof item === "string") {
-      const source = matchSource(corpus, item), key = foldKey(source?.text ?? item)
-      if (restating(key, standing)) continue
+      const source = locate(item), key = foldKey(source?.text ?? item)
+      if (restating(key)) { again(item, repeats(key)); continue }
       if (onlyRules(key, gone)) { retiredAgain(item); continue }
+      const matches = standing.filter((one) => reSends(key, one, source))
+      if (matches.length) { again(item, matches); continue }
       if (source) standing.push({ rule: source.text, quote: source.text, messageID: source.id })
-      else refused.push({ kind: "constraint", value: item, reason: "not a quote from a user message, and no standing rule matches it" })
+      else refused.push({ kind: "constraint", value: item, reason: echo(item) ? `not a quote from a user message: ${ECHO}` : "not a quote from a user message, and no standing rule matches it" })
       continue
     }
     const rule = item.rule.trim(), olds = [...new Set(item.replaces ?? [])]
     // A stored rule sent back whole restates itself: the rules it already gathered are part of it,
     // so they ask for no power. Only a gather beyond those is the main model's call.
-    const same = standing.find((one) => one.rule === rule), fresh = olds.filter((old) => !same?.replaces?.includes(old))
-    if (same && !fresh.length) continue
+    const same = standing.find((one) => one.rule === rule)
+    const fresh = olds.filter((old) => !(same?.replaces ?? []).some((done) => foldKey(done) === foldKey(old)))
+    if (same && !fresh.length) { again(rule, [same]); continue }
     if (fresh.length && !replace) { refused.push({ kind: "constraint", value: item.rule, reason: "only the main model may replace standing rules" }); continue }
-    const found = fresh.map((old) => standing.find((one) => one.rule === old)), stray = fresh.filter((_, at) => !found[at])
-    if (stray.length) { refused.push({ kind: "constraint", value: item.rule, reason: `gathers a rule that is not standing ("${stray.join('"; "')}")` }); continue }
+    const found = fresh.map((old) => resolveRule(old, standing))
+    if (found.some((one) => !one)) { refused.push({ kind: "constraint", value: item.rule, reason: `gathers a rule that is not standing ("${fresh.filter((_, at) => !found[at]).join('"; "')}")` }); continue }
+    if (found.includes("ambiguous")) { refused.push({ kind: "constraint", value: item.rule, reason: `gathers a rule that several standing rules match ("${fresh.filter((_, at) => found[at] === "ambiguous").join('"; "')}")` }); continue }
     const key = foldKey(rule)
     // A rule that stands cannot have been retired in this handoff, whatever part of it was.
     if (!same && onlyRules(key, gone)) { retiredAgain(item.rule); continue }
@@ -307,22 +454,33 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
     // the standing rule it repeats stands as it is and takes over the gather; a merge of several
     // stands as written, its own proof; anything else is new, proves its quote first, and only
     // then gathers. Standing rules alone, gathering nothing, add nothing — a merge included.
-    const restates = restating(key, standing), kept = same ?? (restates ? standing.find((one) => containsRule(foldKey(one.rule), key)) : undefined)
-    const moved = found.filter((one): one is Rule => !!one && one !== kept)
-    if (restates && !moved.length) continue
-    // A restatement or a merge of several is its own proof: no message, the rule its own quote.
+    const restates = restating(key), kept = same ?? (restates ? standing.find((one) => containsRule(foldKey(one.rule), key)) : undefined)
+    const moved = found.filter((one): one is Rule => !!one && one !== "ambiguous" && one !== kept)
+    if (restates && !moved.length) { again(rule, repeats(key)); continue }
     const own = restates || moved.length > 1
-    const source = own ? { text: rule, id: "" } : matchSource(corpus, item.quote)
-    if (!source) { refused.push({ kind: "constraint", value: item.rule, reason: "quote not found in a user message" }); continue }
-    const by = kept?.rule ?? rule
+    // A new formulation that gathers claims a refinement: like any new rule, it proves its quote first.
+    const claimed = moved.length > 0 && !own
+    const quote = own || item.quote === undefined ? undefined : locate(item.quote)
+    // A formulation that only re-sends a rule it does not gather is that rule again, whatever its proof.
+    const matches = standing.filter((one) => one !== same && one !== kept && !(moved.length > 1 && moved.includes(one)) && reSends(rule, one, quote))
+    // An explicit gather proven by NEW user words is a refinement, and a merge is its own proof: both stand.
+    const refined = (one: Rule) => moved.includes(one) && (own || (!!quote && !sameProof(one, quote)))
+    if (matches.some((one) => !refined(one)) && (!claimed || quote)) { again(rule, matches); continue }
+    // A restatement or a merge of several is its own proof: no message, the rule its own quote.
+    const said = own ? { text: rule, id: "" } : quote
+    if (!said) {
+      refused.push({ kind: "constraint", value: item.rule, reason: item.quote === undefined ? "no quote: send the user's words that state the rule" : `quote not found in a user message${echo(item.quote) ? `: ${ECHO}` : ""}` })
+      continue
+    }
+    const by = kept?.rule ?? rule, sources = unique([...(kept?.sources ?? []), ...moved.flatMap(proofs)]), texts = moved.map((old) => old.rule)
     for (const old of moved) {
       standing.splice(standing.indexOf(old), 1)
       replaced.push({ by, old: old.rule })
     }
-    if (kept) standing[standing.indexOf(kept)] = { ...kept, replaces: [...new Set([...(kept.replaces ?? []), ...moved.map((old) => old.rule)])] }
-    else standing.push({ rule, quote: source.text, messageID: source.id, ...(olds.length ? { replaces: olds } : {}) })
+    if (kept) standing[standing.indexOf(kept)] = { ...kept, replaces: [...new Set([...(kept.replaces ?? []), ...texts])], ...(sources.length ? { sources } : {}) }
+    else standing.push({ rule, quote: said.text, messageID: said.id, ...(texts.length ? { replaces: texts } : {}), ...(sources.length ? { sources } : {}) })
   }
-  return { rules: standing, replaced }
+  return { rules: standing, replaced, resent }
 }
 
 /** Validate before committing. A malformed field fails the whole handoff; an
@@ -342,7 +500,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []
   const { archive, drift } = shellArchive(value.archive, [...archived, ...users])
   const priorRules = base?.working?.constraints ?? base?.constraints ?? []
-  const withdrawn = shellRetirements(value.retiredConstraints, priorRules.map((item) => asRule(item).rule), users, refused)
+  const withdrawn = shellRetirements(value.retiredConstraints, priorRules, users, refused)
   const earlier = base?.retired ?? [], retiredConstraints = [...earlier, ...withdrawn]
   // At most three references survive, and only to episodes that exist: an invented
   // id is dropped and named rather than failing an otherwise valid handoff.
@@ -352,7 +510,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     if (references.length === 3) { refused.push({ kind: "reference", value: ref.id, reason: "beyond the three references kept" }); continue }
     references.push(ref)
   }
-  const { rules, replaced } = mergeConstraints(priorRules, new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused, replace)
+  const { rules, replaced, resent } = mergeConstraints(priorRules, new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused, replace)
   const working: WorkingMemory = {
     objective,
     constraints: rules,
@@ -360,7 +518,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     next: fields.next ?? prior?.next ?? [],
     references,
   }
-  const handoff: Handoff = { archive, working, retiredConstraints, replaced, refused }
+  const handoff: Handoff = { archive, working, retiredConstraints, replaced, refused, ...(resent.length ? { resent } : {}) }
   return drift ? { ...handoff, drift } : handoff
 }
 

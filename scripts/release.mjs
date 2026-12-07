@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 /** The per-user application-data root, following each platform's convention. */
@@ -14,18 +14,32 @@ export function releasesDir(platform = process.platform, env = process.env, home
   return join(env.XDG_DATA_HOME || join(home, ".local", "share"), "opencode", "nextdcp", "releases")
 }
 
+/**
+ * The shipped tree, `src/` and `bin/`, as [path, bytes] pairs in path order so
+ * the digest does not depend on how the filesystem lists a directory.
+ */
+async function shipped(source) {
+  const files = []
+  const walk = async (directory, prefix) => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name), name = prefix + entry.name
+      if (entry.isDirectory()) await walk(path, name + "/")
+      else if (entry.isFile()) files.push([name, await readFile(path)])
+      else throw new Error(`Not a regular file, refusing to release: ${path}`)
+    }
+  }
+  for (const name of ["src", "bin"]) await walk(join(source, name), name + "/")
+  return files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+}
+
 /** Content-addressed releases are never updated in place. Does not edit OpenCode config. */
 export async function createRelease(source, releases) {
   const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"))
   if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(manifest.version)) throw new Error("Invalid release version")
-  const files = new Map([
-    ["index.js", await readFile(join(source, "dist/index.js"))],
-    ["tui.js", await readFile(join(source, "dist/tui.js"))],
-    ["cli.js", await readFile(join(source, "dist/cli.js"))],
-    ["package.json", Buffer.from(JSON.stringify({ name: manifest.name, version: manifest.version, type: "module",
-      bin: { ocq: "./cli.js" },
-      exports: { ".": "./index.js", "./tui": "./tui.js", "./cli": "./cli.js" } }, null, 2) + "\n")],
-  ])
+  const files = await shipped(source)
+  files.push(["package.json", Buffer.from(JSON.stringify({ name: manifest.name, version: manifest.version, type: "module",
+    bin: { ocq: "./bin/ocq.mjs" },
+    exports: { ".": "./src/index.ts", "./tui": "./src/tui.ts" } }, null, 2) + "\n")])
   const hash = createHash("sha256")
   for (const [name, bytes] of files) hash.update(name).update("\0").update(bytes).update("\0")
   const directory = join(releases, `${manifest.version}-${hash.digest("hex").slice(0, 16)}`)
@@ -41,9 +55,10 @@ export async function createRelease(source, releases) {
   await mkdir(staging)
   try {
     for (const [name, bytes] of files) {
+      await mkdir(dirname(join(staging, name)), { recursive: true })
       await writeFile(join(staging, name), bytes, { flag: "wx" })
-      if (name === "cli.js") await chmod(join(staging, name), 0o755)
     }
+    await chmod(join(staging, "bin", "ocq.mjs"), 0o755)
     try { await rename(staging, directory) } catch (error) {
       if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(error.code)) throw error
       // Another publisher may have won the race. Verify; never replace it.

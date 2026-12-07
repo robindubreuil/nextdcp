@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.26**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.27**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -301,25 +301,44 @@ an empty one: a model that sent nothing to change meant exactly that.
   paraphrase cannot stick without its evidence. What a rule adds decides whether
   it needs proof. An exact, cut-down or merged re-send of standing rules *is*
   those rules and changes nothing — the standing rule it repeats keeps its text
-  and proof and takes over any gather. A merge of several standing rules stands
-  as written, its own quote and no message, and without a gather adds nothing.
-  Anything else is new, proves its quote first, and only then gathers. `replaces`
-  names standing rules by exact text, each one currently standing or the whole
-  entry is refused; it is the main model's call alone — a generated handoff's
-  gather is refused by name — and a rule sent back with the rules it already
-  gathered restates itself, whoever sends it. Anything unprovable is dropped and
+  and proof and takes over any gather — and so is a **reworded** one. Rules are
+  compared on stemmed significant words: function words dropped, every negation
+  one word, digits kept. A formulation that, over a standing rule or a wording
+  that rule gathered, adds nothing and drops no negation at four fifths Dice is
+  that rule again whatever its proof; under the proof that proved the rule it may
+  also cut the rule down, or extend it by at most two words at four fifths. The
+  standing text always stays, so a cut-down loses nothing. Word overlap alone
+  would swallow siblings — "never force-push the main branch" against "…develop
+  branch" scores four fifths — hence the added-word test on every lane; a
+  rewording that both adds and drops a significant word under the same proof is
+  the accepted leak. A merge of several standing rules stands as written, its own
+  quote and no message, and without a gather adds nothing. Anything else is new,
+  proves its quote first, and only then gathers: a formulation that gathers claims
+  a refinement, and under the proof that proved the gathered rule it stands only
+  as a real change. `replaces` names standing rules by exact text, by their text
+  up to case and punctuation, or as the one rule near the name (three quarters
+  Dice, no new number or negation); several near ones refuse the entry and name
+  them, and a name that resolves to nothing refuses it too. A gather is the main
+  model's call alone — a generated handoff's is refused by name — and a rule sent
+  back with the rules it already gathered restates itself, whoever sends it. A
+  quote that repeats a standing rule's wording — four fifths of its words inside
+  one rule — is the author's memory, not the user's words: it counts only where
+  the user wrote exactly that. Re-sent entries are counted per standing rule and
+  reported in the digest, never as refusals. Anything unprovable is dropped and
   named. Only that human-answer envelope is normalized as user evidence;
   question input, rendered tool prose, other tools' metadata, attachments,
   injected skills and queued relevance hints hold no user spans. Separate
   answers never form a joined quote.
-- **Retirement.** Requires an exact prior constraint and a quote from such a new
-  human source: explicit withdrawal or correction of a misattributed rule. The
-  archived corpus plays no part: a rule leaves only on a message newer than the
-  cut. Judged per item like an addition — a malformed entry, a rule that is not
-  current, a second withdrawal of the same rule, or a quote no user message of
-  this cut holds is refused and named (`retirement "…" (quote not found in a user
-  message of this cut)`), the rule stays, and the rest of the handoff commits. A
-  rule retired in this handoff and re-sent is refused.
+- **Retirement.** Requires a prior constraint, named like a gather's target, and
+  a quote from such a new human source: explicit withdrawal or correction of a
+  misattributed rule. The archived corpus plays no part: a rule leaves only on a
+  message newer than the cut. Judged per item like an addition — a malformed
+  entry, a rule that is not current or that several near ones match, a second
+  withdrawal of the same rule, or a quote no user message of this cut holds is
+  refused and named (`retirement "…" (quote not found in a user message of this
+  cut)`), the rule stays, and the rest of the handoff commits. A quote that
+  echoes a rule's wording locates strictly, as for an addition. A rule retired in
+  this handoff and re-sent is refused.
 - **References.** At most three `{ id, why }` pairs naming existing episodes.
   Duplicates collapse; an unknown ID or a fourth is dropped and named; a present
   list replaces and an omitted one carries forward.
@@ -379,6 +398,19 @@ structural causes: a verbatim quote cannot be shortened, persist-unresent gave a
 wrongly admitted entry no exit, and nothing made the author classify standing
 against task. Hence the formulated rule with its proof kept beside it, the main
 model's `replaces`, and the size nudge in the digest. The same caveat applies.
+
+The formulated rule exposed the next loss in a fourth sample, one 358-episode
+session with 271 `checkpoint_now` calls carrying 2,684 rule entries: the main
+model re-sent its whole standing list on nearly every call, reworded from memory
+and proved by each rule's own text. Every duplicate in its chain was admitted by
+a main edit — reworded re-sends, and one false proof, a netlist rule pinned to
+the user's opening sentence by loose location; 762 entries were refused, mostly
+as `quote not found in a user message`; and a proper gather failed on a trailing
+period. Hence the reworded re-send, the strict location of a quote that echoes a
+rule, the resolved gather and retirement targets, and the re-sent count and
+near-duplicate pairs in the digest. Replaying the 271 calls through the new
+parser reports 2,395 entries as re-sent, refuses 260 and admits 25, where the
+old one admitted 39. The same caveat applies.
 
 The author keeps only information needed for the next decision or action, an
 unresolved uncertainty, or expensive rediscovery. Host/project instructions stay
@@ -565,8 +597,21 @@ capacity check.
   results. Tool work that continues the round applies it there, with newer work
   riding live beside the summary (`keepID`). A final reply keeps the staging:
   the cut lands at the user's next message, at the staged boundary and with its
-  edit, and the final reply and the new message ride live beside the summary. A
-  failed or interrupted round applies it as continued work. An open gate is only
+  edit, and the final reply and the new message ride live beside the summary —
+  unless it stopped the turn by accident (**idle backstop**): a plain text step
+  right after the call, no question in it, while the staged state still lists
+  next steps and nothing runs in the background. Across one installation 22 of
+  1,070 calls in 21 sessions ended that way, 21 with next steps open. The host's
+  `experimental.idle` hook runs between turns, before the execution completes,
+  and input admitted inside it runs in that same execution: there the plugin
+  sends one synthetic follow-up notice — labeled automated, never a user's words
+  and never a user row, so it neither adds nor retires a constraint — and the
+  runner continues; the next tool call lands the cut as above. Once per staged
+  boundary, at most twice per execution. New input, a question in the reply, a
+  `question` call, background work (its own notice wakes the session again), a
+  subagent reporting to its parent, or a hold re-staged, applied or consumed
+  while the rows were read rules it out. A failed or interrupted round applies it
+  as continued work. An open gate is only
   a schedule: the call answers it, staging the edit normally and clearing the
   gate. No once-per-round restriction; a completed cut moves the boundary,
   permitting another edit. Pending, duplicate-boundary and cooldown safeguards
@@ -793,27 +838,50 @@ request and never changes the session's main model. Reload preserves preferences
 revert does not change them; forks start at default. Warnings are logged, emitted
 to clients, and kept in a last-ten timestamped history, not silently discarded.
 
-Ship self-contained ESM server/TUI bundles with `@opencode/plugin` external and
-no additional runtime dependencies. The peer range is `>=2.3.2 <3`; the development
-SDK is pinned to 2.3.2. There is no older-host adapter. Node 22.18+ runs source
-tests with native type stripping; installed bundles require Node 20+.
+Ship TypeScript sources, not bundles. The package `exports` point at
+`src/index.ts` and `src/tui.ts`, there are no runtime dependencies, and both
+peers are optional because the host supplies `@opencode/plugin`, `effect` and
+`@opentui/core` at run time; so a Git checkout is installable as it stands.
+Nothing may build during an install — the host reifies with `ignoreScripts`,
+and the package declares no build script — and the `ocq` launcher
+(`bin/ocq.mjs`) strips this package's own sources itself because Node refuses
+type stripping under `node_modules`. The peer range is `>=2.3.2 <3`; the
+development SDK is pinned to 2.3.2. There is no older-host adapter. Node 22.18+
+is the floor for the suite, the scripts and `ocq`: type stripping, the
+launcher's `registerHooks` and `node:sqlite` all need it.
 
-Local activation uses content-addressed, never-overwritten release directories,
-not development `dist`. `release:local` typechecks/tests/builds and prints a URI;
+`ocq` binds anonymous `?` placeholders in SQL-text order. Node 22.18's
+`node:sqlite` treats a numbered `?1` as a named parameter and throws
+`column index out of range` for positional values, where 24 and 26 accept them.
+
+Local activation uses content-addressed, never-overwritten release directories
+— `src/`, `bin/` and a generated manifest — not the development checkout.
+`release:local` typechecks and tests, then prints a URI;
 it does not edit host configuration or publish to npm. Deliberately change the
 URI and verify the target session's explicit Location, since server defaults can
 differ from the terminal directory. Config watching applies the release without
 a service restart; retain the old URI for rollback. `release:gh` publishes a
 version commit on GitHub: it refuses an existing release or a misplaced tag,
 pushes a missing lightweight tag first, and takes the title and notes from the
-commit unless overridden.
+commit unless overridden. A GitHub install follows those tags:
+`opencode plugin add 'github:robindubreuil/nextdcp#semver:>=0.27.0'` stores the
+range in the host configuration, which the host resolves against the tags when
+it starts and every 24 hours, installs the newest match into a new generation
+directory and reloads, and rejects a version that fails to load in favour of the
+running one. The floor is 0.27.0 because earlier tags carry a package whose
+entries point at a `dist/` a Git checkout lacks.
 
 Tests cover pure validation/search and controller scheduling, fallback, ownership,
 fork reconstruction, and blocked-write deletion/unload races. Request fixtures
 are checked against OpenCode 2.3.2 shapes but are not a replacement for the host.
 Live activation, a completed custom checkpoint, and retrieval of its newly
 archived dialogue/tool originals establish a narrower smoke-test result—not
-live proof of every fork, fallback, or deletion path.
+live proof of every fork, fallback, or deletion path. The idle backstop was
+probed once on OpenCode 2.4.4 with only the development plugin loaded: a
+scripted session that stopped right after a staged checkpoint drew exactly one
+synthetic notice, 13 ms after its last step, and ran its next steps in the same
+execution, the cut landing at its staged boundary; the same script with no next
+step drew none.
 
 Matched task-quality/cost benchmarks and provider calibration traces remain
 necessary. Include task success, constraint fidelity, recalls/re-reads, total
