@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { CONCLUSION_TOKENS, evidenceWeight, freshEvidence, liveBudget, pause, reminderFor } from "../src/safeguard.ts"
+import { evidenceWeight, freshEvidence, liveBudget, pause, reminderFor } from "../src/safeguard.ts"
 import { evidenceTokens } from "../src/estimate.ts"
 
 const tool = (id, name, status, text = "") => ({ type: "tool", id, name, state: status === "error"
@@ -43,42 +43,40 @@ test("temporary room cannot consume fixed overhead, output or margin", () => {
   assert.equal(liveBudget(200_000, { tokens: 1, weighted: 1 }, 150_000).allowance, 0, "capacity below the baseline leaves the separate capacity check authoritative")
 })
 
-test("a pause states conclusions about the model's own work, or applies its edits, and keeps working", () => {
+test("a pause is any successful step of the model's own work that keeps working", () => {
   const work = [user("u", 1), read("r", 2, 50_000)]
-  const conclude = (id, created, tokens = CONCLUSION_TOKENS, name = "bash") => step(id, created, [{ type: "text", text: "c".repeat(tokens * 4) }, tool(`${id}-call`, name, "completed", "ok")])
-  assert.deepEqual(pause(work), { steps: 1, unseen: 50_000, concluded: false }, "a step answering the user is not a conclusion about own work")
-  assert.equal(pause([...work, conclude("short", 3, CONCLUSION_TOKENS - 1)]).concluded, false, "a preamble is not a conclusion")
-  assert.equal(pause([...work, conclude("other", 3, 0)]).concluded, false, "any other tool still needs stated conclusions")
-  for (const name of ["edit", "write", "multiedit"]) {
-    assert.deepEqual(pause([...work, conclude("applied", 3, 0, name)]), { steps: 2, unseen: 1, concluded: true }, `${name} needs no stated conclusions: what was read went into the files`)
-    assert.equal(pause([...work, step("failed edit", 3, [{ type: "text", text: "c".repeat(400) }, tool("e", name, "error")])]).concluded, false, "a failed edit leaves its file contents needed")
+  const act = (id, created, name = "bash", status = "completed", text = "") => step(id, created,
+    [...(text ? [{ type: "text", text }] : []), tool(`${id}-call`, name, status, "ok")])
+  assert.deepEqual(pause(work), { steps: 1, unseen: 50_000, settled: false }, "a step answering the user is not the model's own work")
+  assert.deepEqual(pause([...work, act("silent", 3)]), { steps: 2, unseen: 1, settled: true }, "a silent successful step is a pause")
+  assert.deepEqual(pause([...work, act("stated", 3, "bash", "completed", "c".repeat(400))]), { steps: 2, unseen: 1, settled: true })
+  for (const name of ["edit", "write", "multiedit", "bash"]) {
+    assert.deepEqual(pause([...work, act("applied", 3, name)]), { steps: 2, unseen: 1, settled: true }, name)
+    assert.equal(pause([...work, act("failed", 3, name, "error")]).settled, false, `${name}: a failed step is retried first`)
   }
-  assert.deepEqual(pause([...work, conclude("long", 3)]), { steps: 2, unseen: 1, concluded: true })
-  assert.deepEqual(pause([...work, read("next", 3, 20_000, "c".repeat(400))]), { steps: 2, unseen: 20_000, concluded: true })
-  assert.equal(pause([...work, step("failed", 3, [{ type: "text", text: "c".repeat(400) }, tool("e", "bash", "error")])]).concluded, false)
-  assert.equal(pause([...work, said("final", 3, 200)]).concluded, false, "a final reply's round end belongs to next-prompt scheduling")
-  assert.equal(pause([...work, conclude("steered", 3), user("u2", 4)]).concluded, false, "steering takes precedence")
-  assert.equal(pause([...work, user("u2", 3), conclude("reply", 4)]).concluded, false, "a reply to the user is not a pause")
-  assert.equal(pause([...work, conclude("ask", 3, CONCLUSION_TOKENS, "question")]).concluded, false, "a human answer is pending")
-  assert.equal(pause([...work, conclude("short", 3, 40)], 40).concluded, true, "the threshold is a parameter for back-testing")
-  assert.deepEqual(pause([user("u", 1)]), { steps: 0, unseen: 1, concluded: false })
+  assert.deepEqual(pause([...work, read("next", 3, 20_000)]), { steps: 2, unseen: 20_000, settled: true }, "how much is unseen is the reminder's check, not the pause's")
+  assert.equal(pause([...work, said("final", 3, 200)]).settled, false, "a final reply's round end belongs to next-prompt scheduling")
+  assert.equal(pause([...work, act("steered", 3), user("u2", 4)]).settled, false, "steering takes precedence")
+  assert.equal(pause([...work, user("u2", 3), act("reply", 4)]).settled, false, "a reply to the user is not a pause")
+  assert.equal(pause([...work, act("ask", 3, "question")]).settled, false, "a human answer is pending")
+  assert.deepEqual(pause([user("u", 1)]), { steps: 0, unseen: 1, settled: false })
 })
 
 test("reminders need worthwhile work, replay until answered, and are spaced by progress", () => {
-  const input = (steps, growth, extra = {}) => ({ checkpoint: "c1", pause: { steps, unseen: 0, concluded: true }, growth, baseline: 200_000, request: growth, ceiling: 900_000, ...extra })
+  const input = (steps, growth, extra = {}) => ({ checkpoint: "c1", pause: { steps, unseen: 0, settled: true }, growth, baseline: 200_000, request: growth, ceiling: 900_000, ...extra })
   assert.equal(reminderFor(input(3, 49_999)), undefined)
   const first = reminderFor(input(3, 50_000))
   assert.deepEqual(first, { checkpoint: "c1", steps: 3, growth: 50_000, kind: "boundary", warned: false })
   assert.equal(reminderFor(input(3, 50_000), first), first, "an identical rebuild replays unanswered guidance")
   assert.equal(reminderFor(input(4, 99_999), first), undefined)
   assert.equal(reminderFor(input(5, 100_000), first)?.kind, "boundary")
-  assert.equal(reminderFor({ ...input(5, 100_000), pause: { steps: 5, unseen: 10_001, concluded: true } }), undefined)
-  assert.equal(reminderFor({ ...input(5, 100_000), pause: { steps: 5, unseen: 0, concluded: false } }), undefined)
+  assert.equal(reminderFor({ ...input(5, 100_000), pause: { steps: 5, unseen: 10_001, settled: true } }), undefined)
+  assert.equal(reminderFor({ ...input(5, 100_000), pause: { steps: 5, unseen: 0, settled: false } }), undefined)
   assert.equal(reminderFor(input(5, 100_000), { ...first, checkpoint: "old" })?.growth, 100_000, "a new checkpoint resets spacing")
 })
 
 test("near capacity warns once per checkpoint, even before a pause", () => {
-  const input = (steps, request, checkpoint = "c1") => ({ checkpoint, pause: { steps, unseen: 50_000, concluded: false }, growth: 60_000, baseline: 50_000, request, ceiling: 90_000 })
+  const input = (steps, request, checkpoint = "c1") => ({ checkpoint, pause: { steps, unseen: 50_000, settled: false }, growth: 60_000, baseline: 50_000, request, ceiling: 90_000 })
   assert.equal(reminderFor(input(1, 76_499)), undefined)
   const warned = reminderFor(input(1, 76_500))
   assert.deepEqual(warned, { checkpoint: "c1", steps: 1, growth: 60_000, kind: "capacity", warned: true })

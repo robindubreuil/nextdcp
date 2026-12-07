@@ -545,19 +545,23 @@ capacity check.
   that is no longer crossed (so round end cannot repay it), and is
   diagnostic-only in `/memory`.
 - **Pause reminders (automatic, tail placement only, mid-round only):** a pause
-  is the latest assistant step having at least 60 estimated tokens of visible
-  text, or having applied edits (`edit`, `write`, `multiedit`: what it read went
-  into the files, so a cut now evicts nothing the next step still needs),
-  following the model's own previous step rather than a user row, and
-  calling tools (so the round continues) with no newer user row and no
-  `question` call pending a human answer. A finished round is left to
-  next-prompt scheduling: a due cut runs before the user's next message is
-  admitted, carrying that message as a relevance hint, and needs no extra model
-  step. A pause is suppressed when that step's own returned
-  evidence plus newer input exceeds 5% of the baseline or any of its tools
-  failed — those results are unseen. A reminder also requires new durable growth
-  of at least 25% of the baseline since the checkpoint and since the previous
-  reminder. Independently, a complete projection at or above 85% of safe
+  is the latest assistant step being a successful step of the model's own work
+  that keeps working: it follows the model's own previous step rather than a
+  user row, calls tools (so the round continues) with no newer user row and no
+  `question` call pending a human answer, and none of its tools failed. Visible
+  text is not required. Replaying a 1,208-request session with 45 cuts against
+  a 47k growth floor: 63% of requests carried no visible text, so a gate of 60
+  estimated tokens of text or applied edits fired its first reminder at a
+  median 60k of growth (p75 92k), where any successful step gives 49k (p75
+  52k), fires 41 reminders against 31, and leaves 10 credits spent carrying
+  growth past the floor before the cut, against 1,023. A
+  finished round is left to next-prompt scheduling: a due cut runs before the
+  user's next message is admitted, carrying that message as a relevance hint,
+  and needs no extra model step. A pause is suppressed when that step's own
+  returned evidence plus newer input exceeds 5% of the baseline: those results
+  are unseen. A reminder also requires new durable growth of at least 25% of
+  the baseline since the checkpoint and since the previous reminder.
+  Independently, a complete projection at or above 85% of safe
   capacity warns once per checkpoint, with the same growth floor. Delivery
   identity is (checkpoint, assistant-step count): an identical rebuild replays
   unanswered guidance; a new step marks it delivered. A cut resets spacing.

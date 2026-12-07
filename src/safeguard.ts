@@ -2,7 +2,6 @@ import type { Row } from "./memory.ts"
 import { durableTokens, evidenceTokens } from "./estimate.ts"
 import { object } from "./guards.ts"
 import { rowCalls } from "./store.ts"
-import { tokens } from "./tokens.ts"
 
 // Scheduling heuristics, not measured quality boundaries or a checkpoint cadence.
 export const EVIDENCE_GRACE_STEPS = 12, EVIDENCE_EXPIRE_STEPS = 28
@@ -13,15 +12,10 @@ export const EVIDENCE_WORK_SHARE = 0.5
 export const REMINDER_SHARE = 0.25
 /** Larger results the model has not seen yet mean it is still gathering. */
 export const UNSEEN_SHARE = 0.05
-/** Visible text this long after work reads as stated conclusions, not a preamble. */
-export const CONCLUSION_TOKENS = 60
-/** A step that applied edits reached the same boundary: what it read went into
- *  the files, so a cut now evicts nothing the next step still needs. */
-export const EDITS: ReadonlySet<string> = new Set(["edit", "write", "multiedit"])
 export const NEAR_SHARE = 0.75, CAPACITY_SHARE = 0.85
 
 export type FreshEvidence = { readonly tokens: number; readonly weighted: number }
-export type Pause = { readonly steps: number; readonly unseen: number; readonly concluded: boolean }
+export type Pause = { readonly steps: number; readonly unseen: number; readonly settled: boolean }
 export type Reminder = {
   readonly checkpoint: string | null
   readonly steps: number
@@ -59,26 +53,26 @@ export function liveBudget(baseline: number, evidence: FreshEvidence, conversati
   return { baseline, allowance, budget: baseline + allowance }
 }
 
-const visibleText = (row: Row) => (row.content ?? []).reduce<number>((sum, part) =>
-  sum + (object(part) && part.type === "text" && typeof part.text === "string" ? tokens(part.text) : 0), 0)
-
-/** Where the latest completed step left the workflow. A pause is a step that
- *  stated conclusions about its own previous tool work, or applied its edits,
- *  and keeps working: it called tools, so the round goes on. A final reply's round end belongs to
- *  next-prompt scheduling, steered by the user's message; a reply to the user,
- *  a steering message or a question's answer takes precedence over a reminder.
- *  The step's own results/errors and any newer input are still unseen. */
-export function pause(rows: readonly Row[], conclusion = CONCLUSION_TOKENS): Pause {
+/** Where the latest completed step left the workflow. A pause is any successful
+ *  step of the model's own work that keeps working: it followed the model's own
+ *  previous step rather than a user row, and called tools, so the round goes on.
+ *  Visible text is not required: most steps have none, and waiting for it held
+ *  the first reminder to a median 60k of growth in one session, where any such
+ *  step would have given 49k.
+ *  A final reply's round end belongs to next-prompt scheduling, steered by the
+ *  user's message; a reply to the user, a steering message or a question's
+ *  answer takes precedence over a reminder, and a failed step is retried first.
+ *  The step's own results and any newer input are still unseen. */
+export function pause(rows: readonly Row[]): Pause {
   const last = rows.findLastIndex((row) => row.type === "assistant")
   const steps = rows.reduce((sum, row) => sum + (row.type === "assistant" ? 1 : 0), 0)
-  if (last < 0) return { steps, unseen: durableTokens(rows), concluded: false }
+  if (last < 0) return { steps, unseen: durableTokens(rows), settled: false }
   const step = rows[last], after = rows.slice(last + 1)
   const tools = (step.content ?? []).filter((part) => object(part) && part.type === "tool") as readonly Record<string, unknown>[]
   const ownWork = rows.slice(0, last).findLast((row) => row.type === "assistant" || row.type === "user")?.type === "assistant"
   const working = tools.length > 0 && !tools.some((part) => part.name === "question") && !after.some((row) => row.type === "user")
   const failed = rowCalls(step).some((call) => call.result.type === "error")
-  const applied = tools.some((part) => EDITS.has(String(part.name)))
-  return { steps, unseen: evidenceTokens([step]) + durableTokens(after), concluded: ownWork && working && !failed && (applied || visibleText(step) >= conclusion) }
+  return { steps, unseen: evidenceTokens([step]) + durableTokens(after), settled: ownWork && working && !failed }
 }
 
 /** Advisory and spaced by real progress, never by hook calls or wall time. An
@@ -94,7 +88,7 @@ export function reminderFor(input: {
   const base = { checkpoint: input.checkpoint, steps: input.pause.steps, growth: input.growth }
   if (!same?.warned && Number.isFinite(input.ceiling) && input.request >= input.ceiling * CAPACITY_SHARE)
     return { ...base, kind: "capacity", warned: true }
-  if (!input.pause.concluded || input.pause.unseen > input.baseline * UNSEEN_SHARE) return undefined
+  if (!input.pause.settled || input.pause.unseen > input.baseline * UNSEEN_SHARE) return undefined
   if (same && input.growth - same.growth < floor) return undefined
   return { ...base, kind: "boundary", warned: same?.warned ?? false }
 }

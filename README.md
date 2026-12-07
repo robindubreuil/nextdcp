@@ -91,8 +91,8 @@ from the terminal's. A local API client can pass `{ location: { directory: proje
 
 Add the working rules in `examples/AGENTS.md` to your global
 `~/.config/opencode/AGENTS.md` or a project's `AGENTS.md`: they have the model
-state conclusions visibly at decision points — which the pause detector keys on —
-apply ready edits before a checkpoint, and say when to query the thinking layer.
+state conclusions visibly at decision points, apply ready edits before a
+checkpoint, and say when to query the thinking layer.
 
 To publish a version on GitHub, run `npm run release:gh -- --commit <sha>` (default
 `HEAD`). The version comes from that commit's `package.json`. The title is the
@@ -412,17 +412,21 @@ nothing below can postpone it.
 ### Reminders at natural pauses
 
 Work usually alternates between gathering (tool batches, often parallel or in
-salvos), thinking, and stating conclusions before acting again. A reminder is
+salvos), thinking, and acting, and most steps say nothing visible. A reminder is
 offered mid-round when the latest completed step **paused**:
 
-- it stated conclusions (at least ~60 estimated tokens of visible text) about
-  the model's own previous tool work, **or applied edits** (`edit`, `write`,
-  `multiedit`: what it read went into the files, so a cut now evicts nothing
-  the next step still needs), and kept working by calling tools; and
-- its own results/errors and any newer input are still unseen only in small
-  amounts (at most 5% of the baseline) and no tool failed in that step; and
+- it is a successful step of the model's own work that keeps working: it
+  followed the model's own previous step rather than a user message, called
+  tools, and none of them failed. Visible text and applied edits are not
+  required; and
+- its own results and any newer input are still unseen only in small amounts
+  (at most 5% of the baseline); and
 - new conversation since the checkpoint, and since the previous reminder, is
   at least 25% of the baseline, so a checkpoint would free meaningful room.
+
+The gate is deliberately that wide: most steps carry no visible text, and
+in a replayed session waiting for stated conclusions held the first reminder to
+a median 60k of growth, where any successful step would have given 49k.
 
 A reply to a user message, a steering message, or a pending `question` answer
 is not a pause: human input comes first. A finished round is not one either:

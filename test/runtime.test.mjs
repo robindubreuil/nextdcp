@@ -123,9 +123,10 @@ const readStep = (id, chars, created, text = "") => timed({ id, type: "assistant
   ...(text ? [{ type: "text", text }] : []),
   { type: "tool", id: `${id}-call`, name: "read", state: { status: "completed", input: { path: id }, content: [{ type: "text", text: "r".repeat(chars) }] } },
 ] }, created)
-// Visible conclusions plus a small acknowledged action: nothing large is unseen.
-const conclusionStep = (id, created) => timed({ id, type: "assistant", content: [{ type: "text", text: "c".repeat(400) },
-  { type: "tool", id: `${id}-call`, name: "edit", state: { status: "completed", input: { path: "file" }, content: [{ type: "text", text: "ok" }] } },
+// A silent successful action, nothing said and nothing large unseen: any such
+// step of the model's own work is a pause.
+const actionStep = (id, created) => timed({ id, type: "assistant", content: [
+  { type: "tool", id: `${id}-call`, name: "bash", state: { status: "completed", input: {}, content: [{ type: "text", text: "ok" }] } },
 ] }, created)
 
 // Successful turns only record growth. A subsequent prompt consumes that boundary.
@@ -3803,10 +3804,10 @@ test("evidence room ages by assistant steps and ends at a successful turn end, n
   assert.match((await resumed.controller.memoryStatus("s")).decision.reason, /temporary working room/)
 })
 
-test("a pause after substantial work suggests one checkpoint; rebuilds replay it, and progress spaces repeats", async () => {
+test("any successful step after substantial work, a silent one included, suggests one checkpoint; rebuilds replay it, and progress spaces repeats", async () => {
   const h = wideHarness({ idle: false })
   h.state.info = { model, time: { busy: 1_000 } }
-  h.state.rows = [timed(user("u", "investigate"), 1_000), readStep("read-1", 240_000, 1_001), conclusionStep("conclude-1", 1_002)]
+  h.state.rows = [timed(user("u", "investigate"), 1_000), readStep("read-1", 240_000, 1_001), actionStep("act-1", 1_002)]
   const build = async () => {
     const request = { ...event(), messages: projectHistory(h.state.rows).messages }, length = request.messages.length
     await h.controller.onContext(request)
@@ -3821,25 +3822,23 @@ test("a pause after substantial work suggests one checkpoint; rebuilds replay it
   assert.doesNotMatch(first, /safeguard/, "the safeguard is not near")
   assert.equal((await h.controller.memoryStatus("s")).decision.action, "reminded")
   assert.equal(await build(), first, "an unanswered identical rebuild replays the same guidance")
-  h.state.rows.push(readStep("small-read", 400, 1_003))
-  assert.equal(await build(), undefined, "work continuing is not another pause")
-  h.state.rows.push(conclusionStep("conclude-2", 1_004))
-  assert.equal(await build(), undefined, "a second pause needs substantial new work")
-  h.state.rows.push(readStep("read-2", 240_000, 1_005), conclusionStep("conclude-3", 1_006))
+  h.state.rows.push(readStep("small-read", 400, 1_003), actionStep("act-2", 1_004))
+  assert.equal(await build(), undefined, "later pauses need substantial new work, not just new steps")
+  h.state.rows.push(readStep("read-2", 240_000, 1_005), actionStep("act-3", 1_006))
   assert.match(await build(), /Paused after ~120k tokens/)
   assert.equal(h.state.compact, 0, "guidance never queues a cut")
 })
 
 test("reminders wait for unseen results, failures or human input and never rewrite the cached system prefix", async () => {
   const cases = [
-    ["unseen result", (rows) => rows.push(readStep("fresh", 60_000, 1_002, "c".repeat(400)))],
-    ["failed step", (rows) => rows.push({ ...conclusionStep("failed", 1_002), content: [{ type: "text", text: "c".repeat(400) },
+    ["unseen result", (rows) => rows.push(readStep("fresh", 60_000, 1_002))],
+    ["failed step", (rows) => rows.push({ ...actionStep("failed", 1_002), content: [
       { type: "tool", id: "failed-call", name: "bash", state: { status: "error", input: {}, error: "failed" } }] })],
-    ["steering message", (rows) => rows.push(conclusionStep("conclude", 1_002), timed(user("steer", "also handle X"), 1_003))],
-    ["reply to the user", (rows) => rows.push(timed(user("steer", "also handle X"), 1_002), conclusionStep("reply", 1_003))],
-    ["pending question", (rows) => rows.push({ ...conclusionStep("ask", 1_002), content: [{ type: "text", text: "c".repeat(400) },
+    ["steering message", (rows) => rows.push(actionStep("act", 1_002), timed(user("steer", "also handle X"), 1_003))],
+    ["reply to the user", (rows) => rows.push(timed(user("steer", "also handle X"), 1_002), actionStep("reply", 1_003))],
+    ["pending question", (rows) => rows.push({ ...actionStep("ask", 1_002), content: [
       { type: "tool", id: "ask-call", name: "question", state: { status: "completed", input: {}, content: [{ type: "text", text: "answer" }] } }] })],
-    ["system notice", (rows) => rows.push(conclusionStep("conclude", 1_002)), { notice: "system" }],
+    ["system notice", (rows) => rows.push(actionStep("act", 1_002)), { notice: "system" }],
   ]
   for (const [label, prepare, options = {}] of cases) {
     const h = wideHarness({ idle: false, ...options })
@@ -3864,7 +3863,7 @@ test("a finished round is left to next-prompt scheduling; a mid-round pause name
   assert.equal(first.messages.length, length, "the user's next prompt steers any due compaction; no extra model step")
   const h = wideHarness({ idle: false })
   h.state.info = { model, time: { busy: 1_000 } }
-  h.state.rows = [timed(user("u", "x".repeat(640_000)), 1_000), readStep("read", 80_000, 1_001), conclusionStep("conclude", 1_002)]
+  h.state.rows = [timed(user("u", "x".repeat(640_000)), 1_000), readStep("read", 80_000, 1_001), actionStep("act", 1_002)]
   const request = { ...event(), messages: projectHistory(h.state.rows).messages }
   await h.controller.onContext(request)
   const text = request.messages.at(-1).content[0].text
@@ -3886,7 +3885,7 @@ test("near safe capacity warns once per checkpoint without queuing a cut", async
   assert.match(text, /^\[Checkpoint headroom — automated notice, not a user message\]/)
   assert.match(text, /Projected input ~80k of ~91k safe tokens/)
   assert.ok(requestTokens(request) <= 90_784, "the warning itself fits safe capacity")
-  h.state.rows.push(conclusionStep("conclude", 1_002))
+  h.state.rows.push(actionStep("act", 1_002))
   assert.equal((await build()).text, undefined, "capacity is warned once; a pause right after needs new work too")
   assert.equal(h.state.compact, 0)
 })
