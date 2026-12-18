@@ -35,7 +35,7 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }))
   const { DatabaseSync } = await import("node:sqlite")
   const db = new DatabaseSync(join(root, "test.db"))
-  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, slug TEXT, title TEXT, directory TEXT, cost REAL,
+  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, slug TEXT, title TEXT, directory TEXT, cost REAL,
     tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
     tokens_cache_write INTEGER, time_created INTEGER, time_updated INTEGER)`)
   db.exec(`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
@@ -45,11 +45,11 @@ async function fixture(t) {
     type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (message_id, ordinal))`)
   db.exec("CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id, ordinal)")
-  const session = db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-  session.run("ses_alpha0001", "alpha-one", "Alpha first", "/w", 2.0, 100, 50, 0, 0, 0, 1000, 5000)
-  session.run("ses_beta0002", "beta-two", "Beta second", "/w", 0.5, 500, 0, 0, 0, 0, 1000, 4000)
-  session.run("ses_alpha0002", "alpha-two", "Alpha sibling", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
-  session.run("ses_empty0003", "empty", "Empty", null, null, null, null, null, null, null, 1000, 2000)
+  const session = db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  session.run("ses_alpha0001", null, "alpha-one", "Alpha first", "/w", 2.0, 100, 50, 0, 0, 0, 1000, 5000)
+  session.run("ses_beta0002", null, "beta-two", "Beta second", "/w", 0.5, 500, 0, 0, 0, 0, 1000, 4000)
+  session.run("ses_alpha0002", null, "alpha-two", "Alpha sibling", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
+  session.run("ses_empty0003", null, "empty", "Empty", null, null, null, null, null, null, null, 1000, 2000)
   const message = db.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
   const part = db.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
   // A session_part row for a part; type and call_id follow the part's JSON as the host writes them.
@@ -96,12 +96,14 @@ async function fixture(t) {
     agent: "build", model: { id: "m", providerID: "p" }, time: { created: 7000 }, content: [],
   }))
   attach("msg_c0", "ses_alpha0002", 0, SHELL_RUNNING, 7000, 7000)
-  // A compaction the host ran on its own: no nextdcp marker, and no record.
+  // A compaction the host ran on its own: no nextdcp marker, and no record. A
+  // user message after it reads it.
   compaction("msg_c1", "ses_alpha0002", 1, 8000, "fallback summary")
+  message.run("msg_c2", "ses_alpha0002", "user", 2, 9000, 9000, JSON.stringify({ text: "and then?", time: { created: 9000 } }))
 
   // Compaction rows of every author, and nextdcp's records for them. The host
   // wraps every kv value it stores, so a record is JSON inside a JSON string.
-  session.run("ses_cut0004", "cut-four", "Cut four", "/w", 0, 0, 0, 0, 0, 0, 1000, 1500)
+  session.run("ses_cut0004", null, "cut-four", "Cut four", "/w", 0, 0, 0, 0, 0, 0, 1000, 1500)
   compaction("msg_k1", "ses_cut0004", 10, 10_000, "标题: 旧摘要和搜索线索", { nextdcp: { version: 2 } })
   compaction("msg_k4", "ses_cut0004", 15, 15_000, "native summary")
   compaction("msg_k2", "ses_cut0004", 20, 20_000, "compactor summary", { nextdcp: { version: 2, author: "compactor", model: "gen#1" } })
@@ -124,6 +126,38 @@ async function fixture(t) {
     { time: 50_000, message: "Working state exceeded its budget (2500 > 2000 estimated tokens); accepted the shortest valid handoff." }], 50_000)
   put("ses_alpha0002/model/warnings", [{ time: 8000, message: "Working-state compaction failed; using native OpenCode compaction." }], 8000)
   put("ses_beta0002/model/warnings", [{ time: 4000, message: "only warnings, no checkpoint ever committed" }], 4000)
+
+  // A subagent's session, its parent ses_alpha0001. Cuts a later row read (2, by
+  // a tool-calling turn; 16, by a user message; 19), cuts no later row read
+  // before a later cut replaced them (4, 18) or ever (6, 22), and the rows
+  // around them in both storage eras. Its tools are named so that the --tool
+  // lists above stay as they are.
+  session.run("ses_sub0005", "ses_alpha0001", "sub-five", "Sub five", "/w", 0, 0, 0, 0, 0, 0, 1000, 3300)
+  const sub = (seq, type, data) => {
+    const created = 1000 + seq * 100
+    message.run(`msg_u${seq}`, "ses_sub0005", type, seq, created, created, JSON.stringify(data))
+  }
+  const turns = (seq, content) => sub(seq, "assistant", { agent: "build", model: { id: "m", providerID: "p" }, time: { created: 1000 + seq * 100 }, content })
+  const calls = (seq, ...names) => names.forEach((name, at) =>
+    attach(`msg_u${seq}`, "ses_sub0005", at, tool(`call_u${seq}_${at}`, name, { status: "completed" }), 1000 + seq * 100, 1000 + seq * 100))
+  sub(0, "user", { text: "sub question" })
+  turns(1, [])
+  calls(1, "grep", "glob", "write", "glob")
+  compaction("msg_u2", "ses_sub0005", 2, 1200, "sub sum two")
+  turns(3, [])
+  calls(3, "write", "write", "write")
+  compaction("msg_u4", "ses_sub0005", 4, 1400, "sub sum four", { nextdcp: { version: 2, author: "main" } })
+  turns(5, [{ type: "text", text: "a reply that called no tool" }])
+  compaction("msg_u6", "ses_sub0005", 6, 1600, "sub sum six")
+  for (let seq = 7; seq < 16; seq++) sub(seq, ["idle", "synthetic", "system"][(seq - 7) % 3], {})
+  compaction("msg_u16", "ses_sub0005", 16, 2600, "sub sum sixteen")
+  sub(17, "user", { text: "go on" })
+  compaction("msg_u18", "ses_sub0005", 18, 2800, "sub sum eighteen")
+  compaction("msg_u19", "ses_sub0005", 19, 2900, "sub sum nineteen")
+  turns(20, [JSON.parse(tool("call_u20", "bash", { status: "completed" }))])
+  turns(21, [])
+  calls(21, "a_very_long_tool_name_for_the_clip_path")
+  compaction("msg_u22", "ses_sub0005", 22, 3200, "sub sum twenty-two")
   db.close()
   return { root, db: join(root, "test.db") }
 }
@@ -171,14 +205,14 @@ test("sessions lists, sorts, greps and truncates", async (t) => {
   const grep = run(db, "sessions", "--grep", "Beta", "--all")
   assert.ok(grep.out.includes("ses_beta0002") && !grep.out.includes("ses_alpha0001"))
   const truncated = run(db, "sessions", "--limit", "2")
-  assert.match(truncated.err, /showing 2 of 5/)
+  assert.match(truncated.err, /showing 2 of 6/)
   assert.equal(truncated.out.trim().split("\n").length, 3, "header plus two rows")
 })
 
 test("sessions --json exposes raw column values", async (t) => {
   const { db } = await fixture(t)
   const rows = JSON.parse(run(db, "sessions", "--json", "--all").out)
-  assert.equal(rows.length, 5)
+  assert.equal(rows.length, 6)
   const alpha = rows.find((row) => row.id === "ses_alpha0001")
   assert.equal(alpha.slug, "alpha-one")
   assert.equal(alpha.messages, 3)
@@ -343,13 +377,17 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
 test("cuts name who authored every compaction row", async (t) => {
   const { db } = await fixture(t)
   const table = lines(run(db, "cuts", "cut-four", "--all").out)
-  assert.match(table[0], /^SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+SUMMARY\s+TIME$/)
+  assert.match(table[0], /^SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+FLAGS\s+SUMMARY\s+BEFORE\s+TIME$/)
   // The CJK summary sets its column's width; the rows around it line up by display width.
   assert.deepEqual(table.slice(1).map((line) => cells(line).slice(0, 4)), [
     ["10", "legacy", "completed", "m#v"], ["15", "native", "completed", "m#v"], ["20", "compactor", "completed", "gen#1"], ["30", "main", "completed", "m#v"],
   ])
-  assert.deepEqual(table.slice(1).map((line) => cells(line).slice(5)), [
-    ["标题: 旧摘要和搜索线索", "1970-01-01"], ["native summary", "1970-01-01"], ["compactor summary", "1970-01-01"], ["main summary", "1970-01-01"],
+  // Nothing but cuts in the session: unread, as no user message and no
+  // tool-calling turn follows any, and each window holds only other cuts.
+  assert.deepEqual(table.slice(1).map((line) => cells(line).slice(5, 6)), [["unread"], ["unread"], ["unread"], ["unread"]])
+  assert.deepEqual(table.slice(1).map((line) => cells(line).slice(6)), [
+    ["标题: 旧摘要和搜索线索", "-", "1970-01-01"], ["native summary", "compaction", "1970-01-01"],
+    ["compactor summary", "compaction compaction", "1970-01-01"], ["main summary", "compaction compaction compaction", "1970-01-01"],
   ])
   const cuts = (...args) => json(db, "cuts", "cut-four", ...args)
   assert.deepEqual(cuts().map((cut) => [cut.session, cut.seq, cut.author, cut.model, cut.generator, cut.preview, cut.status]), [
@@ -358,6 +396,10 @@ test("cuts name who authored every compaction row", async (t) => {
     ["ses_cut0004", 20, "compactor", "gen#1", "gen#1", "compactor summary", "completed"],
     ["ses_cut0004", 30, "main", "m#v", null, "main summary", "completed"],
   ], "a row without the author marker is an older build's; the generator names the stateless model")
+  assert.deepEqual(cuts().map((cut) => [cut.sub, cut.unread, cut.before, cut.after]), [
+    [false, true, "", "compaction"], [false, true, "compaction", "compaction"],
+    [false, true, "compaction compaction", "compaction"], [false, true, "compaction compaction compaction", ""],
+  ], "a main session's cuts: no subagent flag; the windows are the cuts around each, after ending at the one that replaced it")
   assert.deepEqual(cuts().map((cut) => [cut.seq, cut.estTokens > 0, cut.created]), [[10, true, 10_000], [15, true, 15_000], [20, true, 20_000], [30, true, 30_000]])
   assert.deepEqual(cuts("--author", "main,legacy").map((cut) => cut.author), ["legacy", "main"])
   assert.deepEqual(cuts("--seq", "15:20").map((cut) => cut.seq), [15, 20])
@@ -369,9 +411,47 @@ test("cuts name who authored every compaction row", async (t) => {
   assert.deepEqual(json(db, "cuts", "all").map((cut) => [cut.session, cut.seq, cut.author, cut.status]), [
     ["ses_cut0004", 30, "main", "completed"], ["ses_cut0004", 20, "compactor", "completed"], ["ses_cut0004", 15, "native", "completed"],
     ["ses_cut0004", 10, "legacy", "completed"], ["ses_alpha0002", 1, "native", "completed"], ["ses_alpha0001", 2, "native", "?"],
+    ...[22, 19, 18, 16, 6, 4, 2].map((seq) => ["ses_sub0005", seq, seq === 4 ? "main" : "native", "completed"]),
   ])
-  assert.match(lines(run(db, "cuts", "all", "--all").out)[0], /^SESSION\s+SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+SUMMARY\s+TIME$/)
+  assert.match(lines(run(db, "cuts", "all", "--all").out)[0], /^SESSION\s+SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+FLAGS\s+SUMMARY\s+BEFORE\s+TIME$/)
   assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "cuts", "--json", "--all").out).map((cut) => cut.seq), [1], "the own session, when no reference is given")
+})
+
+test("cuts flag a subagent's cuts and those no later row read, with the rows around them", async (t) => {
+  const { db } = await fixture(t)
+  // FLAGS: sub for a subagent's session; unread when no user message and no
+  // tool-calling turn came after the cut before a later cut replaced it.
+  // BEFORE fits 40 characters: whole rows go from the farthest end until they
+  // fit; a single row too long by itself is cut.
+  assert.deepEqual(lines(run(db, "cuts", "sub-five", "--all").out).slice(1).map((line) => { const row = cells(line); return [row[0], row[5], row[7]] }), [
+    ["2", "sub", "user assistant[grep,glob,write+1]"],
+    ["4", "sub,unread", "compaction assistant[write,write,write]"],
+    ["6", "sub,unread", "compaction assistant"],
+    ["16", "sub", "system idle synthetic system"],
+    ["18", "sub,unread", "synthetic system compaction user"],
+    ["19", "sub", "system compaction user compaction"],
+    ["22", "sub,unread", "assistant[a_very_long_tool_name_for_the…"],
+  ])
+  // The JSON carries the whole window: four rows before; after, the rows up to
+  // and including the first that read the cut or replaced it — four shown, the rest counted.
+  assert.deepEqual(json(db, "cuts", "sub-five").map((cut) => [cut.seq, cut.sub, cut.unread, cut.before, cut.after]), [
+    [2, true, false, "user assistant[grep,glob,write+1]", "assistant[write,write,write]"],
+    [4, true, true, "user assistant[grep,glob,write+1] compaction assistant[write,write,write]", "assistant compaction"],
+    [6, true, true, "compaction assistant[write,write,write] compaction assistant", "idle synthetic system idle +6"],
+    [16, true, false, "system idle synthetic system", "user"],
+    [18, true, true, "synthetic system compaction user", "compaction"],
+    [19, true, false, "system compaction user compaction", "assistant[bash]"],
+    [22, true, true, "compaction compaction assistant[bash] assistant[a_very_long_tool_name_for_the_clip_path]", ""],
+  ])
+  const seqs = (...args) => json(db, "cuts", ...args).map((cut) => cut.seq)
+  assert.deepEqual(seqs("sub-five", "--unread"), [4, 6, 18, 22], "--unread keeps the cuts no later row read")
+  assert.deepEqual(seqs("sub-five", "--unread", "--seq", "16:19"), [18], "with a seq range")
+  assert.deepEqual(seqs("sub-five", "--unread", "--author", "main"), [4], "with an author")
+  assert.deepEqual(seqs("cut-four", "--unread"), [10, 15, 20, 30], "each cut of a session of cuts alone was superseded or is the last")
+  assert.equal(seqs("all", "--unread").length, 9, "across every session")
+  // A main session's cut that a later row read carries neither flag.
+  assert.deepEqual(cells(lines(run(db, "cuts", "alpha-two", "--all").out)[1]).slice(5, 8), ["-", "fallback summary", "assistant[shell]"])
+  assert.deepEqual(json(db, "cuts", "alpha-two").map((cut) => [cut.sub, cut.unread, cut.after]), [[false, false, "user"]])
 })
 
 test("state reads the checkpoint chain, the latest working state and every warning", async (t) => {
@@ -417,7 +497,7 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
   for (const args of [
     ["sessions", "--all"], ["sessions", "--tool", "read", "--all"], ["messages", "ses_alpha0001", "--all"],
     ["calls", "ses_alpha0001", "--all"], ["show", "ses_alpha0001", "--json"], ["show", "ses_beta0002", "1", "--json"],
-    ["cuts", "all", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"],
+    ["cuts", "all", "--all"], ["cuts", "all", "--unread", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"],
   ]) {
     assert.equal(run(db, ...args).status, 0, args.join(" "))
   }
@@ -433,6 +513,8 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
   assert.match(run(db, "sessions", "--name", "read").err, /--name is not valid for sessions/)
   assert.match(run(db, "sessions", "--author", "main").err, /--author is not valid for sessions/)
   assert.match(run(db, "messages", "alpha-one", "--grep", "x").err, /--grep is not valid for messages/)
+  assert.match(run(db, "messages", "alpha-one", "--unread").err, /--unread is not valid for messages/)
+  assert.match(run(db, "cuts", "alpha-one", "--unread=1").err, /--unread takes no value/)
   assert.match(run(db, "calls", "alpha-one", "beta").err, /calls takes at most one session reference/)
   assert.match(run(db, "messages", "alpha-one", "beta").err, /messages takes at most one session reference/)
   assert.match(run(db, "show", "alpha-one", "beta", "1").err, /show takes a session reference and an optional message seq/)

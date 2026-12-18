@@ -122,7 +122,7 @@ ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N |
 ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
 ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
-ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--limit N | --all] [--json]
+ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
 ```
 
@@ -157,7 +157,14 @@ model wrote the state), `compactor` (a selected compaction model, named in
 `MODEL`), `legacy` (an older nextdcp build) or `native` (the host compacted
 on its own: the fallback nextdcp reports as a warning, and the one to look
 for first) — with the row's status, estimated size and summary; `--author`
-and `--seq` narrow the list. `ocq state` reads nextdcp's own records: the
+and `--seq` narrow the list. `FLAGS` marks a cut made in a subagent's
+session (`sub`) and one that `--unread` keeps: a cut no later row read — no
+user message and no tool-calling turn came after it before a later cut
+replaced it — so its summary was written for nobody. `BEFORE` is what a cut
+replaced: its four nearest earlier rows, with the tools they called, nearest
+last; in `--json` every cut carries `sub`, `unread` and the rows `before` and
+`after` it in full, `after` ending at the first row that read or replaced it.
+`ocq state` reads nextdcp's own records: the
 checkpoint chain with the latest working state (objective, constraints — each
 rule with the user's words that prove it beneath — state, next, references, and
 the note the last cut left), and the fallback

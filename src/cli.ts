@@ -5,7 +5,7 @@
 //   ocq messages [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
 //   ocq calls    [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 //   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
-//   ocq cuts     [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq cuts     [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 //   ocq state    [session|all] [--limit N | --all] [--json]
 //
 // Complements nextdcp's curated recall archive with raw facts straight from
@@ -22,10 +22,12 @@
 //
 // `cuts` reads compaction rows — who authored each cut (the session model, a
 // selected compaction model, an older plugin build, or the host itself when
-// nextdcp fell back) — and `state` reads nextdcp's own records from the kv
-// table: the checkpoint chain, the latest working state and every stored
-// fallback warning. The plugin's console output never reaches the server
-// log, so these two views are where a fallback can be seen at all.
+// nextdcp fell back), whether a subagent's session made it, whether a later
+// row read it before a later cut replaced it, and the rows around it — and
+// `state` reads nextdcp's own records from the kv table: the checkpoint
+// chain, the latest working state and every stored fallback warning. The
+// plugin's console output never reaches the server log, so these two views
+// are where a fallback can be seen at all.
 
 import { existsSync } from "node:fs"
 import { object } from "./guards.ts"
@@ -44,7 +46,7 @@ usage:
   ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
   ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
-  ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
 
   <session>  a full or shortened ses_ id, or a slug prefix; omitted, the
@@ -63,9 +65,14 @@ for a call's full input and output.
 'ocq cuts' lists compaction rows with their author: main (the session
 model wrote the state), compactor (a selected compaction model), legacy
 (an older nextdcp build) or native (the host compacted on its own — the
-fallback nextdcp reports as a warning). 'ocq state' reads nextdcp's saved
-records: the checkpoint chain with the latest working state, and the
-fallback warnings kept per session.`
+fallback nextdcp reports as a warning). FLAGS marks a cut made in a
+subagent's session (sub) and one that no later row read (unread: no user
+message and no tool-calling turn came after it before a later cut
+replaced it; --unread lists only those). BEFORE is what a cut
+replaced: its four nearest earlier rows, with the tools they called,
+nearest last. 'ocq state' reads nextdcp's saved records: the checkpoint
+chain with the latest working state, and the fallback warnings kept per
+session.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -75,7 +82,7 @@ function fail(message: string): never {
 // --- arguments -----------------------------------------------------------------
 
 const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "author", "part", "max-chars"])
-const FLAG_OPTIONS = new Set(["all", "json", "help"])
+const FLAG_OPTIONS = new Set(["all", "json", "help", "unread"])
 
 type Options = Record<string, string | true>
 
@@ -618,10 +625,63 @@ function showCommand(args: readonly string[], options: Options, database: Databa
 
 const AUTHORS = ["main", "compactor", "legacy", "native"] as const
 type Author = (typeof AUTHORS)[number]
-type CutRow = StoredMessage & { session_id: string }
+type CutRow = StoredMessage & { session_id: string; sub: number; unread: number }
 type Cut = {
   session: string; seq: number; status: string; author: Author; model: string | null; generator: string | null
   est: number; summary: string; created: number
+  sub: boolean; unread: boolean; before: readonly string[]; after: string
+}
+
+// Conditions on a session_message row, as SQL over an alias. A toolful row
+// called a tool: a session_part row for current messages, inline content for
+// older ones. A reading row acts on what precedes it: a user message, or an
+// assistant message that went on to call tools — an idle marker or a
+// text-only reply shows that nobody read on.
+const TOOLFUL = (r: string) => `((EXISTS (SELECT 1 FROM session_part p WHERE p.message_id = ${r}.id AND p.type = 'tool')
+  OR EXISTS (SELECT 1 FROM json_each(${r}.data, '$.content') j WHERE json_extract(j.value, '$.type') = 'tool')))`
+const READING = (r: string) => `(${r}.type = 'user' OR (${r}.type = 'assistant' AND ${TOOLFUL(r)}))`
+// The row was read: a later row reads it before any later cut replaces it.
+const READ = (m: string) => `EXISTS (SELECT 1 FROM session_message r WHERE r.session_id = ${m}.session_id AND r.seq > ${m}.seq
+  AND r.seq < COALESCE((SELECT MIN(c.seq) FROM session_message c WHERE c.session_id = ${m}.session_id AND c.type = 'compaction' AND c.seq > ${m}.seq), 9223372036854775807)
+  AND ${READING("r")})`
+// The row belongs to a subagent's session.
+const SUB = (m: string) => `EXISTS (SELECT 1 FROM session_v2 s WHERE s.id = ${m}.session_id AND s.parent_id IS NOT NULL)`
+// The tool names an assistant row called, in order.
+const NAMES = (r: string) => `COALESCE((SELECT group_concat(json_extract(p.data, '$.name'), ',' ORDER BY p.ordinal) FROM session_part p WHERE p.message_id = ${r}.id AND p.type = 'tool'),
+  (SELECT group_concat(json_extract(j.value, '$.name'), ',') FROM json_each(${r}.data, '$.content') j WHERE json_extract(j.value, '$.type') = 'tool'))`
+
+type WindowRow = { type: string; reading: number; names: unknown }
+
+/** A row as an entry: its type, and for an assistant row the tools it called — the first three, then how many more. */
+function entry(row: WindowRow): string {
+  if (typeof row.names !== "string") return row.type
+  const names = row.names.split(",")
+  return `${row.type}[${names.slice(0, 3).join(",")}${names.length > 3 ? `+${names.length - 3}` : ""}]`
+}
+
+/** The rows around a cut, as entries. Before: the four nearest earlier rows, oldest first. After: the rows up to and including the first that reads the cut or replaces it — four shown, the rest counted. Both statements are prepared once; a loop that breaks out of iterate() leaves its statement ready for the next cut. */
+function neighbourhood(database: Database) {
+  const before = database.prepare(`SELECT r.type, ${NAMES("r")} AS names FROM session_message r WHERE r.session_id = ? AND r.seq < ? ORDER BY r.seq DESC LIMIT 4`)
+  const after = database.prepare(`SELECT r.id, r.type, ${READING("r")} AS reading, ${NAMES("r")} AS names FROM session_message r WHERE r.session_id = ? AND r.seq > ? ORDER BY r.seq`)
+  return (session: string, seq: number): { before: string[]; after: string } => {
+    const earlier = (before.all(session, seq) as unknown as WindowRow[]).reverse()
+    const following: WindowRow[] = []
+    let more = 0
+    for (const row of after.iterate(session, seq) as Iterable<WindowRow>) {
+      if (following.length < 4) following.push(row)
+      else more++
+      if (row.reading === 1 || row.type === "compaction") break
+    }
+    return { before: earlier.map(entry), after: following.map(entry).join(" ") + (more ? ` +${more}` : "") }
+  }
+}
+
+/** Entries joined within a width: whole entries go from the farthest end until they fit; a lone entry too long by itself is cut at a character boundary. */
+function within(entries: readonly string[], max: number): string {
+  let kept = entries
+  while (kept.length > 1 && [...kept.join(" ")].length > max) kept = kept.slice(1)
+  const text = kept.join(" "), clipped = clip(text, max - 1)
+  return clipped.more > 0 ? `${clipped.body}…` : text
 }
 
 /** Who wrote the state a compaction row carries. The plugin records its author
@@ -636,13 +696,14 @@ function cutAuthor(data: Record<string, unknown>): { author: Author; generator: 
   return { author: next.author === "main" || next.author === "compactor" ? next.author : "legacy", generator: typeof next.model === "string" ? next.model : null }
 }
 
-function toCut(row: CutRow, read: (row: StoredMessage) => Message): Cut {
+function toCut(row: CutRow, read: (row: StoredMessage) => Message): Omit<Cut, "before" | "after"> {
   const message = read(row), { data } = message, { author, generator } = cutAuthor(data)
   return {
     session: row.session_id, seq: row.seq, author, generator,
     status: typeof data.status === "string" ? data.status : "?",
     model: generator ?? modelLabel(object(data.model) ? data.model : undefined),
     est: estimate(message), summary: typeof data.summary === "string" ? data.summary : "", created: row.time_created,
+    sub: row.sub === 1, unread: row.unread === 1,
   }
 }
 
@@ -655,27 +716,32 @@ function cutsCommand(args: readonly string[], options: Options, database: Databa
   const where: string[] = ["m.type = 'compaction'"], params: SQLInputValue[] = [], bind = binder(params)
   if (id !== undefined) where.push(`m.session_id = ${bind(id)}`)
   seqFilter(options, where, bind)
+  if (options.unread === true) where.push(`NOT ${READ("m")}`)
   const rows = database
-    .prepare(`SELECT m.id, m.session_id, m.seq, m.type, m.time_created, m.data FROM session_message m
+    .prepare(`SELECT m.id, m.session_id, m.seq, m.type, m.time_created, m.data, ${SUB("m")} AS sub, NOT ${READ("m")} AS unread
+              FROM session_message m
               WHERE ${where.join(" AND ")} ORDER BY ${every ? "m.time_created DESC, m.session_id, " : ""}m.seq`)
     .all(...params) as unknown as CutRow[]
-  const read = reader(database)
+  const read = reader(database), around = neighbourhood(database)
   const matched = rows.map((row) => toCut(row, read)).filter((cut) => authors === undefined || authors.includes(cut.author))
-  const cuts = bounded(matched, matched.length, options), now = Date.now()
+  // The rows around a cut are read for the cuts shown only.
+  const cuts = bounded(matched, matched.length, options).map((cut) => ({ ...cut, ...around(cut.session, cut.seq) })), now = Date.now()
   if (options.json === true) {
     console.log(JSON.stringify(cuts.map((cut) => ({
       session: cut.session, seq: cut.seq, status: cut.status, author: cut.author, model: cut.model, generator: cut.generator,
       estTokens: cut.est, preview: clip(oneline(cut.summary), 60).body, created: cut.created,
+      sub: cut.sub, unread: cut.unread, before: cut.before.join(" "), after: cut.after,
     })), null, 2))
     return
   }
   printTable(
-    [...(every ? ["SESSION"] : []), "SEQ", "AUTHOR", "STATUS", "MODEL", "EST", "SUMMARY", "TIME"],
+    [...(every ? ["SESSION"] : []), "SEQ", "AUTHOR", "STATUS", "MODEL", "EST", "FLAGS", "SUMMARY", "BEFORE", "TIME"],
     cuts.map((cut) => [
       ...(every ? [cut.session] : []), String(cut.seq), cut.author, cut.status, cut.model ?? "-", compact(cut.est),
-      clip(oneline(cut.summary), 60).body, since(cut.created, now),
+      [cut.sub && "sub", cut.unread && "unread"].filter(Boolean).join(",") || "-",
+      clip(oneline(cut.summary), 60).body, cut.before.length ? within(cut.before, 40) : "-", since(cut.created, now),
     ]),
-    [...(every ? [false] : []), true, false, false, false, true, false, false],
+    [...(every ? [false] : []), true, false, false, false, true, false, false, false, false],
   )
 }
 
@@ -821,7 +887,7 @@ const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
 const specific: readonly string[] = {
   sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq"], show: ["part", "max-chars"],
-  cuts: ["author", "seq"], state: [],
+  cuts: ["author", "seq", "unread"], state: [],
 }[command]!
 for (const name of Object.keys(options)) {
   if (name !== "db" && name !== "limit" && name !== "all" && name !== "json" && !specific.includes(name)) {
