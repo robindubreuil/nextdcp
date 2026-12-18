@@ -891,7 +891,7 @@ export function createController(context: Plugin.Context) {
     }
     if (gate && !deferral?.approved) {
       let after: string | undefined
-      if (!state(sessionID).owner?.subagent && idleOption !== Infinity) try {
+      if (idleOption !== Infinity) try {
         after = (await rows()).at(-1)?.id
       } catch (error) { log("round end", error) }
       await repayGate(sessionID, gate, after)
@@ -917,7 +917,9 @@ export function createController(context: Plugin.Context) {
       // it consumed is repaid unless a grant held the round or the boundary already moved.
       // A round end belongs to next-prompt scheduling: with the machinery live the crossing
       // is repaid as a deferred marker, so its cut lands steered by the user's next message.
-      const scheduled = !state(sessionID).owner?.subagent && idleOption !== Infinity
+      // A subagent's round end belongs to it too: its report is already delivered, so a cut
+      // made there is read by nobody; a follow-up to the same session resumes the marker.
+      const scheduled = idleOption !== Infinity
       const gate = entry?.gate
       if (gate) {
         if (entry) entry.gate = undefined
@@ -1000,7 +1002,7 @@ export function createController(context: Plugin.Context) {
         sessionInfo(event.sessionID), ctx.session.context({ sessionID: event.sessionID }, { signal: lifecycle.signal(event.sessionID) }),
       ])
       // Do not reuse another branch/boundary's marker or commit a staged revert.
-      if (state(event.sessionID).owner?.subagent || info.revert || running(rows) ||
+      if (info.revert || running(rows) ||
           deferred.checkpoint !== activeCheckpoint(rows) || deferred.after !== rows.at(-1)?.id) return
       // Marker tokens use their scheduling scope, but admission identity always
       // uses NEW growth, just like context/manual requests for this same boundary.

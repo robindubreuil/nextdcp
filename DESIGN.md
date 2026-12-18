@@ -584,7 +584,10 @@ capacity check.
 - **No later build:** a round ending with an unheld open gate repays its crossing
   as a next-prompt marker (threshold 0), so the cut runs before the user's next
   message is admitted, carrying that message as a relevance hint; without the
-  next-prompt machinery it requests compaction directly.
+  next-prompt machinery it requests compaction directly. A subagent's round
+  end is scheduled the same way: its report is already delivered, so a cut
+  made there would be read by nobody; a follow-up to that session resumes the
+  marker, and a session that ends there reads no cut.
   Without a live round, an eligible crossing requests compaction silently. For
   explicit budgets only, a recent tool failure postpones the soft decision during
   diagnosis; never capacity recovery or the automatic safeguard. Guards/cooldowns

@@ -391,7 +391,11 @@ a plain reply, ended by accident, so the plugin sends one synthetic follow-up
 notice (never a user's words) and the work continues in the same execution; the
 next tool call lands the cut. It is sent once per staged boundary, at most twice
 per execution, and never for a question asked of the user, background work still
-running, or a subagent reporting to its parent. A refused apply is explicit and
+running, or a subagent reporting to its parent. A subagent's round end is
+scheduled like any other: its report is already delivered, so nothing is cut
+while it sits idle — only a marker is written, and a session that ends there
+reads no cut; a follow-up to the same session lands it, steered by that
+message. A refused apply is explicit and
 immediately re-stageable. Pending, duplicate-boundary and three-minute cooldown
 safeguards remain; there is **no once-per-round limit** after a successful cut moves
 the boundary. A later call in the same round **re-stages** instead of being turned

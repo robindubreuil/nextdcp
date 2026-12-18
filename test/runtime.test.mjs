@@ -1418,12 +1418,9 @@ test("a rate spike holds the round's cut automatically while physics still fits"
   assert.equal(h.state.compact, 1, "a crossing with no live round cuts silently")
 })
 
-test("deferred admission is guarded, ignores children, does not loop after compaction, and retries rejection", async () => {
+test("deferred admission is guarded, does not loop after compaction, and retries rejection", async () => {
   const h = harness({ idle: 1 })
-  h.state.info = { parentID: "parent" }
   h.state.rows = [user("u1", "one long enough conversation")]
-  await resume(h)
-  assert.equal(h.state.compact, 0)
   h.state.info = {}
   await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
   await Promise.all([h.controller.onIdle("s"), h.controller.onIdle("s"), h.controller.onIdle("s")])
@@ -1623,6 +1620,61 @@ test("a staged checkpoint waits for the model's next action: tool work applies i
   defers.state.rows.push(running("c1"))
   await compactRows(defers, defers.state.rows)
   assert.equal(generationData(defers.state.prompts.at(-1)).queued, "Now start the next task", "steered by the user's message")
+})
+
+test("a subagent's round end defers like any other: idle cuts nothing, a follow-up lands the cut", async () => {
+  // A staged checkpoint: the report is already delivered, so nothing is cut while idle.
+  const staged = harness({ idle: 1 })
+  staged.state.info = { model, time: { busy: 1 }, parentID: "parent" }
+  staged.state.rows = [user("u1", "a subagent's work behind a staged checkpoint")]
+  await publishCheckpoint(staged, {}, false)
+  staged.state.rows.push(finish("step-final"))
+  await idle(staged)
+  assert.equal(staged.state.compact, 0, "the report is delivered: a cut nobody reads is not made")
+  assert.equal(staged.state.prompts.length, 0, "no generation while a subagent sits idle")
+  assert.equal(staged.state.synthetic.length, 0, "a subagent reporting to its parent is never resumed")
+  const marker = await staged.store.getDeferredCompaction()
+  assert.equal(marker.threshold, 0, "the staged cut is queued unconditionally")
+  assert.equal(marker.after, "step-final")
+  await staged.controller.onPrompt({ ...prompt(), prompt: { text: "Now port it to the TUI", files: [] } })
+  assert.equal(staged.state.compact, 1, "a follow-up to the same session lands the cut")
+  staged.state.rows.push(running("c1"))
+  await compactRows(staged, staged.state.rows)
+  assert.equal(generationData(staged.state.prompts.at(-1)).queued, "Now port it to the TUI", "steered by the follow-up")
+
+  // An open gate's crossing is repaid as the same marker, not into a cut nobody reads.
+  const gate = harness({ budget: 40 })
+  gate.state.info = { model, time: { busy: 1 }, parentID: "parent" }
+  gate.state.rows = [user("u", "x".repeat(800))]
+  await armGate(gate)
+  gate.state.rows.push(finish("step-final"))
+  // The notice's own reply is the report: no further step starts before the session goes idle.
+  await gate.controller.onIdle("s")
+  await setImmediate()
+  assert.equal(gate.state.compact, 0, "the crossing waits for a follow-up")
+  assert.equal((await gate.store.getGateStats()).repaid, 1)
+  assert.equal((await gate.store.getDeferredCompaction()).after, "step-final")
+  await gate.controller.onPrompt(prompt())
+  assert.equal(gate.state.compact, 1, "the follow-up repays it")
+
+  // Successful-turn growth is scheduled the same way.
+  const grown = harness({ idle: 1 })
+  grown.state.info = { model, time: { busy: 1 }, parentID: "parent" }
+  grown.state.rows = [user("u1", "one long enough conversation")]
+  await idle(grown)
+  assert.equal(grown.state.compact, 0, "nothing is generated while a subagent sits idle")
+  assert.equal(grown.state.prompts.length, 0)
+  await grown.controller.onPrompt(prompt())
+  assert.equal(grown.state.compact, 1, "a follow-up consumes the marker")
+
+  // Without next-prompt machinery the staged cut still applies at once.
+  const atonce = harness({ idle: false })
+  atonce.state.info = { model, time: { busy: 1 }, parentID: "parent" }
+  atonce.state.rows = [user("u1", "work behind a staged checkpoint")]
+  await publishCheckpoint(atonce, {}, false)
+  atonce.state.rows.push(finish("step-final"))
+  await idle(atonce)
+  assert.equal(atonce.state.compact, 1, "idle: false keeps applying at once")
 })
 
 test("the staged cut ends at the call: newer work rides live beside the summary", async () => {
@@ -1950,7 +2002,7 @@ test("deferred markers never compact a different boundary, staged revert, child,
   for (const [info, rows] of [
     [{}, []], [{}, [user("u2", "different branch")]], [{}, [...original, user("u2", "new work")]],
     [{}, [native("new-checkpoint"), ...original]], [{}, [running("busy"), ...original]],
-    [{ parentID: "parent" }, original], [{ revert: { messageID: "u1" } }, original],
+    [{ revert: { messageID: "u1" } }, original],
   ]) {
     h.state.info = info
     h.state.rows = rows
