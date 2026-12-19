@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.30**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.31**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -131,8 +131,10 @@ state and catalog. Previously archived branch originals are not erased by revert
 
 A structured prior state is the base every later handoff continues: omitted
 fields carry forward from it. A **native textual checkpoint invalidates stale
-structured objective/state/next**: its summary is authoritative, and the next
-regeneration receives it rather than continuing pre-fallback state.
+structured objective/lanes/state/next**: its summary is authoritative, and the next
+regeneration receives it rather than continuing pre-fallback state. The lanes
+leave with the rest — a native fallback has no plan to carry — so the next state
+opens without one until its author writes it.
 Still-active standing constraints travel separately across that transition.
 
 Adoption uses the saved pending boundary when available. Without an archived cut,
@@ -174,12 +176,15 @@ once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
 merged state is measured against the size target — past the `memory.budget`
 ceiling it is not admitted, and the refusal names the repair. The result carries a
-digest of what the edit became — item counts, estimated size, each admitted
+digest of what the edit became — item counts, estimated size, its lanes by status,
+what it did to the objective and the lanes and the lane boundary it leaves for the
+cut (section 4), each admitted
 rule, the rules a gather replaced (`Replaced: "old", … → "new"`) — and, past the
 target, the request to move reference detail into a file and keep its path; when
 the rules alone pass about 200 tokens, a nudge to keep only rules that outlive
 the task and gather near-duplicates. The prompt and
-the input schema ask for the same discipline: a one-sentence objective, `next`
+the input schema ask for the same discipline: a one-sentence objective, lanes for
+the work streams toward the objective and none for a single-lane task, `next`
 items that are executable steps at named places, an unsettled approach as a
 `state` item marked `UNVERIFIED` with the check that would settle it first in
 `next`.
@@ -219,7 +224,8 @@ One response contains an archive note and replacement working state:
 ```text
 archive: Title line + the cut's conclusions (what was worked out and why,
          ruled out, still unsure; at most 150 words) and distinctive paths/symbols
-working: objective, constraints[{ rule, quote } | quote], state[], next[], references[at most 3]
+working: objective, lanes[{ lane, status, doneWhen?, evidence? }],
+          constraints[{ rule, quote } | quote], state[], next[], references[at most 3]
 retiredConstraints: exact old rule + verbatim new-user evidence
 ```
 
@@ -229,6 +235,12 @@ omitted fields carry forward, and the merged whole receives the same validation
 as a full handoff. A stateless compaction model receives the prior state with
 rule texts alone, never their proofs; it proposes new rules and may neither
 restate nor gather standing ones — a gather is refused by name, every rule stands.
+It is asked to copy the objective unchanged from the previous state, one sentence
+in the user's own terms, and to rewrite it only when the user changed the goal or
+it was wrong from its start; a rewording is disclosed, never refused. Its lanes
+are the one list it does not replace: it only moves them between statuses
+(section 4) — an open lane it leaves out is kept — so a rewrite under its budget
+cannot lose the plan by omission.
 
 After any failure, the remaining attempt requests a complete replacement and
 carries the failure text. If a selected compaction model failed, the remaining
@@ -283,6 +295,43 @@ an empty one: a model that sent nothing to change meant exactly that.
   as written, and a note without a title line is named by its opening line, cut
   to a label at a word boundary; when the title is cut from a longer line, that
   line stays in the body, so a label shortens a note without dropping its text.
+- **Lanes.** `working.lanes` is the plan as state: one entry per work stream
+  toward the objective — `{ lane, status: pending | active | done, doneWhen?,
+  evidence? }` — rendered right under the objective, so that the broader goal and
+  the current lane are the first lines read at every request. `doneWhen` is the
+  commitment, written when a lane opens and kept until it is done; `evidence` is
+  the receipt, so that `done` reads as a claim about verification. Each is kept
+  only with its status: `doneWhen` on an open lane, `evidence` on a done one.
+  Judged per item like a rule: a bare string is a pending lane; a status is read
+  past case, separators and the vocabulary other plan tools trained into models
+  (`completed`, `complete`, `finished` → done; `in_progress`, `current` → active;
+  `todo`, `planned`, `queued` → pending), and one no table knows is pending — the
+  safer error, since a done lane shown open costs a re-check and an open lane
+  shown done skips work. An entry without a readable name, or a second for one
+  lane, is refused and named (`lane "…" (no lane name)`) and never fatal; only a
+  `lanes` field that is no list fails the handoff. A lane keeps what an earlier
+  cut wrote for the lane of that name — its `doneWhen` until done, its `evidence`
+  once done — so a trimmed resend loses neither and nothing is required of a
+  compactor writing under its budget. A name is read as the objective is, past
+  case, spacing and a closing mark, and never more loosely: a respelled resend is
+  the same lane and cannot fork one into two, while distinct lanes never merge; a
+  merge keeps the spelling a lane was opened with, a main-authored edit's stands.
+  The list follows its author like every list, with the asymmetry the rules
+  already have: a main-authored edit replaces it, so an open lane can leave only
+  by the author's own act, and the digest says which did; a generated handoff
+  only moves lanes between statuses — one it names is updated or added, an open
+  one it does not name is kept, a done one it does not name is pruned. A changed
+  goal replaces the lanes with the new goal's. A record written before lanes
+  existed has none, read through one accessor. No cap, and no review, blocked or
+  dropped statuses: a lane that waits is active with the wait in `state` or as
+  its one `next` step; a lane ruled out is done — its investigation settled — or
+  leaves the list, which the finding below names and the archive explains. Not
+  taken: plugin-spawned reviewers or per-lane orchestration — a user's rule to
+  challenge a plan or its result is a standing constraint, and the plugin's part
+  is to keep the lane and its `doneWhen` visible; a nag after cuts spent without
+  a plan — on a cadence the model cannot see, through a channel that discloses;
+  an immutable charter — it goes stale, where the copy rule and the finding give
+  the same with an exit.
 - **Rules.** Prior standing rules the author omits are carried forward,
   including legacy rules without source metadata (a bare string: its text is the
   user's pinned words, and its own quote). Each sent entry is judged on its own:
@@ -368,6 +417,27 @@ not silently erased. Task-local requirements belong in state/next, not an
 ever-growing permanent list; the input schema says so, and when the rules alone
 pass about 200 tokens the digest nudges — a nudge, never a cap, since a rule is
 never truncated.
+
+**What an edit did to the objective and the lanes is said once**, where it can be
+fixed and where it is read: in a main edit's result and in the cut's note, on
+both paths. `Objective reworded — was: "…"` when the wording differs past the
+normalisation, with `Its N open lanes were kept` when any did — neutral, since a
+first objective may be sharpened and a goal may change; the archive says why.
+`Open lanes that left the plan: a; b` — open before, absent after. Only a
+main-authored edit can make that happen, so it is the author's own act: a check
+at write time and a record for the next context. No repair is spent on either: a
+lost user rule is proven by the user's words, a lane is the model's own plan.
+`Marked done without evidence: X` — done now, not done before, and no `evidence`
+after inheritance. Two boundary conditions are deterministic from the committed
+state and are named in the same places as `State at the cut: …`: open lanes and
+none active, or an active lane and `next` empty — the lane is finished but
+unmarked, it waits on the user or on background work, or a compactor trimmed the
+steps. Not a validation failure: refusing it would force filler steps onto a
+lane that waits on the user. In the cut's note the sentence is a fact about the
+cut that stays true, so a boundary a compactor wrote is disclosed to the next
+context. It is never a standing line in the rendered state: that block is a
+snapshot at the last cut, an order in it goes stale as soon as work moves, and
+only another cut could clear it.
 
 Each checkpoint record carries the user sources of its span (`users`), written
 when a handoff is saved and when a native cut is adopted, and memory resolution
@@ -461,7 +531,10 @@ The author keeps only information needed for the next decision or action, an
 unresolved uncertainty, or expensive rediscovery. Host/project instructions stay
 in their authoritative sources. Archive notes are the cut's written conclusions and search cues — what was worked
 out and why, what was ruled out, what is still unsure — not a second
-working-state copy. The latest note's body rides with the working state into the
+working-state copy. The working state renders its fields in the order they are
+needed — the objective, the lanes, the rules, the state, the steps, the
+references — and an empty section is absent, the lanes' block included. The
+latest note's body rides with the working state into the
 next context, headed by its episode id alone: the Title line labels the catalog
 entry, not a conclusion. A pointer alone did not work — across ten sessions the
 latest note was fetched after under a tenth of cuts, while the findings that
@@ -488,6 +561,25 @@ state sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail
 beside it; a staged cut applied at its call-time boundary instead names the row
 after it, keeping that newer work live. System instructions, tool schemas, and
 later conversation are **additional**.
+
+Lanes live in that block and nowhere else, which is the whole of their cost. The
+working state rides the request as the checkpoint summary, first in the history,
+and changes only at cuts: within an episode it is a cached prefix, written once
+at the cut and read at cache-read price by every later request, so a lane list is
+a few dozen tokens paid once per cut, inside the target above — not a per-step
+cost. A plan tool updated between cuts — the flat `pending | in_progress |
+completed` list other harnesses keep in a head block — re-stamps that prefix at
+each update (Claude Code #68140 measured 16.7M tokens of cache writes in 14
+minutes against one), on a cadence the plugin cannot price and the model cannot
+see; reminders fired against a maintained list cause performative churn
+(Claude Code #56415, #40573); and the list is still lost at the cut (Codex
+#38931, Claude Code #8544, #979). Between cuts the live conversation already
+holds the plan. The always-on set — the `recall` and `checkpoint_now`
+descriptions and the schema — moved from 998 to 1,135 estimated tokens, its cap
+from 1,000 to 1,150 for the schema alone: every policy sentence that can wait
+lives where it costs
+nothing until used (the compactor prompt, the digest, the validator's messages,
+the idle notice). A future plan-tool proposal re-reads this paragraph first.
 For a **valid main-authored edit**, exceeding the target is noted in the tool
 result — with the digest of counts, size and pinned rules — and the edit
 commits whole: no truncation and no generation merely to
@@ -508,8 +600,9 @@ Save the structured checkpoint and its archive note before returning
 `model` names the stateless model that generated the state, when one did, and
 the record carries it as `generator`. The record also carries `note`, what the
 cut itself found — a compactor-written state past its target (a main-authored
-edit already heard its size at staging), entries dropped at the cut, a staged
-edit left unused, a note reduced. The summary ends with it (`Last cut: …`), so
+edit already heard its size at staging), entries dropped at the cut, what the cut
+did to the objective and the lanes and the lane boundary it left (section 4), a
+staged edit left unused, a note reduced. The summary ends with it (`Last cut: …`), so
 the next model hears what a warning row never tells it, and a re-render from the
 record alone reproduces the stored summary byte for byte. OpenCode renders the
 checkpoint wrapper plus whatever `keepID` keeps live. A repeated hook with the
@@ -654,8 +747,12 @@ capacity check.
   edit, and the final reply and the new message ride live beside the summary —
   unless it stopped the turn by accident (**idle backstop**): a plain text step
   right after the call, no question in it, while the staged state still lists
-  next steps and nothing runs in the background. Across one installation 22 of
-  1,070 calls in 21 sessions ended that way, 21 with next steps open. The host's
+  next steps or an open lane and nothing runs in the background. Across one
+  installation 22 of 1,070 calls in 21 sessions ended that way, 21 with next
+  steps open — measured before lanes existed. With no step listed the notice
+  asks for the next lane to be opened — its `doneWhen`, then its steps — and it
+  still allows ending the turn when the user's input is needed, so a lane that
+  waits on the user costs one round at most. The host's
   `experimental.idle` hook runs between turns, before the execution completes,
   and input admitted inside it runs in that same execution: there the plugin
   sends one synthetic follow-up notice — labeled automated, never a user's words
@@ -925,7 +1022,8 @@ directory and reloads, and rejects a version that fails to load in favour of the
 running one. The floor is 0.27.0 because earlier tags carry a package whose
 entries point at a `dist/` a Git checkout lacks.
 
-Tests cover pure validation/search and controller scheduling, fallback, ownership,
+Tests cover pure validation/search — the rules, the lanes and what an edit did
+to them among it — and controller scheduling, fallback, ownership,
 fork reconstruction, and blocked-write deletion/unload races. Request fixtures
 are checked against OpenCode 2.3.2 shapes but are not a replacement for the host.
 Live activation, a completed custom checkpoint, and retrieval of its newly
@@ -935,7 +1033,8 @@ probed once on OpenCode 2.4.4 with only the development plugin loaded: a
 scripted session that stopped right after a staged checkpoint drew exactly one
 synthetic notice, 13 ms after its last step, and ran its next steps in the same
 execution, the cut landing at its staged boundary; the same script with no next
-step drew none.
+step drew none — both before lanes existed. A round that stops on open lanes
+with no next step is covered by the suite, not yet by a live probe.
 
 Matched task-quality/cost benchmarks and provider calibration traces remain
 necessary. Include task success, constraint fidelity, recalls/re-reads, total
@@ -951,7 +1050,7 @@ src/
   lifecycle.ts   task admission, cancellation, write fence and tombstones
   store.ts       session/project persistence, imports, graduation and the archived user-source backfill
   memory.ts      cut planning, native adoption, checkpoint chains with their user sources, and rendering
-  working.ts      handoff shell and parser, constraint evidence, titles and rendered size
+  working.ts      handoff shell and parser, constraint evidence, lanes, titles and rendered size
   checkpoint.ts   direct-edit input over the same parser, evidence hashes and the staged-span fence
   user-sources.ts user-row and question-answer spans; exact, folded and loose location of constraint quotes
   estimate.ts    retained/growth/evidence/request meters and calibration

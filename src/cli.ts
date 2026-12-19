@@ -31,6 +31,7 @@
 
 import { existsSync } from "node:fs"
 import { object } from "./guards.ts"
+import { laneLine } from "./working.ts"
 import { durableTokens } from "./estimate.ts"
 import { partTokens, tokens, type Part } from "./tokens.ts"
 import { defaultDatabase } from "./host.ts"
@@ -836,6 +837,12 @@ function printState({ session, head, chain, record, warnings }: StateEntry) {
   }
   if (working) {
     if (typeof working.objective === "string") console.log(`objective: ${working.objective}`)
+    // Lanes as the next context reads them; an unreadable entry is skipped, as every other list skips one.
+    items("lanes", (Array.isArray(working.lanes) ? working.lanes : []).flatMap((lane: unknown) => {
+      if (!object(lane) || typeof lane.lane !== "string" || !lane.lane) return []
+      const status = lane.status === "active" || lane.status === "done" ? lane.status : "pending"
+      return [laneLine({ lane: lane.lane, status, ...(typeof lane.doneWhen === "string" ? { doneWhen: lane.doneWhen } : {}), ...(typeof lane.evidence === "string" ? { evidence: lane.evidence } : {}) })]
+    }))
     constraints(working.constraints)
     items("state", strings(working.state))
     items("next", strings(working.next))

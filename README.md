@@ -165,9 +165,9 @@ replaced: its four nearest earlier rows, with the tools they called, nearest
 last; in `--json` every cut carries `sub`, `unread` and the rows `before` and
 `after` it in full, `after` ending at the first row that read or replaced it.
 `ocq state` reads nextdcp's own records: the
-checkpoint chain with the latest working state (objective, constraints — each
-rule with the user's words that prove it beneath — state, next, references, and
-the note the last cut left), and the fallback
+checkpoint chain with the latest working state (objective, lanes, constraints —
+each rule with the user's words that prove it beneath — state, next, references,
+and the note the last cut left), and the fallback
 warnings kept per session. `cuts all` and `state all` sweep every session,
 `--limit` bounding `state all`.
 
@@ -290,10 +290,32 @@ checkpoint_now({
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
-  `objective` is one sentence. `next` holds executable steps at named places, never an
+  `objective` is one sentence, kept verbatim across cuts unless the user changes it
+  or it proves wrong. `next` holds executable steps at named places, never an
   unanalysed design: an unsettled approach is a `state` item marked `UNVERIFIED`, with
   the check that would settle it as the first `next` step. Reference detail that lives
   in a file (tables, payloads, geometry) is kept as its path, not copied.
+- `lanes` keeps the broader goal in view across cuts: the work streams toward the
+  objective — a phase, a deliverable that takes several steps, a queued request —
+  each `{ lane, status, doneWhen?, evidence? }`, `status` being `pending`, `active`
+  or `done`. `lane` is a short name; `doneWhen` is what makes it done, one checkable
+  clause written when it opens and kept until then; `evidence` names what verified
+  it once it is. Steps stay in `next`; a single-lane task needs none, and recently
+  finished lanes stay as the record. The next context reads them right under the
+  objective (`active: Issue 2 design — done when: …`). Each lane is admitted on its
+  own: a bare string is a pending lane, a status is read past case, separators and
+  the usual synonyms (`completed`, `in_progress`, …), and one the validator does not
+  know is pending — the safer error, since a lane shown done skips work; an entry
+  without a readable name, or a second for one lane, is dropped and named like an
+  unproven rule. A lane sent without `doneWhen` keeps the one it was opened with
+  until done, and a done lane sent without `evidence` keeps the one it had. A lane
+  is its name as the objective is read — past case, spacing and a closing mark — so
+  a respelled resend never forks one lane into two. A **main-authored edit**
+  replaces the list, as every list does, and its result names the open lanes that
+  left (`Open lanes that left the plan: …`). A **compactor** handoff only moves
+  lanes between statuses: one it names is updated or added, an open one it leaves
+  out is kept, a done one it leaves out is pruned. A changed goal replaces them
+  with the new goal's.
 - `constraints` holds only **new standing user rules** — what must still hold once
   the current task ends. Send each as `{ rule, quote, replaces? }`. `rule` is your
   formulation, one self-contained imperative of at most ~20 words, and the text the
@@ -368,9 +390,18 @@ checkpoint_now({
   reference detail to move into a file; above `memory.budget` (default 2k) the edit
   is **not admitted**, and the refusal names the repair — move the detail, then
   re-send, or send `{}` for compactor generation. The result reports what the edit
-  became — item counts, estimated size, each admitted rule, the standing rules it
-  re-sent (`2 standing rules re-sent — already kept; send only new rules.`), and
-  the rules a gather replaced (`Replaced: "old", … → "new"`). When the standing
+  became — item counts, estimated size, its lanes by status (`Lanes: 3 (1 done,
+  1 active, 1 pending).`), what it did to the objective and the lanes, each
+  admitted rule, the standing rules it re-sent (`2 standing rules re-sent —
+  already kept; send only new rules.`), and the rules a gather replaced
+  (`Replaced: "old", … → "new"`). What it did to the objective and the lanes is
+  said once: `Objective reworded — was: "…". Its 2 open lanes were kept.`,
+  `Open lanes that left the plan: …` (only a main-authored edit can make that
+  happen) and `Marked done without evidence: …`. The state no next step continues
+  from is named the same way — `State at the cut: no lane is active while 2 lanes
+  remain open.` or `State at the cut: an active lane lists no next step.` — where a
+  re-stage fixes it, never as a refusal: a lane that waits on the user has no step
+  to list. When the standing
   rules alone run past ~200 tokens it adds a nudge to keep only rules that
   outlive the task and gather near-duplicates, naming up to three pairs it found
   (`"A" ≈ "B"`): a nudge, never a cap — rules are never truncated.
@@ -389,9 +420,13 @@ pointer to everything older (`Older episodes and exact evidence: recall
 id=catalog; search: recall(query).`). A cut that found something ends its summary
 with **`Last cut: …`**: a compactor-written state past its target (a main-authored
 edit already heard its size at staging), entries dropped at the cut (an unproven
-rule or retirement, an unknown reference), a staged edit left unused and replaced
-by generation, a note reduced to its episode name. It is stored with the checkpoint
-and reaches the next model with the summary, where a warning row never does.
+rule or retirement, an unknown reference, an unreadable lane), what the cut did
+to the objective and the lanes (`Objective reworded — was: "…"`, open lanes that
+left the plan, a lane marked done without evidence) and the lane boundary it left
+(`State at the cut: …`, as above — a fact about the cut that stays true), a
+staged edit left unused and replaced by generation, a note reduced to its episode
+name. It is stored with the checkpoint and reaches the next model with the
+summary, where a warning row never does.
 
 **Admission is not completion.** The tool reports **Prepared**, **Already pending**,
 **Not admitted**, or **Failed**. Prepared means the cut is **staged at this step
@@ -400,12 +435,15 @@ work that continues the round applies the staged cut at its call-time boundary �
 episode ends at the call itself, and newer work rides live beside the summary. A
 final reply keeps the context intact; the cut then lands at the user's next message,
 still at the staged boundary and with its edit — **unless the state still lists
-`next` steps**: a turn that stops right after a staged checkpoint, its last step
-a plain reply, ended by accident, so the plugin sends one synthetic follow-up
-notice (never a user's words) and the work continues in the same execution; the
-next tool call lands the cut. It is sent once per staged boundary, at most twice
-per execution, and never for a question asked of the user, background work still
-running, or a subagent reporting to its parent. A subagent's round end is
+`next` steps or an open lane**: a turn that stops right after a staged checkpoint,
+its last step a plain reply, ended by accident, so the plugin sends one synthetic
+follow-up notice (never a user's words) and the work continues in the same
+execution — with the first next step, or, with none listed, by opening the next
+lane: its `doneWhen`, then its steps; the next tool call lands the cut. It is sent
+once per staged boundary, at most twice per execution, and never for a question
+asked of the user, background work still running, or a subagent reporting to its
+parent. The notice itself allows ending the turn when the user's input is needed,
+so a lane that waits on the user costs one round at most. A subagent's round end is
 scheduled like any other: its report is already delivered, so nothing is cut
 while it sits idle — only a marker is written, and a session that ends there
 reads no cut; a follow-up to the same session lands it, steered by that
@@ -626,8 +664,8 @@ every cut, and when a structured prior state is supplied it may return only the
 changed fields, validated as the merged whole. **At most two generation attempts
 are shared across generation, repair and selected-model fallback.**
 Every retry carries its failure; a repeated hook reuses an already committed
-checkpoint rather than generating again. Only the current objective, standing rules
-(each its formulation; the user's words behind it are kept as proof, never shown),
+checkpoint rather than generating again. Only the current objective, its lanes,
+standing rules (each its formulation; the user's words behind it are kept as proof, never shown),
 relevant verified state, unfinished work, at most three evidence references, and
 the last cut's written conclusions are kept visible. Completed work is archived,
 not appended to the handoff. An
@@ -788,6 +826,14 @@ and backups accordingly.
   in the tool result, not capped. Task-local requirements belong with unfinished
   work, not the permanent constraint list. Mechanical validation cannot prove
   semantic completeness or that a retirement is justified.
+- Lanes are a snapshot at the last cut, not a live plan: between cuts the
+  conversation is the truth, and the rendered block carries no standing order —
+  the boundary it leaves (open lanes with none active, an active lane with no next
+  step) is said once, in the edit's result and in the cut's note, never as a line
+  that goes stale. `done` is its author's claim: `evidence` names what verified
+  the lane and nothing re-runs it — a lane marked done without any is only named.
+  A native fallback loses the lanes with the rest of the structured state, and
+  the next state starts without a plan.
 - An opaque provider-native checkpoint with no textual summary stays under
   native control rather than being replaced. Episode-based recall, archive
   search, and later custom episodes may be unavailable on that chain; an

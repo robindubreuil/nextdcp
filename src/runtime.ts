@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -42,18 +42,26 @@ const RULE_TARGET = 200
 const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
 /** The rule texts of a list that may still hold the bare strings of an older record. */
 const ruleTexts = (rules: readonly (string | Rule)[]): string[] => rules.map((item) => asRule(item).rule)
-/** What an edit became: the merged state's counts and size, each admitted rule
- *  with its proof pinned to the user's words, the standing rules it re-sent and
- *  gathered, and — past the target — where reference detail belongs instead of
- *  the state. */
-const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[]): string => {
+/** What an edit became: the merged state's counts and size, its lanes by status,
+ *  what it did to the objective and the lanes — a reworded objective, open lanes
+ *  that left, a lane marked done unproven — the lane boundary it left for the cut,
+ *  each admitted rule with its proof pinned to the user's words, the standing
+ *  rules it re-sent and gathered, and — past the target — where reference detail
+ *  belongs instead of the state. `was` is the state the edit replaces. */
+const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"]): string => {
   const { state, next, constraints } = handoff.working
   const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule)), target = Math.min(STATE_TARGET, budget)
+  const lanes = lanesOf(handoff.working)
+  const spread = (["done", "active", "pending"] as const).flatMap((status) => { const count = lanes.filter((lane) => lane.status === status).length; return count ? [`${count} ${status}`] : [] })
+  const findings = laneFindings(was, handoff.working), atCut = laneBoundary(handoff.working)
   const gathered = [...new Set(handoff.replaced.map((item) => item.by))].map((by) => `${handoff.replaced.filter((item) => item.by === by).map((item) => `"${item.old}"`).join(", ")} → "${by}"`)
   const weight = tokens(ruleTexts(constraints).join("\n"))
   const resent = new Set((handoff.resent ?? []).map((item) => item.standing)).size
   const pairs = nearDuplicates(constraints).map(([one, other]) => `"${one}" ≈ "${other}"`)
   return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
+    (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
+    (findings.length ? ` ${findings.join(" ")}` : "") +
+    (atCut ? ` State at the cut: ${atCut}.` : "") +
     (resent ? ` ${resent} standing rule${resent === 1 ? "" : "s"} re-sent — already kept; send only new rules.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
     (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
@@ -849,11 +857,16 @@ export function createController(context: Plugin.Context) {
         if (unretired.length) await warnCycle(`The compactor's handoff proposed ${unretired.length} retirement${unretired.length === 1 ? "" : "s"} without proof: ${refusedNote(unretired)}. Standing rules are unchanged.`)
       }
       // The cut's findings ride into the next context with the summary, since a
-      // warning row never reaches the model: what to shed, what was dropped, and
-      // when the staged edit gave way to generation.
+      // warning row never reaches the model: what to shed, what was dropped, what
+      // the cut did to the objective and the lanes, the lane boundary it left —
+      // a fact about the cut that stays true — and when the staged edit gave way
+      // to generation.
+      const atCut = laneBoundary(handoff.working)
       const note = [
         author === "compactor" ? sizeFinding(size, memoryBudget) : "",
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
+        ...laneFindings(prior.working, handoff.working),
+        atCut ? `State at the cut: ${atCut}.` : "",
         stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut.` : "",
         reduced ? `The archive note was not in the language of the user's messages; it was reduced to "Title: ${id}".` : "",
       ].filter(Boolean).join(" ")
@@ -995,16 +1008,18 @@ export function createController(context: Plugin.Context) {
   }
   /** The idle backstop, run by the host between turns, before the execution
    *  completes. A round that stops right after a staged checkpoint — its last
-   *  step text only, while the staged state still lists next steps — stopped by
-   *  accident: the cut waits for a tool call that never comes. A synthetic notice,
-   *  never a user's words, continues the work in the same execution: once per
-   *  staged boundary, at most RESUME_LIMIT times per execution. What could be a
-   *  deliberate stop rules the notice out: new input, a question asked of the
-   *  user, background work still running (its notice wakes the session again), a
-   *  subagent reporting to its parent. */
+   *  step text only, while the staged state still lists next steps or an open
+   *  lane — stopped by accident: the cut waits for a tool call that never
+   *  comes. A synthetic notice, never a user's words, continues the work in the
+   *  same execution: once per staged boundary, at most RESUME_LIMIT times per
+   *  execution. What could be a deliberate stop rules the notice out: new
+   *  input, a question asked of the user, background work still running (its
+   *  notice wakes the session again), a subagent reporting to its parent. */
   const onIdleHook = async ({ sessionID, background }: SessionIdle) => {
     const entry = sessions.get(sessionID), held = entry?.hold
-    if (!entry || !held?.proposal || held.resumed || !held.proposal.handoff.working.next.length) return
+    if (!entry || !held?.proposal || held.resumed) return
+    const staged = held.proposal.handoff.working
+    if (!staged.next.length && !lanesOf(staged).some((lane) => lane.status !== "done")) return
     if (background.length || entry.owner?.subagent || (entry.resumes ?? 0) >= RESUME_LIMIT) return
     try {
       const rows = await ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) })
@@ -1360,7 +1375,7 @@ export function createController(context: Plugin.Context) {
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
       if (size > memoryBudget) throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling; ${DETAIL}, then re-send, or send {} for compactor generation`)
-      notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints)}`
+      notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints, base?.working ?? existing.working)}`
       if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
       const observed = entry.evidence
       regenerate = !observed ? "No current main-model evidence observation is available."

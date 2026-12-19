@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { questionRow } from "./support/question.ts"
 
@@ -198,6 +198,96 @@ test("omitted fields carry forward and present lists replace; without a prior st
     const required = /Handoff has an invalid handoff schema: working\.objective is required because no prior working state can supply it/
     assert.throws(() => parseHandoff(raw({ working: {} }), base, [], ids), required)
   }
+})
+
+const lane = (name, status = "pending", extra = {}) => ({ lane: name, status, ...extra })
+/** A handoff sending lanes over `prior`: generated ones merge, a main-authored edit (`replace`) replaces. */
+const laneEdit = (lanes, prior = working(), replace = false) => parseHandoff(raw({ working: { lanes } }), structured(prior), [], ids, [], replace)
+
+test("lanes are admitted one by one: a bare string is a pending lane, a status is read past case, separators and synonyms, and an unreadable or repeated lane is refused and named", () => {
+  const sent = ["Docs", { lane: "Design", status: "In Progress" }, { lane: "Build", status: "COMPLETED", evidence: "6bca214" }, { lane: "Review", status: "blocked" }, null, 7, { status: "active" }, { lane: "Design", status: "done" }]
+  const parsed = laneEdit(sent, undefined)
+  assert.deepEqual(parsed.working.lanes, [lane("Docs"), lane("Design", "active"), lane("Build", "done", { evidence: "6bca214" }), lane("Review")],
+    "the vocabulary every other plan tool trained into models is read; an unknown status is the safer error, pending")
+  assert.deepEqual(parsed.refused, [refusal("lane", "null", "no lane name"), refusal("lane", "7", "no lane name"), refusal("lane", '{"status":"active"}', "no lane name"),
+    refusal("lane", "Design", "a second entry for the same lane")])
+  assert.equal(refusedNote(parsed.refused), 'lane "null" (no lane name); lane "7" (no lane name); lane "{"status":"active"}" (no lane name); lane "Design" (a second entry for the same lane)')
+  assert.deepEqual(lanesOf(parsed.working), parsed.working.lanes)
+  assert.deepEqual(lanesOf(working()), [], "a record written before lanes existed has none")
+  assert.throws(() => parseHandoff(raw({ working: working({ lanes: "Design" }) }), undefined, [], ids),
+    /^Error: Handoff has an invalid handoff schema: lanes must be a list of lanes \{lane, status: pending\|active\|done, doneWhen\?, evidence\?\} or of lane names$/, "only a field that is no list fails the handoff")
+})
+
+test("a lane keeps its doneWhen until done and its evidence once done through a trimmed resend; each leaves with its status", () => {
+  const prior = working({ lanes: [lane("Design", "active", { doneWhen: "both reviews are settled" }), lane("Build", "done", { evidence: "6bca214" })] })
+  const settled = (lanes, replace = false) => laneEdit(lanes, prior, replace).working.lanes
+  assert.deepEqual(settled([{ lane: "Design" }, { lane: "Build", status: "done" }]),
+    [lane("Design", "pending", { doneWhen: "both reviews are settled" }), lane("Build", "done", { evidence: "6bca214" })], "a bare resend moves the status and nothing else")
+  assert.deepEqual(settled([{ lane: "Design", status: "done", doneWhen: "read no more" }]), [lane("Design", "done")], "the commitment leaves with the status; an unnamed done lane goes")
+  assert.deepEqual(settled([{ lane: "Build", status: "active", evidence: "a stale receipt" }]),
+    [lane("Design", "active", { doneWhen: "both reviews are settled" }), lane("Build", "active")], "a lane reopened keeps no evidence")
+  assert.deepEqual(settled([{ lane: "Docs", status: "done", doneWhen: "the README names lanes", evidence: "README L120" }, lane("Cuts", "active", { doneWhen: "the suite is green" })], true),
+    [lane("Docs", "done", { evidence: "README L120" }), lane("Cuts", "active", { doneWhen: "the suite is green" })], "a new lane keeps both while written for its status")
+})
+
+test("a generated handoff only moves lanes between statuses while a main-authored edit replaces the list", () => {
+  const prior = working({ lanes: [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs", "pending")] })
+  const edit = (lanes, replace = false) => laneEdit(lanes, prior, replace).working
+  assert.deepEqual(edit([{ lane: "Design", status: "done", evidence: "reviews settled" }, { lane: "Build", status: "pending", doneWhen: "tests green" }]).lanes,
+    [lane("Design", "done", { evidence: "reviews settled" }), lane("Docs"), lane("Build", "pending", { doneWhen: "tests green" })],
+    "a named lane is updated, a new one appended, an unnamed open one kept and an unnamed done one pruned, in the prior order")
+  assert.deepEqual(edit([]).lanes, [lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs")], "an empty list from a compactor drops no open lane")
+  const replaced = [{ lane: "Design", status: "done", evidence: "reviews settled" }, { lane: "Build", status: "pending", doneWhen: "tests green" }]
+  assert.deepEqual(edit(replaced, true).lanes, replaced, "a main-authored edit decides the list, its order included")
+  assert.deepEqual(edit([], true), working(), "and can leave none: no key is written")
+  assert.deepEqual(edit(undefined).lanes, prior.lanes, "an omitted field carries forward, under either author")
+  assert.deepEqual(edit(undefined, true).lanes, prior.lanes)
+})
+
+test("a lane's name is read past case, spacing and a closing mark, so a resend never forks a lane; a merge keeps the spelling it was opened with", () => {
+  const prior = working({ lanes: [lane("Design Review", "active", { doneWhen: "both reviews settle" })] })
+  assert.deepEqual(laneEdit([{ lane: "design  review.", status: "done" }], prior).working.lanes, [lane("Design Review", "done")])
+  assert.deepEqual(laneEdit([{ lane: "design review", status: "pending" }], prior).working.lanes,
+    [lane("Design Review", "pending", { doneWhen: "both reviews settle" })], "the name it was opened with, the commitment it keeps")
+  assert.deepEqual(laneEdit([{ lane: "design review", status: "active" }], prior, true).working.lanes,
+    [lane("design review", "active", { doneWhen: "both reviews settle" })], "a main-authored edit's spelling stands")
+  assert.deepEqual(laneEdit(["Docs", "docs ", { lane: "DOCS" }], undefined).refused,
+    [refusal("lane", "docs", "a second entry for the same lane"), refusal("lane", "DOCS", "a second entry for the same lane")], "named as trimmed")
+  assert.deepEqual(laneFindings(prior, { ...prior, lanes: [lane("design review", "active", { doneWhen: "both reviews settle" })] }), [], "a respelling leaves no lane behind")
+  assert.deepEqual(laneEdit([{ lane: "Design", status: "done" }, { lane: "Design Review", status: "done" }], prior).working.lanes,
+    [lane("Design Review", "done"), lane("Design", "done")], "only the same wording is the same lane")
+})
+
+test("the state renders its lanes second, one line each — status and name, then the commitment while open or the receipt once done — and no block without lanes", () => {
+  const lanes = [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs"), lane("Release", "done")]
+  const rendered = renderWorking(working({ lanes, constraints: [constraint] }), "E2")
+  assert.match(rendered, /^## Current working state\nObjective: Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nUser constraints:\n- Do not disturb the active plugin\./)
+  assert.ok(measureWorking(working({ lanes }), "E2").size > measureWorking(working(), "E2").size, "lanes count toward the budget")
+  assert.doesNotMatch(renderWorking(working(), "E2"), /Lanes/, "a state without lanes renders no heading")
+})
+
+test("lane findings say what an edit did to the objective and the lanes, once; the boundary sentence names the state no next step continues from", () => {
+  const before = working({ lanes: [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs", "pending")] })
+  const after = (objective, lanes) => ({ ...before, objective, lanes })
+  assert.deepEqual(laneFindings(undefined, after("Ship it", [lane("Design", "done")])), ["Marked done without evidence: Design."], "a first state is checked, not compared")
+  assert.deepEqual(laneFindings(before, after("Ship the polished Issue 2", [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "done"), lane("Build")])),
+    ["Objective reworded — was: \"Implement bounded working memory\". Its 1 open lane was kept.", "Open lanes that left the plan: Docs.", "Marked done without evidence: Design."])
+  assert.deepEqual(laneFindings(before, after("Implement bounded working memory.", [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "done", { evidence: "reviews settled" })])),
+    ["Open lanes that left the plan: Docs."], "a closing mark is no rewording; a lane that left done took its proof with it")
+  assert.deepEqual(laneFindings(before, after("Implement bounded working memory", [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs")])),
+    [], "an unchanged plan is no finding")
+  const unproven = after("Implement bounded working memory", [lane("Cuts", "done", { evidence: "6bca214" }), lane("Docs", "done")])
+  assert.deepEqual(laneFindings(before, unproven), ["Open lanes that left the plan: Design.", "Marked done without evidence: Docs."])
+  assert.deepEqual(laneFindings(unproven, unproven), [], "a lane left done unproven is named where it happened, not at every cut after")
+  const boundary = (lanes, next = ["Run isolated tests."]) => laneBoundary({ ...working(), lanes, next })
+  assert.equal(boundary([]), "", "no open lane: nothing a next step continues")
+  assert.equal(boundary([lane("Cuts", "done", { evidence: "6bca214" })]), "")
+  assert.equal(boundary([lane("Docs"), lane("Build")]), "no lane is active while 2 lanes remain open")
+  assert.equal(boundary([lane("Docs")]), "no lane is active while 1 lane remains open")
+  assert.equal(boundary([lane("Docs"), lane("Design", "active")]), "")
+  assert.equal(boundary([lane("Design", "active")]), "")
+  assert.equal(boundary([lane("Design", "active")], []), "an active lane lists no next step")
+  assert.equal(laneBoundary({ ...working(), next: [] }), "", "steps may run with no lane at all")
 })
 
 test("a re-sent standing rule is that rule — exact, cut-down, case-folded or merged — and containment is word-aligned", () => {

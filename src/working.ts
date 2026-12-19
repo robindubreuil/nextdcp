@@ -31,8 +31,21 @@ export const asRule = (item: string | Partial<Rule>): Rule => {
   return { rule, quote: typeof item.quote === "string" ? item.quote : rule, messageID: typeof item.messageID === "string" ? item.messageID : "",
     ...(item.replaces?.length ? { replaces: item.replaces } : {}), ...(item.sources?.length ? { sources: item.sources } : {}) }
 }
+/** One lane toward the objective — a work stream, a phase, a queued request:
+ *  its name, where it stands, what makes it done and, once it is, what verified
+ *  that. `doneWhen` is the commitment, written when the lane opens; `evidence`
+ *  is the receipt, so that done reads as a claim about verification. */
+export type Lane = { readonly lane: string; readonly status: "pending" | "active" | "done"; readonly doneWhen?: string; readonly evidence?: string }
+/** The lanes of a working state, old records included: one written before lanes
+ *  existed has none. */
+export const lanesOf = (working: WorkingMemory | undefined): readonly Lane[] => working?.lanes ?? []
+/** A lane as the next context reads it: its status and name, then what makes it
+ *  done while it is open and what verified it once it is. */
+export const laneLine = (lane: Lane): string => `${lane.status}: ${lane.lane}` +
+  (lane.status === "done" ? (lane.evidence ? ` — evidence: ${lane.evidence}` : "") : (lane.doneWhen ? ` — done when: ${lane.doneWhen}` : ""))
 export type WorkingMemory = {
   readonly objective: string
+  readonly lanes?: readonly Lane[]
   readonly constraints: readonly Rule[]
   readonly state: readonly string[]
   readonly next: readonly string[]
@@ -55,15 +68,15 @@ export type Handoff = {
    *  sent, and the rule that already stands for it. Absent when nothing was. */
   readonly resent?: readonly Resent[]
   /** Entries the author sent that were not admitted. An unprovable rule, a
-   *  retirement without its proof, or an unknown reference is dropped and named
-   *  here; it never fails the handoff. */
+   *  retirement without its proof, an unknown reference or an unreadable lane is
+   *  dropped and named here; it never fails the handoff. */
   readonly refused: readonly Refused[]
   /** The archive note is not in the language of the user's messages. The rest of
    *  the handoff stands: a main-authored edit is refused for it, a generated one
    *  loses only its note. */
   readonly drift?: true
 }
-export type Refused = { readonly kind: "constraint" | "reference" | "retirement"; readonly value: string; readonly reason: string
+export type Refused = { readonly kind: "constraint" | "reference" | "retirement" | "lane"; readonly value: string; readonly reason: string
   /** The entry quotes the prompt whose admission this cut precedes: the user's own
    *  words, but no row of this cut, so no proof yet. Dropped like any refusal, with
    *  nothing to alarm: the next cut holds that message as a row and proves it. */
@@ -130,6 +143,8 @@ const ruleInput = (value: unknown): value is string | RuleInput => text(value) |
 const validField = {
   objective: (value: unknown): value is string => text(value),
   constraints: (value: unknown): value is (string | RuleInput)[] => Array.isArray(value) && value.every(ruleInput),
+  // Only a lanes field that is no list fails the handoff; each lane is admitted on its own.
+  lanes: (value: unknown): value is unknown[] => Array.isArray(value),
   state: (value: unknown): value is string[] => list(value),
   next: (value: unknown): value is string[] => list(value),
   references: (value: unknown): value is WorkingMemory["references"] =>
@@ -138,11 +153,103 @@ const validField = {
 
 /** Per-field shape failures, named: the offending key and its accepted shape. */
 const fieldProblems = (fields: Record<string, unknown>): string[] => {
-  const shape: Record<string, string> = { objective: "must be text", constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
+  const shape: Record<string, string> = { objective: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
+    constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs" }
   return Object.keys(fields).map((key) => key in shape
     ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key]}`
     : `unknown field ${key}`).filter((problem): problem is string => problem !== undefined)
+}
+
+/** A lane's status as an author sends it: read past case, separators and the
+ *  vocabulary every other plan tool trained into models (completed, in_progress).
+ *  One no table knows — another language's word above all — is pending, the
+ *  safer error: a done lane shown open costs a re-check, an open lane shown done
+ *  skips work. */
+const STATUSES: Readonly<Record<string, Lane["status"]>> = { pending: "pending", todo: "pending", planned: "pending", queued: "pending",
+  active: "active", current: "active", inprogress: "active", done: "done", complete: "done", completed: "done", finished: "done" }
+const statusOf = (value: unknown): Lane["status"] => STATUSES[String(value ?? "").toLowerCase().replace(/[\s_-]+/g, "")] ?? "pending"
+
+/** One lane as its author sent it, admitted on its own: a bare string is a lane
+ *  merely listed; anything without a readable name is refused and named, never
+ *  fatal to the rest of the handoff. */
+const laneOf = (item: unknown, refused: Refused[]): Lane | undefined => {
+  if (text(item)) return { lane: item.trim(), status: "pending" }
+  if (!object(item) || !text(item.lane)) {
+    refused.push({ kind: "lane", value: JSON.stringify(item) ?? String(item), reason: "no lane name" })
+    return undefined
+  }
+  const clause = (value: unknown) => (text(value) ? value.trim() : undefined), doneWhen = clause(item.doneWhen), evidence = clause(item.evidence)
+  return { lane: item.lane.trim(), status: statusOf(item.status), ...(doneWhen ? { doneWhen } : {}), ...(evidence ? { evidence } : {}) }
+}
+
+/** The lanes a handoff leaves, by author. A lane keeps what an earlier cut wrote
+ *  for the lane of that name — its doneWhen until done, its evidence once done —
+ *  whatever a trimmed resend leaves out. A name is read as the objective is, past
+ *  case, spacing and a closing mark, so a resend's spelling never forks one lane
+ *  into two: a merge keeps the spelling the lane was opened with, a main-authored
+ *  edit's stands. Such an edit replaces the list as every list does; a generated
+ *  handoff, stateless and writing under a budget, only moves lanes between
+ *  statuses: one it names is updated or added, an open one it does not name is
+ *  kept, a done one it does not name is pruned. */
+const settleLanes = (sent: readonly unknown[] | undefined, prior: readonly Lane[], replace: boolean, refused: Refused[]): readonly Lane[] => {
+  if (sent === undefined) return prior
+  const named = new Map(prior.map((lane) => [wording(lane.lane), lane])), lanes = new Map<string, Lane>()
+  for (const item of sent) {
+    const lane = laneOf(item, refused)
+    if (!lane) continue
+    const key = wording(lane.lane)
+    if (lanes.has(key)) { refused.push({ kind: "lane", value: lane.lane, reason: "a second entry for the same lane" }); continue }
+    const was = named.get(key), name = was && !replace ? was.lane : lane.lane
+    if (lane.status === "done") {
+      const evidence = lane.evidence ?? was?.evidence
+      lanes.set(key, evidence ? { lane: name, status: "done", evidence } : { lane: name, status: "done" })
+    } else {
+      const doneWhen = lane.doneWhen ?? was?.doneWhen
+      lanes.set(key, doneWhen ? { lane: name, status: lane.status, doneWhen } : { lane: name, status: lane.status })
+    }
+  }
+  if (replace) return [...lanes.values()]
+  const known = new Set(prior.map((lane) => wording(lane.lane)))
+  return [...prior.flatMap((lane) => lanes.get(wording(lane.lane)) ?? (lane.status === "done" ? [] : [lane])),
+    ...[...lanes.values()].filter((lane) => !known.has(wording(lane.lane)))]
+}
+
+/** The objective's wording, past what no rewording is: case, spacing and a
+ *  closing mark. */
+const wording = (value: string) => value.trim().replace(/\s+/g, " ").replace(/[.!。！？?]+$/u, "").toLowerCase()
+
+/** What a handoff did to the objective and the lanes — said once, in a main
+ *  author's result and in the cut's note, as what was dropped is: the
+ *  objective's wording changed; open lanes left the plan, which only a
+ *  main-authored edit can make happen; a lane was marked done without what
+ *  verified it. */
+export function laneFindings(before: WorkingMemory | undefined, after: WorkingMemory): string[] {
+  const was = lanesOf(before), now = lanesOf(after), findings: string[] = []
+  if (before && wording(before.objective) !== wording(after.objective)) {
+    const open = now.filter((lane) => lane.status !== "done").length
+    findings.push(`Objective reworded — was: "${before.objective}".` + (open ? ` Its ${open} open lane${open === 1 ? " was" : "s were"} kept.` : ""))
+  }
+  // Lanes are compared as they merge, by their name's wording: a respelling leaves none behind.
+  const kept = new Set(now.map((lane) => wording(lane.lane)))
+  const left = was.filter((lane) => lane.status !== "done" && !kept.has(wording(lane.lane)))
+  if (left.length) findings.push(`Open lanes that left the plan: ${left.map((lane) => lane.lane).join("; ")}.`)
+  const stood = new Map(was.map((lane) => [wording(lane.lane), lane]))
+  const unproven = now.filter((lane) => lane.status === "done" && !lane.evidence && stood.get(wording(lane.lane))?.status !== "done")
+  if (unproven.length) findings.push(`Marked done without evidence: ${unproven.map((lane) => lane.lane).join("; ")}.`)
+  return findings
+}
+
+/** The state no next step continues from, told where it can be fixed — a main
+ *  author's result, the cut's note — and never as a standing line in the state
+ *  itself, which is a snapshot at the last cut: open lanes and no active one,
+ *  or an active one and no step listed. A lane that waits is no defect to name
+ *  twice: the sentence says what is missing, the author says why. */
+export function laneBoundary(working: WorkingMemory): string {
+  const lanes = lanesOf(working), open = lanes.filter((lane) => lane.status !== "done").length
+  if (!open) return ""
+  if (!lanes.some((lane) => lane.status === "active")) return `no lane is active while ${open} lane${open === 1 ? "" : "s"} ${open === 1 ? "remains" : "remain"} open`
+  return working.next.length ? "" : "an active lane lists no next step"
 }
 
 /** Only the author's explicit Title line names an episode — `Title` or `标题`,
@@ -182,7 +289,8 @@ const titled = (note: string): string => {
  *  there, so the latest note rides with the state instead of waiting for a fetch. */
 export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
   const section = (name: string, items: readonly string[]) => items.length ? `\n\n${name}:\n${items.map((item) => `- ${item}`).join("\n")}` : ""
-  return `## Current working state\nObjective: ${working.objective}` +
+  // Objective first, the lanes second: the broader objective and the current lane are the first lines read.
+  return `## Current working state\nObjective: ${working.objective}` + section("Lanes", lanesOf(working).map(laneLine)) +
     section("User constraints", working.constraints.map((item) => asRule(item).rule)) + section("State", working.state) +
     section("Next", working.next) + section("References", working.references.map((ref) => `${ref.id}: ${ref.why}`)) +
     (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
@@ -582,8 +690,10 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     references.push(ref)
   }
   const { rules, replaced, resent } = mergeConstraints(priorRules, new Set(retiredConstraints.map((item) => item.constraint)), fields.constraints ?? [], [...archived, ...users], refused, replace, admitting)
+  const lanes = settleLanes(fields.lanes, lanesOf(prior), replace, refused)
   const working: WorkingMemory = {
     objective,
+    ...(lanes.length ? { lanes } : {}),
     constraints: rules,
     state: fields.state ?? prior?.state ?? [],
     next: fields.next ?? prior?.next ?? [],

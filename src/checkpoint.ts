@@ -87,7 +87,7 @@ export function changedEvidence(before: Evidence, rows: readonly Row[], publicat
   return undefined
 }
 
-// Always-on with the two tool descriptions, this schema stays under 1,000 estimated
+// Always-on with the two tool descriptions, this schema stays under 1,150 estimated
 // tokens (test/prompts.test.mjs). The validator names every defect anyway — an empty
 // string, an unknown field — so the schema spends nothing on minLength or on closing
 // nested items; only the top-level objects are closed.
@@ -98,7 +98,9 @@ export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
     archive: { ...text, description: "Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
-      objective: { ...text, description: "One sentence; required without prior state." },
+      objective: { ...text, description: "The user's goal in one sentence, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
+      lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
+        items: entry(["lane", "status"], { lane: text, status: text, doneWhen: text, evidence: text }) },
       constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.",
         items: entry(["rule"], {
           rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },

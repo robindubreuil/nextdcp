@@ -11,8 +11,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // said once — the field descriptions carry what a rule, quote and replaces are, the tool description
   // only the policy — and the schema buys no minLength or closed nested items the validator names
   // anyway. The cap only guards against runaway growth.
+  // 0.31.0: lanes cost ~110 tokens more — the structure that keeps the objective and the current
+  // lane in view across cuts — and the cap moves to 1150 for the schema alone; the policy that goes
+  // with them lives where it costs nothing until a cut (compactor prompt, digest, cut note).
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1000, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1150, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -28,7 +31,17 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
-  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "One sentence; required without prior state.")
+  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state.")
+  // 0.31.0: a lane is a work stream with its status, what makes it done and what verified it. The
+  // names carry their meaning, so no field is described; status is free text because the validator
+  // normalises every synonym — an enum would turn "completed" into a host refusal and a lost round.
+  const lanes = CHECKPOINT_INPUT.properties.working.properties.lanes
+  assert.equal(lanes.description, "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.")
+  assert.deepEqual(lanes.items.required, ["lane", "status"], "a lane is named and standing somewhere; doneWhen and evidence are never required of a trimmed resend")
+  assert.deepEqual(Object.keys(lanes.items.properties), ["lane", "status", "doneWhen", "evidence"])
+  assert.equal(lanes.items.properties.status.type, "string")
+  assert.equal(lanes.items.properties.status.enum, undefined, "a synonym such as completed is normalised by the validator, never refused by the host")
+  for (const name of Object.keys(lanes.items.properties)) assert.equal(lanes.items.properties[name].description, undefined, `${name} carries its meaning`)
   // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
   assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
   assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
@@ -55,7 +68,9 @@ test("always-present tool instructions stay small without hiding recall addressi
 })
 
 test("the compactor is asked for continuation state and written conclusions, never a quota-filling recap", () => {
-  assert.ok(tokens(WORKING_PROMPT) <= 700)
+  // 860 at 0.31.0: the objective's copy rule and the lanes' merge rule are said here, where they
+  // cost nothing until a cut; the cap guards against runaway growth, not against a needed sentence.
+  assert.ok(tokens(WORKING_PROMPT) <= 880)
   // A rule is the author's formulation; the quote locates the user's words, archived or new. The
   // compactor proposes, never rewrites: a restatement is skipped, a gather refused by name.
   // 0.30.0: the quote is verbatim from one message or question answer and owed by every entry —
@@ -68,7 +83,10 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.match(WORKING_PROMPT, /next decision|next action/)
   assert.match(WORKING_PROMPT, /label every unverified claim or inference unverified — later turns take state as truth/)
   // The pollution guard: executable steps, one-sentence objective, UNVERIFIED approaches, paths for reference detail.
-  assert.match(WORKING_PROMPT, /objective: one sentence\. next: executable steps only/)
+  // 0.31.0: the objective is copied, never re-encoded at a cut, and the lanes are the plan's skeleton;
+  // the compactor only moves lanes between statuses, so an open lane it trims survives the cut.
+  assert.match(WORKING_PROMPT, /objective: one sentence in the user's own terms, copied unchanged from the previous state; rewrite it only when the user changed the goal or it was wrong from its start \(say why in the archive\)\. lanes: the work streams toward the objective — queued requests, phases, deliverables that take several steps; steps are next, a single-lane task has none\. Send them as written with their statuses; they merge by name — an open lane you leave out is kept, a done one is pruned\. doneWhen is what makes a lane done, kept until then; a lane is marked done only once that was verified, evidence naming what verified it\. A changed goal replaces them with the new goal's\. next: executable steps only/)
+  assert.match(WORKING_PROMPT, /"objective":"Current objective, or no active task","lanes":\[\],"constraints":\[\]/)
   assert.match(WORKING_PROMPT, /unsettled approach is state marked UNVERIFIED, its check the first next step/)
   assert.match(WORKING_PROMPT, /Reference detail .* is its path, not a copy/)
   assert.match(WORKING_PROMPT, /archived ones too/)

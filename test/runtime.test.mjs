@@ -1785,6 +1785,18 @@ test("the idle backstop continues, once per staged boundary, a round that stoppe
   assert.equal(h.state.synthetic.length, 1, "a landed cut leaves nothing to continue")
 })
 
+test("the idle backstop also continues a round that stopped on open lanes with no next step: the next lane waits to be opened", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work that the staged state means to continue")]
+  const waiting = edit({ ...h.state.handoff.working, next: [], lanes: [{ lane: "Design", status: "done", evidence: "6bca214" }, { lane: "Build", status: "pending", doneWhen: "tests green" }] })
+  assert.match((await publishCheckpoint(h, waiting, true, callAt(1))).output, /State at the cut: no lane is active while 1 lane remains open\./)
+  h.state.rows.push(finish("step-final"))
+  await idleHook(h)
+  assert.equal(h.state.synthetic.length, 1, "open lanes and no next step: the turn is continued, the next lane to be opened")
+  await idleHook(h)
+  assert.equal(h.state.synthetic.length, 1, "a staged boundary is continued once, lanes or steps")
+})
+
 test("a final reply is still a stop beside reasoning that asks, or the client's idle row", async () => {
   const said = (text) => ({ id: "step-final", type: "assistant", content: [{ type: "text", text }] })
   for (const last of [
@@ -1819,6 +1831,18 @@ test("a stop that may be deliberate is left alone: no staged next steps, a quest
     h.state.rows.push(finish("step-final"))
   })
   await silent("the staged state lists no next step", async (h) => { await staged(h, withNext(h, [])); h.state.rows.push(finish("step-final")) })
+  // 0.31.0: open lanes with no next step are continued like next steps, under the same guards.
+  const waiting = (h) => edit({ ...h.state.handoff.working, next: [], lanes: [{ lane: "Build", status: "pending", doneWhen: "tests green" }] })
+  await silent("every lane is done and no next step is listed", async (h) => {
+    await staged(h, edit({ ...h.state.handoff.working, next: [], lanes: [{ lane: "Design", status: "done", evidence: "6bca214" }] }))
+    h.state.rows.push(finish("step-final"))
+  })
+  await silent("open lanes wait, but the final reply asks the user", async (h) => { await staged(h, waiting(h)); h.state.rows.push(saying("Which lane first?")) })
+  await silent("open lanes wait, but a subagent reports to its parent", async (h) => {
+    h.state.info = { model, time: { busy: 1 }, parentID: "ses_parent" }
+    await staged(h, waiting(h))
+    h.state.rows.push(saying("Reported."))
+  })
   await silent("the final reply asks the user", stoppedWith(saying("Is the tag pushed?")))
   await silent("a fullwidth question mark asks too", stoppedWith(saying("标签推了吗\uFF1F")))
   await silent("the final step asked through a form", stoppedWith(questionRow([["Keep going."]])))
@@ -3557,6 +3581,47 @@ test("the edit's result reports the merged state's counts, size and admitted rul
   const over = await publishCheckpoint(h, sized(600), true, later(3))
   assert.match(over.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling; move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "size is a fact in the result; the one refusal is too, never a warning")
+})
+
+test("the edit's result counts its lanes by status and states the lane boundary it leaves for the cut; a re-stage names a reworded objective, open lanes that left and a lane marked done unproven", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "Ship Issue 2.")]
+  const lane = (name, status, extra = {}) => ({ lane: name, status, ...extra })
+  const staged = (working) => edit({ ...h.state.handoff.working, ...working })
+  const first = await publishCheckpoint(h, staged({ next: [], lanes: [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs", "pending")] }))
+  assert.match(first.output, /edit staged — Merged state: 0 state, 0 next, 0 constraints, ~\d+ tokens\. Lanes: 3 \(1 done, 1 active, 1 pending\)\. State at the cut: an active lane lists no next step\. Continue with/,
+    "the boundary is a fact in the result, where a re-stage fixes it — never a refusal")
+  const later = (step) => ({ ...toolContext, messageID: `assistant-${step}`, id: `checkpoint-${step}` })
+  // Re-staged over the first call, as every list replaces: the author reworded the objective, dropped an
+  // open lane and marked one done without evidence — each the author's own act, named once.
+  const second = await publishCheckpoint(h, staged({ objective: "Ship Issue 2 at production quality", lanes: [lane("Design", "done"), lane("Build", "pending")] }), true, later(2))
+  assert.match(second.output, /Lanes: 2 \(1 done, 1 pending\)\. Objective reworded — was: "Continue current work"\. Its 1 open lane was kept\. Open lanes that left the plan: Docs\. Marked done without evidence: Design\. State at the cut: no lane is active while 1 lane remains open\. Continue with/)
+  assert.doesNotMatch(first.output, /Objective reworded|left the plan|without evidence/, "a first objective is no rewording, and a done lane with its evidence is proven")
+})
+
+test("a cut's note names what the cut did to the objective and the lanes and states the lane boundary it left, on the generated path and on the authored one", async () => {
+  const lane = (name, status, extra = {}) => ({ lane: name, status, ...extra })
+  const h = harness({ idle: false, budget: false })
+  // The compactor seeds the plan, then trims and rewords: a stateless writer is where an objective and a
+  // lane's proof are lost, so the next context reads what happened in the note that rides with the summary.
+  h.state.queue = [
+    { archive: "Title: Plan\nThe lanes are set.", working: { objective: "Ship Issue 2", lanes: [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs", "pending")], state: [], next: ["Settle the reviews"] }, retiredConstraints: [] },
+    { archive: "Title: Design settled\nThe reviews settled.", working: { objective: "Ship the polished Issue 2", lanes: [lane("Design", "Completed")], next: [] }, retiredConstraints: [] },
+  ]
+  const first = await compactRows(h, [user("u1", "Ship Issue 2."), running("c1")])
+  assert.match(stateOf(first.summary), /Lanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n/, "objective first, lanes second, in the author's order")
+  assert.doesNotMatch(first.summary, /Last cut:/)
+  const second = await compactRows(h, [user("u1", "Ship Issue 2."), completed("c1", first), user("u2", "go on"), running("c2")])
+  assert.match(second.summary, /\n\nLast cut: Objective reworded — was: "Ship Issue 2"\. Its 1 open lane was kept\. Marked done without evidence: Design\. State at the cut: no lane is active while 1 lane remains open\.$/)
+  assert.match(stateOf(second.summary), /Lanes:\n- done: Design\n- pending: Docs\n/, "a done lane the compactor left out is pruned, an open one kept")
+  assert.equal((await h.store.getCheckpoint("c2")).note, "Objective reworded — was: \"Ship Issue 2\". Its 1 open lane was kept. Marked done without evidence: Design. State at the cut: no lane is active while 1 lane remains open.")
+  // The authored path: the main model's edit replaces the list, and the note records what that replaced.
+  h.state.rows = [...h.state.rows.slice(0, -1), completed("c2", second), user("u3", "faster")]
+  assert.match((await publishCheckpoint(h, edit({ objective: "Ship Issue 2 fast", lanes: [lane("Design", "done", { evidence: "reviews settled" }), lane("Release", "pending")], next: [] }))).output, /Prepared:/)
+  const main = await compactRows(h, [...h.state.rows, running("c3")])
+  assert.equal(main.metadata.nextdcp.author, "main")
+  assert.match(main.summary, /\n\nLast cut: Objective reworded — was: "Ship the polished Issue 2"\. Its 1 open lane was kept\. Open lanes that left the plan: Docs\. State at the cut: no lane is active while 1 lane remains open\.$/,
+    "only a main-authored edit can leave an open lane out, so the loss is the author's own act, named once")
 })
 
 test("an edit's result names each standing rule a replacing rule gathered, in the author's order", async () => {
