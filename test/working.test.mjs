@@ -448,8 +448,9 @@ test("retirements of an earlier edit of the same round stand: its rules stay gon
   assert.deepEqual(resent.working.constraints, [stored("Keep the build green.")])
   const twice = parseHandoff(raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint, quote }] }), base, users, ids)
   assert.deepEqual(twice.working.constraints, [stored("Keep the build green.")])
-  assert.deepEqual(twice.refused, [refusal("retirement", constraint, "not a current standing rule")],
-    "a rule withdrawn earlier in the round cannot be withdrawn twice")
+  // 0.34.0: a retirement sent back for a rule the base already retired is skipped — neither refused nor repeated.
+  assert.deepEqual(twice.refused, [], "a rule withdrawn earlier in the round, retired again on a re-stage, is skipped")
+  assert.deepEqual(twice.retiredConstraints, [earlier], "held once")
 })
 
 test("retirement quotes resolve their own user source without requiring the author to repeat row IDs", () => {
@@ -640,6 +641,23 @@ test("a gather names standing rules only: a stray one refuses the whole entry by
   assert.deepEqual(proven.refused, [])
 })
 
+test("one standing rule named twice in a gather — under two spellings that resolve to it — is gathered once: no other rule leaves the list, and it is no merge of several", () => {
+  const other = "Use go modules for every service"
+  // A merge gathers each rule once, and what it did not name stays — the last one too.
+  const merged = main(raw({ working: working({ constraints: [formulated(MERGED, "words no user wrote", [other, MODULES, FORCE])] }) }), rules)
+  assert.deepEqual(merged.working.constraints, [stored(GREEN), { rule: MERGED, quote: MERGED, messageID: "", replaces: [MODULES, FORCE] }])
+  assert.deepEqual([merged.replaced, merged.refused], [[{ by: MERGED, old: MODULES }, { by: MERGED, old: FORCE }], []])
+  // One rule named twice is a refinement of one rule: it proves its quote like any other, and gathers nothing unproven.
+  const ONE = "Every service is a Go module."
+  const edit = (quote) => raw({ working: working({ constraints: [formulated(ONE, quote, [MODULES, other])] }) })
+  const unproven = main(edit("words no user wrote"), rules, [user("u9", "Something else entirely.")])
+  assert.deepEqual(unproven.refused, [refusal("constraint", ONE, UNPROVEN)])
+  assert.deepEqual([unproven.working.constraints, unproven.replaced], [[stored(MODULES), stored(FORCE), stored(GREEN)], []])
+  const proven = main(edit(MODULES), rules, [user("u9", `From now on: ${MODULES} Please.`)])
+  assert.deepEqual(proven.working.constraints, [stored(FORCE), stored(GREEN), { rule: ONE, quote: MODULES, messageID: "u9", replaces: [MODULES] }])
+  assert.deepEqual([proven.replaced, proven.refused], [[{ by: ONE, old: MODULES }], []])
+})
+
 test("a stored rule sent back with the rules it already gathered restates itself, whoever sends it; only a further gather needs the main model", () => {
   const merged = { rule: MERGED, quote: MERGED, messageID: "", replaces: [MODULES, FORCE] }
   const base = structured(working({ constraints: [merged, stored(GREEN)] }))
@@ -718,11 +736,12 @@ test("under the proof that proved a standing rule a formulation may also cut it 
   const users = [user("u5", `Please ${said}, always.`)]
   const edit = (rule, quote = said, rows = users, prior = base) => parseHandoff(raw({ working: working({ constraints: [formulated(rule, quote)] }) }), prior, rows, ids)
   // A cut-down below four fifths Dice, an extension by one word, by two: the rule again, under its own proof.
-  for (const rule of ["Keep it clean and KISS", "Keep the work efficient, reliable, clean, tested, documented, portable, KISS.", "Keep today's work efficient, reliable, clean, tested, documented, portable, KISS"]) {
+  // 0.34.0: an extension is a rewording — other words, possibly another rule — and its report says so.
+  for (const [rule, reworded] of [["Keep it clean and KISS"], ["Keep the work efficient, reliable, clean, tested, documented, portable, KISS.", true], ["Keep today's work efficient, reliable, clean, tested, documented, portable, KISS", true]]) {
     const parsed = edit(rule)
     assert.deepEqual(parsed.working.constraints, [kept, stored(GREEN)], rule)
     assert.deepEqual(parsed.refused, [], rule)
-    assert.deepEqual(parsed.resent, [{ rule, standing: kept.rule }], rule)
+    assert.deepEqual(parsed.resent, [reworded ? { rule, standing: kept.rule, reworded: true } : { rule, standing: kept.rule }], rule)
   }
   // Under another proof the same cut-down is new: it stands on the quote it proves, or is refused without one.
   const cut = "Keep it clean and KISS", elsewhere = structured(working({ constraints: [{ ...kept, messageID: "u7", quote: "efficient and clean wins" }, stored(GREEN)] }))
@@ -734,10 +753,12 @@ test("under the proof that proved a standing rule a formulation may also cut it 
   assert.deepEqual(edit(wider).working.constraints, [kept, stored(GREEN), { rule: wider, quote: said, messageID: "u5" }])
   assert.deepEqual(edit(wider, "words no user wrote").refused, [refusal("constraint", wider, UNPROVEN)])
   assert.deepEqual(edit(wider, fresh, [user("u6", `Please ${fresh}.`)]).working.constraints, [kept, stored(GREEN), { rule: wider, quote: fresh, messageID: "u6" }])
-  // Adding and dropping is no extension, even under the proof that proved the rule: it stands beside the rule.
+  // Adding two words and dropping one is a rewording on the rule's own proof (0.34.0): the rule again,
+  // reported as reworded, with the way out. A scope word narrows or widens the rule: never a mere
+  // extension, it stands beside the rule on the same proof.
   const mixed = "Keep the PCB work efficient, reliable, clean, tested, documented, portable."
-  assert.deepEqual(edit(mixed).working.constraints, [kept, stored(GREEN), { rule: mixed, quote: said, messageID: "u5" }])
-  assert.equal(edit(mixed).resent, undefined)
+  assert.deepEqual(edit(mixed).working.constraints, [kept, stored(GREEN)])
+  assert.deepEqual(edit(mixed).resent, [{ rule: mixed, standing: kept.rule, reworded: true }])
   // A scope word narrows or widens the rule: never a mere extension, it stands beside the rule on the same proof.
   const scoped = `${kept.rule.slice(0, -1)} only`
   assert.deepEqual(edit(scoped).working.constraints, [kept, stored(GREEN), { rule: scoped, quote: said, messageID: "u5" }])
@@ -804,7 +825,7 @@ test("a new formulation gathering one rule claims a refinement: it proves its qu
   const again = edit(said, [user("u5", `Please use ${said}.`)])
   assert.deepEqual(again.working.constraints, [kept, stored(GREEN)])
   assert.deepEqual([again.replaced, again.refused], [[], []])
-  assert.deepEqual(again.resent, [{ rule: today, standing: MODULES }])
+  assert.deepEqual(again.resent, [{ rule: today, standing: MODULES, reworded: true }])
   // New user words make the refinement stand, carrying the proof of the rule it gathered.
   const refined = edit("go modules today as well", [user("u6", "From now on, go modules today as well.")])
   assert.deepEqual(refined.working.constraints, [stored(GREEN), { rule: today, quote: "go modules today as well", messageID: "u6", replaces: [MODULES], sources: [{ id: "u5", text: said }] }])
@@ -856,4 +877,160 @@ test("what an earlier attempt lost stays refused by the handoff that stands, unl
   assert.deepEqual(withRefusalsOf(handoff([lost]), [handoff([lost, unretired])]).refused, [lost, unretired], "what the standing handoff already refused is not said twice")
   // A rule the standing handoff keeps was not retired by an attempt that could not prove it.
   assert.deepEqual(withRefusalsOf(handoff([], { working: working({ constraints: [stored(DEPLOY)] }) }), [handoff([lost, unretired])]).refused, [unretired])
+})
+
+// 0.34.0 — a rule's identity is its proof: under the proof that proved a standing rule a formulation may
+// reword it, and is then the rule again — reported, with the way out — while anything else is another rule.
+test("under the proof that proved a standing rule a formulation may reword it by a word or two — the rule again, named as reworded — while a qualifier, a deadline, a fact, a looser wording or another proof makes another rule", () => {
+  const said = "archive the stale PCB work, do not silently delete it"
+  const kept = { rule: "Archive the stale PCB work, do not silently delete it.", quote: said, messageID: "u5" }
+  const base = structured(working({ constraints: [kept, stored(GREEN)] }))
+  const users = [user("u5", `Please ${said}.`)]
+  const send = (items, prior, rows) => parseHandoff(raw({ working: working({ constraints: items }) }), prior, rows, ids)
+  const edit = (rule, quote = said, rows = users, prior = base) => send([formulated(rule, quote)], prior, rows)
+  // The measured duplicates, every one a rewording: words swapped, one added, others dropped.
+  for (const rule of ["Archive stale work instead of deleting it", "Archive stale PCB work rather than silently deleting it"]) {
+    assert.deepEqual(edit(rule).working.constraints, [kept, stored(GREEN)], rule)
+    assert.deepEqual(edit(rule).resent, [{ rule, standing: kept.rule, reworded: true }], rule)
+  }
+  // A scope word rewords when it is the one word a formulation adds: instead, until, own.
+  const alone = [["Iterate to production-ready.", "iterate to production-ready", "Iterate until production-ready."],
+    ["Keep all data local, including the user's settings.", "keep all data local, including the user's settings", "Keep all data local, the user's own settings included."],
+    ["Archive the stale PCB work, do not silently delete it.", said, "Archive stale work instead of deleting it."]]
+  for (const [rule, quote, reworded] of alone) {
+    const standing = { rule, quote, messageID: "u5" }
+    const parsed = edit(reworded, quote, [user("u5", `${quote}, please.`)], structured(working({ constraints: [standing, stored(GREEN)] })))
+    assert.deepEqual(parsed.working.constraints, [standing, stored(GREEN)], reworded)
+    assert.deepEqual(parsed.resent, [{ rule: reworded, standing: rule, reworded: true }], reworded)
+  }
+  // One shared word is no identity: "keep it fast" and "keep it reliable" are two rules under one sentence.
+  const both = "keep it fast, keep it reliable", fast = { rule: "Keep the build fast.", quote: both, messageID: "u5" }
+  const reliable = edit("Keep it reliable.", both, [user("u5", `Please ${both}.`)], structured(working({ constraints: [fast, stored(GREEN)] })))
+  assert.deepEqual(reliable.working.constraints, [fast, stored(GREEN), { rule: "Keep it reliable.", quote: both, messageID: "u5" }])
+  assert.equal(reliable.resent, undefined)
+  // A qualifier the standing text lacks, a deadline, a number, a negation, another rule's words: new, on its own proof.
+  const other = (rule, standing, quote) => {
+    const parsed = edit(rule, quote, [user("u5", quote)], structured(working({ constraints: [standing, stored(GREEN)] })))
+    assert.deepEqual(parsed.working.constraints, [standing, stored(GREEN), { rule, quote, messageID: "u5" }], rule)
+    assert.equal(parsed.resent, undefined, rule)
+  }
+  other("Archive stale PCB work only after user approval.", kept, said)
+  other("Keep the build fast until Friday.", { ...fast, quote: "keep the build fast" }, "keep the build fast")
+  other("Keep the build under 10 minutes.", { rule: "Keep the build under 5 minutes.", quote: "keep the build under 5 minutes", messageID: "u5" }, "keep the build under 5 minutes")
+  other("Do not force-push to main when the history is linear.", { rule: "Force-push to main when the history is linear.", quote: "force-push to main when the history is linear", messageID: "u5" }, "force-push to main when the history is linear")
+  other("Keep it simple and documented.", { ...fast, quote: "keep it fast, keep it simple and documented" }, "keep it fast, keep it simple and documented")
+  // The same rewording under another proof is another rule: it stands on that proof, or is refused without one.
+  const reworded = "Archive stale work instead of deleting it", elsewhere = structured(working({ constraints: [{ ...kept, messageID: "u7", quote: "the stash is user work" }, stored(GREEN)] }))
+  assert.deepEqual(edit(reworded, said, users, elsewhere).working.constraints, [...elsewhere.working.constraints, { rule: reworded, quote: said, messageID: "u5" }])
+  assert.equal(edit(reworded, "words no user wrote", users, elsewhere).refused[0]?.reason, UNPROVEN)
+  // Two entries under one quote: the second re-sends the first.
+  const pair = send([formulated(fast.rule, both), formulated("Keep the build fast and lean.", both)], structured(working({ constraints: [stored(GREEN)] })), [user("u5", `Please ${both}.`)])
+  assert.deepEqual(pair.working.constraints, [stored(GREEN), fast])
+  assert.deepEqual(pair.resent, [{ rule: "Keep the build fast and lean.", standing: fast.rule, reworded: true }])
+  // The proof's span. A quote nested in a wide standing proof is a sibling rule's own words: with a word
+  // added the entry stands apart; the same entry under the wide quote re-sends; a pure cut-down merges as ever.
+  const whole = "Never push to main. Never force-push anything.", own = "Never force-push anything.", nested = "Never force-push anything."
+  const wide = structured(working({ constraints: [{ rule: "Never push to main.", quote: whole, messageID: "u5" }, stored(GREEN)] })), written = [user("u5", whole)]
+  const apart = edit(nested, own, written, wide)
+  assert.deepEqual(apart.working.constraints, [...wide.working.constraints, { rule: nested, quote: own, messageID: "u5" }], "a sibling rule beside the wide one")
+  assert.equal(apart.resent, undefined)
+  assert.deepEqual(edit(nested, whole, written, wide).resent, [{ rule: nested, standing: "Never push to main.", reworded: true }], "a wider quote than the standing proof still re-sends")
+  assert.deepEqual(edit("Never push", own, written, wide).resent, [{ rule: "Never push", standing: "Never push to main." }], "a pure cut-down, whatever its quote")
+})
+
+// 0.34.0 — the objective is the main model's.
+test("the objective is the main model's: a generated handoff never rewrites a standing one — what it proposed instead rides to the cut's note — while with none standing, or under a main-authored edit, the handoff's wording is the objective", () => {
+  const proposed = raw({ working: working({ objective: "Ship Issue 2 polished." }) })
+  const kept = parseHandoff(proposed, structured(working()), [], ids)
+  assert.equal(kept.working.objective, "Implement bounded working memory")
+  assert.deepEqual(kept.proposed, { objective: "Ship Issue 2 polished." })
+  assert.equal(parseHandoff(raw({ working: working({ objective: "Implement bounded working memory. " }) }), structured(working()), [], ids).proposed, undefined, "a closing mark is no proposal")
+  // A blank objective is none: an old native record carries none, so a handoff must still establish one.
+  const none = structured({ ...working(), objective: "  " })
+  assert.equal(parseHandoff(proposed, none, [], ids).working.objective, "Ship Issue 2 polished.")
+  const edited = main(proposed, structured(working()), [])
+  assert.deepEqual([edited.working.objective, edited.proposed], ["Ship Issue 2 polished.", undefined], "a main-authored edit still decides")
+})
+
+// 0.34.0 — a lane is its name loosely.
+test("a lane is its name loosely: a handoff respelling or restating a standing lane joins it — the name it was opened with and its commitment kept, the merge reported — while a sibling, an ambiguous or a done lane opens a new one, and a main edit may split", () => {
+  const PROBE = "Fix: probe initrd false positive + stale watch status line", INITRD = "Fix: initramfs check (designed) + stale watch status line", bench = "no false positive on the bench"
+  const prior = working({ lanes: [lane(PROBE, "active", { doneWhen: bench }), lane("Docs", "pending")] })
+  const forked = laneEdit([{ lane: INITRD, status: "active" }, { lane: "Docs" }], prior)
+  assert.deepEqual(forked.working.lanes, prior.lanes, "640 #631-#636: one lane, under the name it was opened with")
+  assert.deepEqual(forked.merged, [[INITRD, PROBE]], "the merge is reported under both names")
+  assert.deepEqual(laneFindings(working({ lanes: [lane(PROBE, "active", { doneWhen: bench })] }), working({ lanes: [lane(INITRD, "active", { doneWhen: bench })] })), [], "a respelling leaves no lane behind")
+  assert.deepEqual(laneEdit([{ lane: INITRD, status: "done", evidence: "631-636" }], prior, true).working.lanes, [lane(INITRD, "done", { evidence: "631-636" })],
+    "a main edit's spelling stands, over the list it decides")
+  // The shorter name's words all inside the longer's: one lane — a generated widening included.
+  const PARSER = "Add integration tests for the parser", BOTH = "Add integration tests for the parser and the store", STORE = "Add integration tests for the store"
+  const EMPTY = "Fix parser crash on empty input", HUGE = "Fix parser crash on huge input"
+  const widened = laneEdit([{ lane: BOTH, status: "active" }], working({ lanes: [lane(PARSER, "pending", { doneWhen: "coverage holds" })] }))
+  assert.deepEqual(widened.working.lanes, [lane(PARSER, "active", { doneWhen: "coverage holds" })])
+  assert.deepEqual(widened.merged, [[BOTH, PARSER]])
+  // A prefix run is no identity, nor is a sibling template: two lanes.
+  for (const [standing, sent] of [[EMPTY, HUGE], [PARSER, STORE]]) {
+    const split = laneEdit([{ lane: sent, status: "active" }], working({ lanes: [lane(standing, "active")] }))
+    assert.deepEqual(split.working.lanes, [lane(standing, "active"), lane(sent, "active")], `${standing} | ${sent}`)
+    assert.equal(split.merged, undefined, `${standing} | ${sent}: nothing merged`)
+  }
+  // Two open lanes match: none is joined, the entry opens a lane of its own.
+  const either = laneEdit([{ lane: "Fix parser crash", status: "active" }], working({ lanes: [lane(EMPTY), lane(HUGE)] }))
+  assert.deepEqual(either.working.lanes, [lane(EMPTY), lane(HUGE), lane("Fix parser crash", "active")], "a new lane beside two untouched ones")
+  assert.equal(either.merged, undefined)
+  // Two loose entries in one generated list: the second is refused; a main edit may split the lane.
+  const twice = laneEdit([BOTH, PARSER])
+  assert.deepEqual(twice.working.lanes, [lane(BOTH)], "a generated handoff sends one lane once")
+  assert.deepEqual(twice.refused, [refusal("lane", PARSER, "a second entry for the same lane")])
+  assert.deepEqual(laneEdit([BOTH, PARSER], undefined, true).working.lanes, [lane(BOTH), lane(PARSER)], "both stand under a main edit")
+  // A done lane is not reopened: a respelled one is new under generation, and keeps its proof under an edit.
+  const DOC = "Write the design doc", RENAMED = "Write the design doc for 0.34", done = working({ lanes: [lane(DOC, "done", { evidence: "DESIGN.md :1-40" })] })
+  assert.deepEqual(laneEdit([{ lane: RENAMED, status: "active" }], done).working.lanes, [lane(RENAMED, "active")], "new, and the done lane it spells is pruned")
+  const renamed = laneEdit([{ lane: RENAMED, status: "done" }], done, true)
+  assert.deepEqual(renamed.working.lanes, [lane(RENAMED, "done", { evidence: "DESIGN.md :1-40" })], "renamed under an edit, a done lane keeps its evidence")
+  assert.deepEqual(renamed.merged, [[RENAMED, DOC]])
+})
+
+// 0.34.0 — a retired rule stays retired.
+test("a retired rule stays retired: a re-send is refused with the way out, and stands again only on the user's words newer than the withdrawal — whichever author asks — and then its retirement leaves the list", () => {
+  const TSC = "Run tsc before pushes.", ORIGINAL = "Always run tsc before pushes, please.", WITHDRAWN = "Drop the tsc rule for now."
+  const retirement = { constraint: TSC, messageID: "u2", quote: WITHDRAWN }
+  const base = { working: working({ constraints: [stored(GREEN)] }), retired: [retirement] }
+  const archived = [{ id: "u1", text: ORIGINAL }, { id: "u2", text: WITHDRAWN }]
+  const propose = (rows, quote = "run tsc before pushes", sources = archived, replace = false) =>
+    parseHandoff(raw({ working: working({ constraints: [formulated(TSC, quote)] }) }), base, rows, ids, sources, replace)
+  const wayOut = `retired on the user's words "${WITHDRAWN}"; quote the user's newer words to restore it`
+  // The original quote never restores it: the user wrote those words before the withdrawal.
+  const again = propose([user("u3", "Something else entirely.")])
+  assert.deepEqual(again.refused, [refusal("constraint", TSC, wayOut)])
+  assert.deepEqual([again.working.constraints, again.retiredConstraints, again.restored], [[stored(GREEN)], [retirement], undefined])
+  // The user's newer words do: in this cut's rows, archived by a later record, or the same words restated.
+  const AGAIN = "Run tsc before pushes again."
+  const againWords = [user("u3", AGAIN)], restated = [user("u3", ORIGINAL)]
+  for (const [rows, sources, quote, messageID, replace] of [[againWords, archived, AGAIN, "u3", false], [[], [...archived, { id: "u4", text: AGAIN }], AGAIN, "u4", false],
+    [restated, archived, "run tsc before pushes", "u3", false], [againWords, archived, AGAIN, "u3", true]]) {
+    const restored = propose(rows, quote, sources, replace)
+    assert.deepEqual(restored.refused, [], messageID)
+    assert.deepEqual([restored.restored, restored.retiredConstraints], [[TSC], []], messageID)
+    assert.deepEqual(restored.working.constraints, [stored(GREEN), { rule: TSC, quote, messageID }], messageID)
+  }
+  // A withdrawal whose message the corpus no longer holds: this cut's rows are newer than it, an archived quote is not.
+  const gone = [{ id: "u1", text: ORIGINAL }]
+  assert.deepEqual(propose([], "run tsc before pushes", gone).refused, [refusal("constraint", TSC, wayOut)])
+  assert.deepEqual(propose([user("u9", ORIGINAL)], "run tsc before pushes", gone).restored, [TSC])
+  // Retired and re-proposed in one handoff: the retirement wins, whatever proves the entry.
+  const same = parseHandoff(raw({ working: working({ constraints: [formulated(TSC, "run tsc before pushes")] }), retiredConstraints: [{ constraint: TSC, quote: WITHDRAWN }] }),
+    structured(working({ constraints: [stored(TSC), stored(GREEN)] })), [user("u2", WITHDRAWN)], ids, gone)
+  assert.deepEqual([same.refused, same.working.constraints, same.retiredConstraints], [[refusal("constraint", TSC, "retired in this handoff, so not kept")], [stored(GREEN)], [retirement]])
+  // A staged list continued twice holds each retirement once.
+  const rows = [user("u2", "You may now replace the active plugin."), user("u3", "Force-pushes are fine again.")]
+  const standing = structured(working({ constraints: [constraint, FORCE, GREEN] })), list = [{ constraint, quote: "You may now replace the active plugin." }]
+  const first = main(raw({ working: working({ constraints: [] }), retiredConstraints: list }), standing, rows)
+  const continued = [...list, { constraint: FORCE, quote: "Force-pushes are fine again." }]
+  const second = main(raw({ working: working({ constraints: [] }), retiredConstraints: continued }), { ...standing, retired: first.retiredConstraints }, rows)
+  const third = main(raw({ working: working({ constraints: [] }), retiredConstraints: continued }), { ...standing, retired: second.retiredConstraints }, rows)
+  for (const staged of [second, third]) {
+    assert.deepEqual(staged.retiredConstraints, [{ constraint, messageID: "u2", quote: "You may now replace the active plugin." }, { constraint: FORCE, messageID: "u3", quote: "Force-pushes are fine again." }])
+    assert.deepEqual([staged.refused, staged.working.constraints], [[], [stored(GREEN)]])
+  }
 })

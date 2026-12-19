@@ -327,13 +327,21 @@ checkpoint_now({
   without a readable name, or a second for one lane, is dropped and named like an
   unproven rule. A lane sent without `doneWhen` keeps the one it was opened with
   until done, and a done lane sent without `evidence` keeps the one it had. A lane
-  is its name as the objective is read — past case, spacing and a closing mark — so
-  a respelled resend never forks one lane into two. A **main-authored edit**
-  replaces the list, as every list does, and its result names the open lanes that
-  left (`Open lanes that left the plan: …`). A **compactor** handoff only moves
-  lanes between statuses: one it names is updated or added, an open one it leaves
-  out is kept, a done one it leaves out is pruned. A changed goal replaces them
-  with the new goal's.
+  is its name as the objective is read — past case, spacing and a closing mark —
+  and loosely when only one lane answers: all of the shorter name's words (two at
+  least) inside the longer's, or a run of three or more words ending both names,
+  as a task name puts its target last (`… + stale watch status line`). So a
+  respelled resend never forks one lane into two, while siblings stay apart
+  (`… on empty input` / `… on huge input`, `… for the parser` / `… for the
+  store`). A **main-authored edit** replaces the list, as every list does — two
+  of its entries may spell one lane two ways, and their spelling stands — and
+  its result names the open lanes that left (`Open lanes that left the plan: …`).
+  A **compactor** handoff only moves lanes between statuses: one it names is
+  updated or added under the name it was opened with, an open one it leaves out
+  is kept, a done one it leaves out is pruned; a second entry for a lane is
+  dropped and named, and a respelled done lane opens a new one, since it cannot
+  reopen a lane. A changed goal replaces them with the new goal's. Every loose
+  match is reported: `Lanes merged by name: "…" and "…"`.
 - `constraints` holds only **new standing user rules** — what must still hold once
   the current task ends. Send each as `{ rule, quote, replaces? }`. `rule` is your
   formulation, one self-contained imperative of at most ~20 words, and the text the
@@ -353,20 +361,31 @@ checkpoint_now({
   the user's pinned words become the rule — the only shape before 0.26.0, still
   read from every older record. Standing rules persist unresent: a restatement, a
   cut-down or a merged re-send of them changes nothing, and so does a **reworded
-  re-send** — a formulation that adds no significant word (no number, no
-  negation) over a standing rule or one it gathered, at four fifths word overlap;
-  under the rule's own proof it may also cut the rule down or extend it by two
-  words, none of them a scope word (`only`, `except`, `unless`, `must`, `may`,
-  `when`, `before`, …): "…on Fridays only" is a new rule, on its own proof. The
-  result counts them: `N standing rules re-sent — already kept; send
-  only new rules.` To shorten one or gather near-duplicates, send the new
-  formulation with `replaces: ["exact standing rule", …]`; a target also resolves
-  by its text up to case and punctuation, or as the one standing rule it is near
-  — several near ones refuse the entry and name them. Only a
-  main-authored edit may gather — a compactor handoff's is refused by name — and
-  a stray refuses the whole entry. A merge of several rules is its own proof and
-  needs no quote; a reformulation of one proves its quote first — by new user
-  words, or it is judged like any other re-send. A quote that repeats a standing
+  re-send** — a formulation that adds no significant word and drops no negation
+  over a standing rule or one it gathered, at four fifths word overlap, whatever
+  its proof. Under the proof that proved the rule — your quote equal to it or
+  holding it — it may also cut the rule down, however far, or reword it: add one
+  or two words, keep two of the rule's own, at one half word overlap. A scope
+  word decides: one of `only`, `except`, `unless`, `must`, `may`, `when`,
+  `before`, … added makes the entry no rewording — it stands as a new rule on
+  its own proof ("…on Fridays only"); `instead`, `until` and `own` reword when
+  added alone and do the same with company ("… until Friday"). A quote nested
+  in a rule's wide proof is a sibling's own words: with a word added, the entry
+  stands apart. The standing text always stays, but a rewording may be another
+  rule in other words, so it is named wherever it lands. The result counts
+  them, naming each: `N standing rules re-sent — already kept ("…" → "…"; "…"
+  re-sends "…" (same proof, near wording); quote the user's words of the new
+  rule to make it stand); send only new rules.` The cut's note carries the same
+  fragment after `Re-sent as standing:`. To shorten one or gather
+  near-duplicates, send the new formulation with
+  `replaces: ["exact standing rule", …]`; a target also resolves by its text up
+  to case and punctuation, or as the one standing rule it is near — several near
+  ones refuse the entry and name them, and two names for one rule gather it
+  once. Only a main-authored edit may gather — a compactor handoff's is refused
+  by name — and a stray refuses the whole entry. A merge of several rules is its
+  own proof and needs no quote; a reformulation of one proves its quote first —
+  by new user words, or it is judged like any other re-send — and one rule named
+  twice is a reformulation of one. A quote that repeats a standing
   rule's wording is your memory of the rule, not the user's words: it counts only
   where the user wrote exactly that. Any entry no user message proves is
   **dropped from the edit and named** — never kept on trust, never fatal. Task
@@ -381,9 +400,16 @@ checkpoint_now({
   but never retire one. Tool prose/metadata, attachments, skill bodies and queued
   hints hold no user spans. A retirement that fails a test — malformed, not a
   current rule, several near matches, a quote no user message of this cut holds —
-  is dropped and named like an unproven rule, and the rule stays. Validation
-  proves source text, not its intent; the author must distinguish instructions
-  from quotations and temporary requirements.
+  is dropped and named like an unproven rule, and the rule stays. A retirement
+  outlives its cut: every later record carries it, and a later handoff that
+  sends the rule again has it refused and named (`retired on the user's words
+  "…"; quote the user's newer words to restore it`). It stands again only on the
+  user's words newer than the withdrawal — never in the handoff that retired it
+  — from either author (`Restored on the user's newer words: "…"`), and then the
+  retirement leaves the list. A retirement sent again for a rule already retired
+  is skipped — neither refused nor repeated. Validation proves source text, not
+  its intent; the author must distinguish instructions from quotations and
+  temporary requirements.
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
   An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
   and call IDs belong in the archive note.
@@ -411,8 +437,10 @@ checkpoint_now({
   became — item counts, estimated size, its lanes by status (`Lanes: 3 (1 done,
   1 active, 1 pending).`), what it did to the objective and the lanes, each
   admitted rule, the standing rules it re-sent (`2 standing rules re-sent —
-  already kept; send only new rules.`), and the rules a gather replaced
-  (`Replaced: "old", … → "new"`). What it did to the objective and the lanes is
+  already kept; send only new rules.`, each wording named, a rewording with the
+  way out), the rules a gather replaced (`Replaced: "old", … → "new"`), lanes
+  joined by name (`Lanes merged by name: "…" and "…"`) and a rule restored on the
+  user's newer words. What it did to the objective and the lanes is
   said once: `Objective reworded — was: "…". Its 2 open lanes were kept.`,
   `Open lanes that left the plan: …` (only a main-authored edit can make that
   happen) and `Marked done without evidence: …`. The state no next step continues
@@ -441,7 +469,11 @@ edit already heard its size at staging), entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did
 to the objective and the lanes (`Objective reworded — was: "…"`, open lanes that
 left the plan, a lane marked done without evidence) and the lane boundary it left
-(`State at the cut: …`, as above — a fact about the cut that stays true), a
+(`State at the cut: …`, as above — a fact about the cut that stays true), what
+was joined instead of admitted (`Re-sent as standing: …`, `Lanes
+merged by name: …`), a rule restored on the user's newer words, an objective the
+compactor proposed and did not get to write (`Objective kept; the compactor
+proposed: "…" — stage an edit if the user changed the goal.`), a
 staged edit left unused and replaced by generation, a note reduced to its episode
 name. It is stored with the checkpoint and reaches the next model with the
 summary, where a warning row never does.
@@ -686,7 +718,9 @@ checkpoint rather than generating again. Only the current objective, its lanes,
 standing rules (each its formulation; the user's words behind it are kept as proof, never shown),
 relevant verified state, unfinished work, at most three evidence references, and
 the last cut's written conclusions are kept visible. Completed work is archived,
-not appended to the handoff. An
+not appended to the handoff. The objective is the main model's: a compactor
+handoff never rewrites a standing one, and what it proposed instead rides into
+the cut's note. An
 unproven constraint or retirement, or an unknown reference, is dropped and disclosed — by a
 warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. The two warnings are said once, by the handoff that stands, for every attempt. One loss spends the repair: a proposed rule that **no user message proves and no standing rule repeats** is a user instruction on its way out, so the first attempt is sent back once — by the generator that proposed it, so the main model is not called in — to prove each rule from the user's words or leave it out. A re-send or a refused gather loses nothing and does not. One case raises no warning: an
 entry quoting the user's message being admitted as the cut runs is dropped and
@@ -835,9 +869,14 @@ and backups accordingly.
   new-user withdrawal or misattribution correction with a verbatim quote — the
   validator pins it to the exact source span and records its source row — or by a
   main-authored `replaces` gather; a compactor may neither restate nor gather them.
+  A withdrawal holds until the user's newer words restore the rule; no later
+  quote of the old words does.
   A formulated rule is checked for a user quote behind it, not for whether the
   formulation is faithful to that quote: validation proves the source, the author
-  owns the wording. A proposed rule that a generated handoff drops with no user
+  owns the wording. Wording cannot tell a rewording from two parallel rules under
+  one shared proof — "Never push to main." and "Never force-push." quoting the
+  same message — so the second reads as a rewording of the first and is not
+  admitted, and the report names the way out: the new rule's own user words. A proposed rule that a generated handoff drops with no user
   message behind it and no standing rule it repeats is worth the one repair; one
   dropped at the second attempt stands as dropped, named in the warning and in the
   summary's note. Rules are never truncated to fit; a long rule list is nudged
@@ -850,6 +889,10 @@ and backups accordingly.
   step) is said once, in the edit's result and in the cut's note, never as a line
   that goes stale. `done` is its author's claim: `evidence` names what verified
   the lane and nothing re-runs it — a lane marked done without any is only named.
+  A lane is its name, loosely: a verb swap in a short name ("fix the login test"
+  / "rerun the login test") forks it, and a renamed lane sharing too little with
+  its former name opens a new one. A merge is reported (`Lanes merged by name:
+  …`); a fork shows only as a new lane, and a main-authored edit undoes either.
   A native fallback loses the lanes with the rest of the structured state, and
   the next state starts without a plan.
 - An opaque provider-native checkpoint with no textual summary stays under

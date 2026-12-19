@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.33**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.34**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -226,7 +226,7 @@ archive: Title line + the cut's conclusions (what was worked out and why,
          ruled out, still unsure; at most 150 words) and distinctive paths/symbols
 working: objective, lanes[{ lane, status, doneWhen?, evidence? }],
           constraints[{ rule, quote } | quote], state[], next[], references[at most 3]
-retiredConstraints: exact old rule + verbatim new-user evidence
+retiredConstraints: exact old rule + verbatim new-user evidence (cumulative along the chain)
 ```
 
 One prompt serves every cut. When the prior working state is structured, the
@@ -236,11 +236,14 @@ as a full handoff. A stateless compaction model receives the prior state with
 rule texts alone, never their proofs; it proposes new rules and may neither
 restate nor gather standing ones — a gather is refused by name, every rule stands.
 It is asked to copy the objective unchanged from the previous state, one sentence
-in the user's own terms, and to rewrite it only when the user changed the goal or
-it was wrong from its start; a rewording is disclosed, never refused. Its lanes
-are the one list it does not replace: it only moves them between statuses
-(section 4) — an open lane it leaves out is kept — so a rewrite under its budget
-cannot lose the plan by omission.
+in the user's own terms. The objective is the main model's: a generated handoff
+never rewrites a standing (non-blank) one, and a differing proposal rides the
+handoff into the cut's note (`Objective kept; the compactor proposed: "…" —
+stage an edit if the user changed the goal.`) — disclosed, never written. A
+main-authored edit replaces it. Like the rules, the lanes are not the
+compactor's to lose: it only moves them between statuses (section 4) — an open
+lane it leaves out is kept — so a rewrite under its budget cannot lose the plan
+by omission.
 
 After any failure, the remaining attempt requests a complete replacement and
 carries the failure text. If a selected compaction model failed, the remaining
@@ -310,12 +313,21 @@ an empty one: a model that sent nothing to change meant exactly that.
   shown done skips work. An entry without a readable name, or a second for one
   lane, is refused and named (`lane "…" (no lane name)`) and never fatal; only a
   `lanes` field that is no list fails the handoff. A lane keeps what an earlier
-  cut wrote for the lane of that name — its `doneWhen` until done, its `evidence`
+  cut wrote for the lane it joins — its `doneWhen` until done, its `evidence`
   once done — so a trimmed resend loses neither and nothing is required of a
   compactor writing under its budget. A name is read as the objective is, past
-  case, spacing and a closing mark, and never more loosely: a respelled resend is
-  the same lane and cannot fork one into two, while distinct lanes never merge; a
-  merge keeps the spelling a lane was opened with, a main-authored edit's stands.
+  case, spacing and a closing mark; failing that, it matches loosely when
+  exactly one lane answers: all of the shorter name's significant words (two at
+  least) inside the longer's, or a run of three or more significant words ending
+  both names, for an English task name puts its target last. A one-word name
+  matches only exactly, and siblings stay apart (`… on empty input` / `… on huge
+  input`). So a respelled resend joins its lane instead of forking one into two,
+  and every loose match is reported (`Lanes merged by name: "…" and "…"`). Under
+  generation the joined lane keeps the spelling it was opened with; a
+  main-authored edit's own spelling stands, and two of its entries may spell one
+  lane two ways, for it may split one — only a generated handoff refuses a
+  second, loosely equal entry as `a second entry for the same lane`. A generated
+  handoff cannot reopen: a respelled done lane opens a new one.
   The list follows its author like every list, with the asymmetry the rules
   already have: a main-authored edit replaces it, so an open lane can leave only
   by the author's own act, and the digest says which did; a generated handoff
@@ -357,24 +369,36 @@ an empty one: a model that sent nothing to change meant exactly that.
   compared on stemmed significant words: function words dropped, every negation
   one word, digits kept. A formulation that, over a standing rule or a wording
   that rule gathered, adds nothing and drops no negation at four fifths Dice is
-  that rule again whatever its proof; under the proof that proved the rule it may
-  also cut the rule down, or extend it by at most two words at four fifths — none
-  of the added words a scope word (`only`, `except`, `even`, `unless`, `instead`,
-  `must`, `may`, `can`, `should`, `always`, `own`, `if`, `when`, `until`, `before`,
-  `after`), which narrows or widens the rule and makes another: "…on Fridays only"
-  stands as a new rule on its proof. The
+  that rule again whatever its proof; under the proof that proved the rule — the
+  quote equal to it or holding it, in one message — it may also cut the rule down
+  however far, or reword it: at most two added words that are no new fact (no
+  number, no negation), two of the rule's own words kept, at one half Dice. A
+  scope word in what is added makes another rule (`only`, `except`, `even`,
+  `unless`, `must`, `may`, `can`, `should`, `always`, `if`, `when`, `before`,
+  `after`), alone or with company; `instead`, `until` and `own` reword alone and
+  narrow with company. "…on Fridays only" and "… until Friday" both stand as new
+  rules on their own proofs. The
   standing text always stays, so a cut-down loses nothing. Word overlap alone
   would swallow siblings — "never force-push the main branch" against "…develop
   branch" scores four fifths — hence the added-word test on every lane; a
   rewording that both adds and drops a significant word under the same proof is
-  the accepted leak. A merge of several standing rules stands as written, its own
+  the accepted leak. A rewording may be another rule in other words, so it is
+  named with the way out — `"…"` re-sends `"…"` (same proof, near wording); quote
+  the user's words of the new rule to make it stand` — in the edit's result and
+  in the cut's note; a cut-down is named by its pair alone, a verbatim re-send
+  not at all. With a word added the quote must hold the rule's proof whole: one
+  nested in a wide proof is a sibling's own words, and the entry stands apart. A
+  merge of several standing rules stands as written, its own
   quote and no message, and without a gather adds nothing. Anything else is new,
   proves its quote first, and only then gathers: a formulation that gathers claims
   a refinement, and under the proof that proved the gathered rule it stands only
   as a real change. `replaces` names standing rules by exact text, by their text
   up to case and punctuation, or as the one rule near the name (three quarters
   Dice, no new number or negation); several near ones refuse the entry and name
-  them, and a name that resolves to nothing refuses it too. A gather is the main
+  them, and a name that resolves to nothing refuses it too. Each standing rule
+  is gathered once: two names that resolve to one rule — its text and a spelling
+  of it — gather it once, and the entry is a reformulation of one, never a merge
+  of two. A gather is the main
   model's call alone — a generated handoff's is refused by name — and a rule sent
   back with the rules it already gathered restates itself, whoever sends it. A
   quote that repeats a standing rule's wording — four fifths of its words inside
@@ -405,7 +429,19 @@ an empty one: a model that sent nothing to change meant exactly that.
   refused and named (`retirement "…" (quote not found in a user message of this
   cut)`), the rule stays, and the rest of the handoff commits. A quote that
   echoes a rule's wording locates strictly, as for an addition. A rule retired in
-  this handoff and re-sent is refused.
+  this handoff and re-sent is refused. **A retirement outlives its cut.** The
+  record's list is cumulative along the chain, so a rule stays retired while an
+  older record still holds it, and an entry restating one is refused:
+  `retired in this handoff, so not kept` when this handoff, or an edit staged in
+  the same round, withdrew it; otherwise `retired on the user's words "…"; quote
+  the user's newer words to restore it`. It stands again only on the user's words
+  newer than the withdrawal — located in a row after the withdrawal's message;
+  when that message has left the corpus, only this cut's rows can be newer,
+  never an archived quote — from either author: the entry is admitted on that
+  proof, named as restored (`Restored on the user's newer words: "…"`), and the
+  retirement leaves the list, which the record carries even once empty. A
+  retirement sent for a rule already retired is skipped: a list sent back on a
+  re-stage carries it, so it is neither refused nor repeated.
 - **References.** At most three `{ id, why }` pairs naming existing episodes.
   Duplicates collapse; an unknown ID or a fourth is dropped and named; a present
   list replaces and an omitted one carries forward.
@@ -426,9 +462,14 @@ first objective may be sharpened and a goal may change; the archive says why.
 `Open lanes that left the plan: a; b` — open before, absent after. Only a
 main-authored edit can make that happen, so it is the author's own act: a check
 at write time and a record for the next context. No repair is spent on either: a
-lost user rule is proven by the user's words, a lane is the model's own plan.
-`Marked done without evidence: X` — done now, not done before, and no `evidence`
-after inheritance. Two boundary conditions are deterministic from the committed
+lost user rule is proven by the user's words, a lane is the model's own plan;
+lanes are compared as they join (`sameLane`), so a respelling leaves none
+behind. `Marked done without evidence: X` — done now, not done before, and no
+`evidence` after inheritance. What was joined or turned away instead is said in
+the same two places: `Lanes merged by name: "…" and "…"`, `Re-sent as standing:
+…` with a rewording's way out, `Restored on the user's newer words: "…"`, and
+`Objective kept; the compactor proposed: "…" — stage an edit if the user changed
+the goal.` Two boundary conditions are deterministic from the committed
 state and are named in the same places as `State at the cut: …`: open lanes and
 none active, or an active lane and `next` empty — the lane is finished but
 unmarked, it waits on the user or on background work, or a compactor trimmed the

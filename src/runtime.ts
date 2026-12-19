@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -42,6 +42,8 @@ const RULE_TARGET = 200
 const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
 /** The rule texts of a list that may still hold the bare strings of an older record. */
 const ruleTexts = (rules: readonly (string | Rule)[]): string[] => rules.map((item) => asRule(item).rule)
+const quoted = (items: readonly string[]): string => items.map((item) => `"${item}"`).join("; ")
+const mergedNote = (merged: NonNullable<Handoff["merged"]>): string => merged.map(([sent, standing]) => `"${sent}" and "${standing}"`).join("; ")
 /** What an edit became: the merged state's counts and size, its lanes by status,
  *  what it did to the objective and the lanes — a reworded objective, open lanes
  *  that left, a lane marked done unproven — the lane boundary it left for the cut,
@@ -56,13 +58,15 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
   const findings = laneFindings(was, handoff.working), atCut = laneBoundary(handoff.working)
   const gathered = [...new Set(handoff.replaced.map((item) => item.by))].map((by) => `${handoff.replaced.filter((item) => item.by === by).map((item) => `"${item.old}"`).join(", ")} → "${by}"`)
   const weight = tokens(ruleTexts(constraints).join("\n"))
-  const resent = new Set((handoff.resent ?? []).map((item) => item.standing)).size
+  const resent = handoff.resent ?? [], resentCount = new Set(resent.map((item) => item.standing)).size
   const pairs = nearDuplicates(constraints).map(([one, other]) => `"${one}" ≈ "${other}"`)
   return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
     (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
     (findings.length ? ` ${findings.join(" ")}` : "") +
     (atCut ? ` State at the cut: ${atCut}.` : "") +
-    (resent ? ` ${resent} standing rule${resent === 1 ? "" : "s"} re-sent — already kept; send only new rules.` : "") +
+    (resent.length ? ` ${resentCount} standing rule${resentCount === 1 ? "" : "s"} re-sent — already kept${resentNote(resent) ? ` (${resentNote(resent)})` : ""}; send only new rules.` : "") +
+    (handoff.merged?.length ? ` Lanes merged by name: ${mergedNote(handoff.merged)}.` : "") +
+    (handoff.restored?.length ? ` Restored on the user's newer words: ${quoted(handoff.restored)}.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
     (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
     (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
@@ -867,12 +871,18 @@ export function createController(context: Plugin.Context) {
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
         ...laneFindings(prior.working, handoff.working),
         atCut ? `State at the cut: ${atCut}.` : "",
+        resentNote(handoff.resent ?? []) ? `Re-sent as standing: ${resentNote(handoff.resent ?? [])}.` : "",
+        handoff.merged?.length ? `Lanes merged by name: ${mergedNote(handoff.merged)}.` : "",
+        handoff.restored?.length ? `Restored on the user's newer words: ${quoted(handoff.restored)}.` : "",
+        handoff.proposed ? `Objective kept; the compactor proposed: "${handoff.proposed.objective}" — stage an edit if the user changed the goal.` : "",
         stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut.` : "",
         reduced ? `The archive note was not in the language of the user's messages; it was reduced to "Title: ${id}".` : "",
       ].filter(Boolean).join(" ")
       const episode = episodeFor(handoff.archive)
+      // The retirement list is written even when a restore left it empty: the rule must not rise again
+      // from an older record's list.
       const record: Checkpoint = { id: boundary.id, parent: boundary.parent, episode, author, working: handoff.working, users: userSources(transcriptRows),
-        ...(handoff.retiredConstraints.length ? { retiredConstraints: handoff.retiredConstraints } : {}),
+        ...(handoff.retiredConstraints.length || handoff.restored?.length ? { retiredConstraints: handoff.retiredConstraints } : {}),
         ...(generator ? { generator } : {}), ...(note ? { note } : {}) }
       await store.saveCheckpoint(record)
       if (!warned) await models.clearWarning(event.sessionID)

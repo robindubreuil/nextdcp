@@ -1,4 +1,4 @@
-import { asRule, episodeNote, renderWorking, type Retirement, type Rule, type WorkingMemory } from "./working.ts"
+import { asRule, episodeNote, foldKey, renderWorking, type Retirement, type Rule, type WorkingMemory } from "./working.ts"
 import type { UserSource } from "./user-sources.ts"
 
 export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number } }
@@ -88,8 +88,16 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
     episodes.push(record.episode)
   }
   const latest = current === null ? undefined : records.get(current)
+  // A record's list is cumulative and replaces what came before it — a restore writes the rule out of
+  // the list it is in, even when that leaves the list empty — and a record without one inherits.
+  let retired: Retirement[] = []
+  for (const record of lineage) if (record.retiredConstraints !== undefined) retired = record.retiredConstraints.slice()
+  const uniqueRetired = new Map<string, Retirement>()
+  for (const one of retired) { const key = foldKey(one.constraint); uniqueRetired.delete(key); uniqueRetired.set(key, one) }
   return { episodes, catalog, working: latest?.episode.native ? undefined : latest?.working,
     constraints: latest?.working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id, note: latest?.note,
+    /** The rules still retired at the current checkpoint, from the whole lineage, each once. */
+    retired: [...uniqueRetired.values()],
     /** The chain's user sources, oldest first; complete only when every record brought its own. */
     users: lineage.flatMap((record) => record.users ?? []),
     usersComplete: lineage.every((record) => record.users !== undefined) }

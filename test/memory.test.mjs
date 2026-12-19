@@ -62,6 +62,26 @@ test("resolved memory carries the chain's user sources oldest first, complete on
   assert.deepEqual(adoptNative(checkpoint, "E2").users, [])
 })
 
+test("resolved memory carries the rules still retired at its checkpoint: a record's list replaces what came before it, a record without one inherits, and each rule is held once", () => {
+  const tsc = { constraint: "Run tsc before pushes.", messageID: "u2", quote: "Drop the tsc rule for now." }
+  const force = { constraint: "Never force-push the main branch.", messageID: "u3", quote: "Force-pushes are fine again." }
+  const records = new Map([
+    ["c1", record("c1", null, ep("E1", "one"))],
+    ["c2", { ...record("c2", "c1", ep("E2", "two")), retiredConstraints: [tsc, { ...tsc, constraint: "run tsc before pushes" }] }],
+    ["c3", record("c3", "c2", ep("E3", "three"))],
+    ["c4", { ...record("c4", "c3", ep("E4", "four")), retiredConstraints: [force, tsc] }],
+    ["c5", { ...record("c5", "c4", ep("E5", "five")), retiredConstraints: [force] }],
+    ["c6", { ...record("c6", "c5", ep("E6", "six")), retiredConstraints: [] }],
+  ])
+  assert.deepEqual(resolveMemory(null, records).retired, [])
+  assert.deepEqual(resolveMemory("c1", records).retired, [], "nothing retired yet")
+  assert.deepEqual(resolveMemory("c2", records).retired, [{ ...tsc, constraint: "run tsc before pushes" }], "one rule, under its latest spelling")
+  assert.deepEqual(resolveMemory("c3", records).retired, [{ ...tsc, constraint: "run tsc before pushes" }], "a record without the list — an old native or compactor record — inherits")
+  assert.deepEqual(resolveMemory("c4", records).retired, [force, tsc], "a record's list replaces, in its own order")
+  assert.deepEqual(resolveMemory("c5", records).retired, [force], "a restore writes the rule out of the list")
+  assert.deepEqual(resolveMemory("c6", records).retired, [], "a restore that empties the list stays restored: the empty list is the record's")
+})
+
 test("the episode header takes its title from the Title line without repeating it", () => {
   const titled = ep("E1", "Title: Repair search\nUser requests:\n- Find it\nCurrent state and next step:\n- Test it")
   assert.equal(renderMemory([titled]), "## Episode E1 — Repair search\nUser requests:\n- Find it\nCurrent state and next step:\n- Test it")

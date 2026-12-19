@@ -3577,7 +3577,7 @@ test("the edit's result reports the merged state's counts, size and admitted rul
   // 300 × 16 characters render to ~1.3k estimated tokens: above the 1k target, under the 2k ceiling. 600 exceed both.
   // Re-staged over the first call, the same bare quote is a rule already staged: re-sent, already kept.
   const above = await publishCheckpoint(h, sized(300), true, later(2))
-  assert.match(above.output, /~1\d{3} tokens\. 1 standing rule re-sent — already kept; send only new rules\. Above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\. Continue with/)
+  assert.match(above.output, /~1\d{3} tokens\. 1 standing rule re-sent — already kept \("kiss" → "Keep it simple, KISS\."\); send only new rules\. Above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\. Continue with/)
   const over = await publishCheckpoint(h, sized(600), true, later(3))
   assert.match(over.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling; move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "size is a fact in the result; the one refusal is too, never a warning")
@@ -3612,15 +3612,16 @@ test("a cut's note names what the cut did to the objective and the lanes and sta
   assert.match(stateOf(first.summary), /Lanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n/, "objective first, lanes second, in the author's order")
   assert.doesNotMatch(first.summary, /Last cut:/)
   const second = await compactRows(h, [user("u1", "Ship Issue 2."), completed("c1", first), user("u2", "go on"), running("c2")])
-  assert.match(second.summary, /\n\nLast cut: Objective reworded — was: "Ship Issue 2"\. Its 1 open lane was kept\. Marked done without evidence: Design\. State at the cut: no lane is active while 1 lane remains open\.$/)
-  assert.match(stateOf(second.summary), /Lanes:\n- done: Design\n- pending: Docs\n/, "a done lane the compactor left out is pruned, an open one kept")
-  assert.equal((await h.store.getCheckpoint("c2")).note, "Objective reworded — was: \"Ship Issue 2\". Its 1 open lane was kept. Marked done without evidence: Design. State at the cut: no lane is active while 1 lane remains open.")
+  // 0.34.0: the objective is the main model's — a compactor's rewording stays out of the state and is said in the note.
+  assert.match(second.summary, /\n\nLast cut: Marked done without evidence: Design\. State at the cut: no lane is active while 1 lane remains open\. Objective kept; the compactor proposed: "Ship the polished Issue 2" — stage an edit if the user changed the goal\.$/)
+  assert.match(stateOf(second.summary), /Objective: Ship Issue 2\n\nLanes:\n- done: Design\n- pending: Docs\n/, "the standing objective kept; a done lane the compactor left out is pruned, an open one kept")
+  assert.equal((await h.store.getCheckpoint("c2")).note, "Marked done without evidence: Design. State at the cut: no lane is active while 1 lane remains open. Objective kept; the compactor proposed: \"Ship the polished Issue 2\" — stage an edit if the user changed the goal.")
   // The authored path: the main model's edit replaces the list, and the note records what that replaced.
   h.state.rows = [...h.state.rows.slice(0, -1), completed("c2", second), user("u3", "faster")]
   assert.match((await publishCheckpoint(h, edit({ objective: "Ship Issue 2 fast", lanes: [lane("Design", "done", { evidence: "reviews settled" }), lane("Release", "pending")], next: [] }))).output, /Prepared:/)
   const main = await compactRows(h, [...h.state.rows, running("c3")])
   assert.equal(main.metadata.nextdcp.author, "main")
-  assert.match(main.summary, /\n\nLast cut: Objective reworded — was: "Ship the polished Issue 2"\. Its 1 open lane was kept\. Open lanes that left the plan: Docs\. State at the cut: no lane is active while 1 lane remains open\.$/,
+  assert.match(main.summary, /\n\nLast cut: Objective reworded — was: "Ship Issue 2"\. Its 1 open lane was kept\. Open lanes that left the plan: Docs\. State at the cut: no lane is active while 1 lane remains open\.$/,
     "only a main-authored edit can leave an open lane out, so the loss is the author's own act, named once")
 })
 
@@ -3684,7 +3685,41 @@ test("re-sent rules are counted, not entries: two entries repeating one standing
   await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: [{ rule, quote: rule }] }))
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: ["always ask before publishing", { rule, quote: rule }] }), true, later)
-  assert.match(output, /1 constraints, ~\d+ tokens\. 1 standing rule re-sent — already kept; send only new rules\. Continue with/)
+  assert.match(output, /1 constraints, ~\d+ tokens\. 1 standing rule re-sent — already kept; send only new rules\. Continue with/,
+    "the count is of standing rules, and an entry that differs only in case or mark is the rule's own text, not named")
+})
+
+test("a cut's note names a reworded re-send with the way out, a lane merged by name and a rule restored on the user's newer words; the record keeps even an emptied retirement list", async () => {
+  const lane = (name, status, extra = {}) => ({ lane: name, status, ...extra })
+  const PROBE = "Fix: probe initrd false positive + stale watch status line", INITRD = "Fix: initramfs check (designed) + stale watch status line", bench = "no false positive on the bench"
+  const ASK = "Always ask before publishing.", FAST = "Keep the build fast.", said = "always ask before publishing"
+  const handoff = (archive, working, retiredConstraints = []) => ({ archive, working, retiredConstraints })
+  const plan = [lane(PROBE, "active", { doneWhen: bench }), lane("Docs", "pending")]
+  const reworded = (sent) => `"${sent}" re-sends "${ASK}" (same proof, near wording); quote the user's words of the new rule to make it stand`
+  const h = harness({ idle: false, budget: false })
+  h.state.queue = [
+    handoff("Title: Plan\nThe rules and lanes are set.", { objective: "Ship 0.34.0", lanes: plan, constraints: [{ rule: ASK, quote: said }, "keep the build fast"], state: [], next: ["Run the suite."] }),
+    handoff("Title: Fast dropped\nThe user released the build-time rule.", {}, [{ constraint: "keep the build fast", quote: "force-pushes are fine again" }]),
+    handoff("Title: Rules return\nThe user asked for the rule again.", { lanes: [lane(INITRD, "active"), lane("Docs")],
+      constraints: [{ rule: FAST, quote: "keep the build fast again" }, { rule: "Always ask before publishing to npm.", quote: said }] }),
+  ]
+  const opening = user("u1", `${said}, keep the build fast`)
+  const first = await compactRows(h, [opening, running("c1")])
+  const second = await compactRows(h, [opening, completed("c1", first), user("u2", "force-pushes are fine again"), running("c2")])
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [{ rule: ASK, quote: said, messageID: "u1" }], "retired at the second cut")
+  const third = await compactRows(h, [opening, completed("c1", first), user("u2", "force-pushes are fine again"), completed("c2", second), user("u3", "keep the build fast again"), user("u4", "go on"), running("c3")])
+  const note = `Re-sent as standing: ${reworded("Always ask before publishing to npm.")}. Lanes merged by name: "${INITRD}" and "${PROBE}". Restored on the user's newer words: "keep the build fast".`
+  assert.equal((await h.store.getCheckpoint("c3")).note, note)
+  assert.ok(third.summary.endsWith(`\n\nLast cut: ${note}`), third.summary.slice(-400))
+  const record = await h.store.getCheckpoint("c3")
+  assert.deepEqual([record.retiredConstraints, record.working.lanes, h.state.warnings.length], [[], plan, 0], "the restore empties the retirement list, which is written anyway: the rule must not rise again from an older record's list")
+  assert.deepEqual(record.working.constraints, [{ rule: ASK, quote: said, messageID: "u1" }, { rule: FAST, quote: "keep the build fast again", messageID: "u3" }], "a rewording is no rule; the restored one stands on the newer words")
+  // A main edit's result says the same of a reworded re-send and of a lane it renamed onto a standing one.
+  h.state.rows = [...h.state.rows.slice(0, -1), completed("c3", third), user("u5", "to git too")]
+  const { output } = await publishCheckpoint(h, edit({ ...record.working, constraints: [{ rule: FAST, quote: "keep the build fast again" },
+    { rule: "Always ask before publishing to git.", quote: said }], lanes: [lane(INITRD, "active", { doneWhen: bench }), lane("Docs", "pending")] }))
+  // Two rules were re-sent — the restored one verbatim, the other reworded — and only the rewording is named.
+  assert.ok(output.includes(`2 standing rules re-sent — already kept (${reworded("Always ask before publishing to git.")}); send only new rules. Lanes merged by name: "${INITRD}" and "${PROBE}".`), output)
 })
 
 test("a staged edit that gathers standing rules is re-judged at the cut to the very state it staged, as the main model's", async () => {
