@@ -169,13 +169,14 @@ replaced: its four nearest earlier rows, with the tools they called, nearest
 last; in `--json` every cut carries `sub`, `unread` and the rows `before` and
 `after` it in full, `after` ending at the first row that read or replaced it.
 `ocq state` reads nextdcp's own records: the
-checkpoint chain with the latest working state (objective, lanes, constraints —
-each rule with the user's words that prove it beneath — state, next, references,
-and the note the last cut left), and the fallback
-warnings kept per session. `--limit N` or `--all` opens the chain behind the
-head — the latest N checkpoints or all of them, oldest first, each numbered by
-its place, the warnings printed once — which is how to watch lanes and rules
-drift over a long session; `--json` returns every checkpoint's stored record.
+checkpoint chain with the latest working state (objective, the reply language
+when one is set, lanes, constraints — each rule with the user's words that prove
+it beneath — state, next, references, and the note the last cut left), and the
+fallback warnings kept per session. `--limit N` or `--all` opens the chain
+behind the head — the latest N checkpoints or all of them, oldest first, each
+numbered by its place, the warnings printed once — which is how to watch lanes
+and rules drift over a long session; `--json` returns every checkpoint's stored
+record.
 `cuts all` and `state all` sweep every session, `--limit` bounding both.
 
 `--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
@@ -310,8 +311,12 @@ checkpoint_now({
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
-  `objective` is one sentence, kept verbatim across cuts unless the user changes it
-  or it proves wrong. `next` holds executable steps at named places, never an
+  `objective` is one sentence, in English, kept verbatim across cuts unless the user
+  changes it or it proves wrong. `replyLanguage` is the user's language when it is
+  not English — the reply and `recall` queries are written in it, the state never
+  is — and the main model decides it as it decides the objective: carried when
+  omitted, filled only when unset, replaced by an edit, cleared by a blank or
+  `english`, and read under the objective by the next context and by `ocq state`. `next` holds executable steps at named places, never an
   unanalysed design: an unsettled approach is a `state` item marked `UNVERIFIED`, with
   the check that would settle it as the first `next` step. Reference detail that lives
   in a file (tables, payloads, geometry) is kept as its path, not copied.
@@ -352,10 +357,12 @@ checkpoint_now({
   `question` tool — whether that message arrived since the last cut or was
   archived with an earlier checkpoint. The quote is a locator: the plugin resolves
   it to the exact span of the matching message — tolerating whitespace and
-  typography drift, and as a last resort locating its words inside the user's
+  typography drift (case, character width, quote marks, dashes, punctuation, the
+  optional points of Arabic, Hebrew and Syriac, and spacing in a script written
+  without spaces), and as a last resort locating its words inside the user's
   sentence — and keeps the user's text (the whole sentence on a loose match),
   pinned to that message, as the rule's proof: stored, shown by `ocq state`, never
-  rendered. A rule that gathers nothing and whose quote is missing or fails is
+  rendered. A quote holding no letter or digit locates nothing. A rule that gathers nothing and whose quote is missing or fails is
   proven by its **own words** where the user wrote them: the rule text goes
   through the same locator, and the user's sentence it is found in becomes the
   proof — only where that sentence agrees with the rule on whether it is negated,
@@ -425,11 +432,13 @@ checkpoint_now({
   labeled, unverified, ranked below evidence — so this is where your conclusions
   live: an edit without a note, or with a title alone, is **not admitted** and
   nothing is staged (`{}` needs none — the compactor writes the note). An untitled
-  note takes its opening line as its title. A note in CJK prose needs a user
-  message in that script — what the user wrote in this cut or in one an earlier
-  cut archived; never a summary a model wrote. A main edit whose note drifts is
-  refused by name; a compactor's is repaired once, then reduced to its episode
-  name — never a native cut for a label.
+  note takes its opening line as its title. Write the note and every working field
+  in English, whatever the user's language — quotes verbatim, a term that is not
+  English in backticks; text carried unchanged from the prior state is never
+  judged, nor a rule that is its own quote. Drift is never fatal: a main edit is
+  refused by name and nothing is staged; a compactor's handoff is repaired once,
+  then its note reduced to its episode name and the fields it sent kept and named
+  — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
   entire merged state is measured: under ~1k tokens, without history or detail
   that files or `recall` restore, is the target; above it the result asks for
@@ -862,8 +871,8 @@ and backups accordingly.
   When generation is required, the plugin gets at most two attempts; unsupported-input checks
   conservatively consume an attempt too. Native host fallback can make its own
   request afterward. Constraints are never truncated to make the budget pass. When
-  neither attempt stands, the valid candidates are ranked — in budget and in the
-  user's language before a shorter defective one, then the one that dropped the
+  neither attempt stands, the valid candidates are ranked — in budget and in
+  English before a shorter defective one, then the one that dropped the
   fewest rules no message proves, then the shortest — and the best commits as it
   stands, disclosed by a warning that names the choice, rather than falling back
   to native; native compaction takes over only when no valid handoff was produced,

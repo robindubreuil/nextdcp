@@ -28,8 +28,9 @@ const conclusions = (note: string): string => note.replace(/^(?:Title|标题)[:�
  *  handoffs. Resolve quotes against user text — the new rows and the archived
  *  sources of the checkpoint chain — and structured human question replies, never
  *  assistant statements or arbitrary tool output. An unprovable retirement is
- *  refused like any other entry, and a drifting note comes back as `drift`: the
- *  caller refuses it once the archive has had its say. */
+ *  refused like any other entry, and a note or prose not in English comes back
+ *  as `noteDrift` and `proseDrift`: the caller refuses it by name — no user
+ *  message authorizes another language, so the archive is never asked. */
 export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, archived: Archived = []): Handoff {
   if (!object(input)) throw new HandoffError("Invalid checkpoint edit schema: input must be an object")
   const unknown = Object.keys(input).filter((key) => !["archive", "working", "retire"].includes(key))
@@ -87,7 +88,7 @@ export function changedEvidence(before: Evidence, rows: readonly Row[], publicat
   return undefined
 }
 
-// Always-on with the two tool descriptions, this schema stays under 1,150 estimated
+// Always-on with the two tool descriptions, this schema stays under 1,200 estimated
 // tokens (test/prompts.test.mjs). The validator names every defect anyway — an empty
 // string, an unknown field — so the schema spends nothing on minLength or on closing
 // nested items; only the top-level objects are closed.
@@ -96,9 +97,10 @@ const list = { type: "array", items: text } as const
 const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
-    archive: { ...text, description: "Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
+    archive: { ...text, description: "Required: 'Title: <name>' first line, then ≤150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
-      objective: { ...text, description: "The user's goal in one sentence, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
+      objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
+      replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
         items: entry(["lane", "status"], { lane: text, status: text, doneWhen: text, evidence: text }) },
       constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.",

@@ -14,8 +14,10 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.31.0: lanes cost ~110 tokens more — the structure that keeps the objective and the current
   // lane in view across cuts — and the cap moves to 1150 for the schema alone; the policy that goes
   // with them lives where it costs nothing until a cut (compactor prompt, digest, cut note).
+  // 0.34.4: one language for the checkpoint — replyLanguage and the English rule in three field
+  // descriptions cost 44 more (1,193 measured against 1,149 at 0.34.3); the cap moves to 1,200.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1150, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1200, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -31,7 +33,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
-  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state.")
+  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state.")
+  // 0.34.4: the user's language, when not English, is one field — the main model's like the objective.
+  const replyLanguage = CHECKPOINT_INPUT.properties.working.properties.replyLanguage
+  assert.equal(replyLanguage.type, "string")
+  assert.equal(replyLanguage.description, "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears.")
   // 0.31.0: a lane is a work stream with its status, what makes it done and what verified it. The
   // names carry their meaning, so no field is described; status is free text because the validator
   // normalises every synonym — an enum would turn "completed" into a host refusal and a lost round.
@@ -43,7 +49,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.equal(lanes.items.properties.status.enum, undefined, "a synonym such as completed is normalised by the validator, never refused by the host")
   for (const name of Object.keys(lanes.items.properties)) assert.equal(lanes.items.properties[name].description, undefined, `${name} carries its meaning`)
   // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
-  assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then ≤150 words of conclusions: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
+  assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then ≤150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
   assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required\), then only changed fields; omissions carry forward, lists replace\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
@@ -70,7 +76,9 @@ test("always-present tool instructions stay small without hiding recall addressi
 test("the compactor is asked for continuation state and written conclusions, never a quota-filling recap", () => {
   // 860 at 0.31.0: the objective's copy rule and the lanes' merge rule are said here, where they
   // cost nothing until a cut; the cap guards against runaway growth, not against a needed sentence.
-  assert.ok(tokens(WORKING_PROMPT) <= 880)
+  // 0.34.4: the English rule and the replyLanguage semantics cost 77 more (948 measured against
+  // 871 at 0.34.3); the cap moves to 950.
+  assert.ok(tokens(WORKING_PROMPT) <= 950)
   // A rule is the author's formulation; the quote locates the user's words, archived or new. The
   // compactor proposes, never rewrites: a restatement is skipped, a gather refused by name.
   // 0.30.0: the quote is verbatim from one message or question answer and owed by every entry —
@@ -87,7 +95,12 @@ test("the compactor is asked for continuation state and written conclusions, nev
   // the compactor only moves lanes between statuses, so an open lane it trims survives the cut.
   // 0.34.0: the compactor never rewrites the objective (B) — the main model owns it — and a lane
   // named loosely joins its standing lane instead of opening a duplicate (C).
-  assert.match(WORKING_PROMPT, /objective: one sentence in the user's own terms, copied unchanged from the previous state\. The main model owns it: a changed goal is still sent, with the why in the archive — the cut's note carries it to the main model\. lanes: the work streams toward the objective — queued requests, phases, deliverables that take several steps; steps are next, a single-lane task has none\. Send them with their statuses; a name loosely matching a standing lane joins it — an open lane you leave out is kept, a done one is pruned\. doneWhen is what makes a lane done, kept until then; a lane is marked done only once that was verified, evidence naming what verified it\. A changed goal replaces them with the new goal's\. next: executable steps only/)
+  // 0.34.4: one language for the checkpoint — the note and every working field are English
+  // whatever the user writes; the user's language, when not English, is the replyLanguage field.
+  assert.match(WORKING_PROMPT, /objective: one sentence in English, copied unchanged from the previous state\. The main model owns it: a changed goal is still sent, with the why in the archive — the cut's note carries it to the main model\. lanes: the work streams toward the objective — queued requests, phases, deliverables that take several steps; steps are next, a single-lane task has none\. Send them with their statuses; a name loosely matching a standing lane joins it — an open lane you leave out is kept, a done one is pruned\. doneWhen is what makes a lane done, kept until then; a lane is marked done only once that was verified, evidence naming what verified it\. A changed goal replaces them with the new goal's\. next: executable steps only/)
+  assert.doesNotMatch(WORKING_PROMPT, /user's own terms|Use the user's language/)
+  assert.match(WORKING_PROMPT, /Write the note and every working field in English whatever the user writes: a quote stays verbatim, and a term that is not English — a UI string, an identifier — goes in backticks\. replyLanguage is the user's language when it is not English, the main model's like the objective: copied unchanged from the previous state, filled only when unset\./)
+  assert.doesNotMatch(WORKING_PROMPT, /"replyLanguage"/, "the compactor learns the field from the sentence, never from a placeholder it could copy")
   assert.match(WORKING_PROMPT, /"objective":"Current objective, or no active task","lanes":\[\],"constraints":\[\]/)
   assert.match(WORKING_PROMPT, /unsettled approach is state marked UNVERIFIED, its check the first next step/)
   assert.match(WORKING_PROMPT, /Reference detail .* is its path, not a copy/)

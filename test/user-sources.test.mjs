@@ -111,3 +111,48 @@ test("a loose hit pins the user's whole sentence or list item, markers stripped;
   const both = [{ id: "a", text: "Always ask before publishing anything." }, { id: "b", text: "Please ask before publishing to npm." }]
   assert.deepEqual(matchSource(both, "ask publishing"), { id: "b", text: "Please ask before publishing to npm." }, "the latest matching source wins")
 })
+
+test("a quote locates in any script by what it says, not its typography, and pins the user's own span; a quote that is no words locates nothing", () => {
+  // 0.34.4: the checkpoint is written in English and quotes stay verbatim, so the locator
+  // reads every script: quote marks and dashes are classes, full-width forms are their ASCII
+  // kin, the optional points of Arabic, Hebrew and Syriac and invisible controls vanish, an
+  // unspaced script ignores spacing. Strict folds case and nothing else — where only spacing
+  // beside a mark differs, the loose lanes still pin the user's sentence.
+  const users = [{ id: "u1", text: "" }]
+  // A folded lane pins the quote's own span — it ends where the quote ends, before a
+  // closing mark the author left out — and the last loose step pins the whole sentence
+  // (the fourth element, default the source). The third is the strict lane's pin: true
+  // when it is the loose one, false when strict misses, else the text it pins.
+  for (const [source, quote, strict, pinned = source] of [
+    ["Bleib einfach und mach es „richtig“, nicht schnell.", `Bleib einfach und mach es "richtig", nicht schnell.`, true],
+    ["Mets à jour la doc « avant » de publier.", `Mets à jour la doc "avant" de publier.`, false],
+    ["¿Ya está listo el paquete?", "Ya está listo el paquete", true, "Ya está listo el paquete"],
+    ["保持简洁，不要过度设计。", "保持简洁,不要过度设计.", true],
+    ["遵守「最小改动」的原则", "遵守'最小改动'的原则", true],
+    ["请保持简洁可靠，不要过度设计。", "请保持 简洁可靠，不要过度设计。", true],
+    ["保持 v2.0 兼容", "保持v2.0兼容", true],
+    ["保持Ｖ２．０兼容", "保持v2.0兼容", true],
+    ["保持 v2.0\u00a0兼容", "保持 v2.0 兼容", true],
+    ["シンプルに保つこと。", "シンプルに保つこと", true, "シンプルに保つこと"],
+    ["간단하게 유지해 주세요.", "간단하게 유지해 주세요", true, "간단하게 유지해 주세요"],
+    ["Держи это просто.", "держи это просто", "Держи это просто"],
+    ["Держи «это» просто.", `Держи "это" просто.`, true],
+    ["Keep it KISS — really.", "Keep it KISS-really.", false],
+    ["ทำให้เรียบง่ายและตรวจสอบได้", "ทำให้เรียบง่าย และตรวจสอบได้", true],
+    ["اجعله بسيطًا وموثوقًا.", "اجعله بسيطا وموثوقا", true, "اجعله بسيطًا وموثوقًا"],
+    ["Keep it simple 🙂 and ship", "Keep it simple and ship", false],
+  ]) {
+    users[0].text = source
+    assert.deepEqual(matchSource(users, quote), { id: "u1", text: pinned }, `${quote} pins the user's span`)
+    assert.deepEqual(matchSource(users, quote, undefined, false), strict ? { id: "u1", text: strict === true ? pinned : strict } : undefined, `${quote}, strictly`)
+  }
+  // A dropped word is no quote, and a part is never apart: spacing beside a word's edge
+  // stays that edge in a spaced script.
+  assert.equal(matchSource([{ id: "u1", text: "请保持简洁可靠，不要过度设计。" }], "请保持简洁 不要过度设计"), undefined)
+  assert.equal(matchSource([{ id: "u1", text: "Keep it apart from the rest." }], "a part"), undefined)
+  // No words: points, controls, punctuation or emoji alone, or whitespace — never a proof.
+  const mixed = [{ id: "u1", text: "اجعله بسيطًا. Done 🙂 —" }]
+  for (const quote of ["\u064b", " \u064b ", "🙂", ".", "—", " \u00a0\u3000 "]) {
+    for (const loose of [true, false]) assert.equal(matchSource(mixed, quote, undefined, loose), undefined, JSON.stringify(quote))
+  }
+})

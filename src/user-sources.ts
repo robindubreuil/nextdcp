@@ -26,42 +26,91 @@ export function userSources(rows: readonly SourceRow[]): UserSource[] {
   })
 }
 
-const TYPO: Record<string, string> = {
-  "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
-  "\u2013": "-", "\u2014": "-", "\u2026": "...",
+/** What a locator ignores, script-neutral: every quote mark is one class and every
+ *  dash one; the CJK full stop and comma read as their ASCII kin; invisible format
+ *  controls (ZWNJ, ZWJ, bidi marks) and the optional points of Arabic, Hebrew and
+ *  Syriac vanish — optional there, while Thai tone marks and Indic vowel signs are
+ *  phonemic and stay. */
+const QUOTE = /['"\u2018-\u201F\u2039\u203A\u00AB\u00BB\u300C-\u300F]/gu
+const DASH = /[\u2010-\u2015\u2212]/gu
+const PUNCT: Record<string, string> = { "\u2026": "...", "\u3002": ".", "\u3001": "," }
+const SCRIPTED = /[\p{scx=Arabic}\p{scx=Hebrew}\p{scx=Syriac}]/gu
+const POINT = /\p{M}/u
+const CONTROL = /\p{Cf}/gu
+const SPACE = /\s/u
+/** A quote is words: one that holds no letter or digit — points, controls or
+ *  punctuation alone — states nothing and can prove no rule. */
+const WORDING = /[\p{L}\p{N}]/u
+const ATTACH = /^[\p{M}\p{Cf}\uFF9E\uFF9F]$/u
+const JAMO = /[\u1100-\u11FF\uA960-\uA97F\uD7B0-\uD7FF]/u
+const HANGUL = /[\uAC00-\uD7A3\u1100-\u11FF\uA960-\uA97F\uD7B0-\uD7FF]/u
+/** Scripts written without spaces, where a quote is verbatim apart from spacing:
+ *  a space inside or beside an unspaced run is optional, never a word's edge. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
+
+type Folded = { readonly chars: string; readonly spans: readonly (readonly [number, number])[] }
+
+/** One source cluster as a locator reads it: NFKC — full-width forms, a base composed
+ *  with its marks, so NFD and NFC text agree and ｷﾞ is ギ — then flattened, then,
+ *  only on request, case folded: after the expansion, never before it. */
+const flat = (cluster: string, caseFold: boolean): string => {
+  const folded = cluster.normalize("NFKC")
+    .replace(SCRIPTED, (char) => POINT.test(char) ? "" : char)
+    .replace(CONTROL, "")
+    .replace(QUOTE, '"')
+    .replace(DASH, "-")
+    .replace(/\u2026|\u3002|\u3001/gu, (char) => PUNCT[char])
+  return caseFold ? folded.toLowerCase() : folded
 }
 
 /** Fold typography and collapse each whitespace run to one space (dropped at the
  *  edges), recording the [start, end) source span behind every folded character.
  *  Case folds too, but only on request: a loosely located quote pins the user's
- *  whole sentence, which already ignores case, while a strict one has no
- *  looser step behind it and must not miss the user's words over a capital. */
-function fold(text: string, caseFold: boolean): { readonly chars: string; readonly spans: readonly (readonly [number, number])[] } {
+ *  whole sentence, which already ignores case, while a strict one has no looser
+ *  step behind it and must not miss the user's words over a capital — and a lone
+ *  short word stays unlocated until the loose step judges it distinctive. `tight`
+ *  drops whitespace instead of collapsing it. */
+function fold(text: string, caseFold: boolean, tight = false): Folded {
   let chars = ""
-  const spans: (readonly [number, number])[] = []
+  const spans: [number, number][] = []
   for (let at = 0; at < text.length;) {
-    const run = /\s/.test(text[at])
-    let end = at + 1
-    while (run && end < text.length && /\s/.test(text[end])) end++
-    const char = TYPO[text[at]] ?? text[at], lower = char.toLowerCase()
-    const folded = run ? chars === "" ? "" : " " : caseFold && lower.length === 1 ? lower : char
-    for (const char of folded) { chars += char; spans.push([at, end]) }
+    if (SPACE.test(text[at])) {
+      let end = at + 1
+      while (end < text.length && SPACE.test(text[end])) end++
+      if (!tight && chars !== "") { chars += " "; spans.push([at, end]) }
+      at = end
+      continue
+    }
+    const head = String.fromCodePoint(text.codePointAt(at)!)
+    let end = at + head.length
+    // A cluster is whatever NFKC composes: a base with the marks and controls that
+    // follow it, a halfwidth kana with its voicing mark, a syllable with its jamo.
+    while (end < text.length) {
+      const next = String.fromCodePoint(text.codePointAt(end)!)
+      if (!ATTACH.test(next) && !(HANGUL.test(head) && JAMO.test(next))) break
+      end += next.length
+    }
+    for (const char of flat(text.slice(at, end), caseFold)) { chars += char; spans.push([at, end]) }
     at = end
   }
   return { chars, spans }
 }
 
 /** A quote is a locator, never trusted text: resolve it to the exact span of a
- *  user source — an exact substring first, then a whitespace/typography-folded
- *  match, then the author's words located loosely in the user's sentence — and
- *  return the source's own text as the pinned quote. The latest matching source
- *  wins; messageID restricts resolution to one durable row or question call.
- *  With `loose` off the folded match is the last step and also folds case: a
- *  quote that may be a rule's own wording counts only where the user wrote
- *  exactly that. */
+ *  user source — an exact substring first, then a folded match (case, width,
+ *  typography, punctuation and the optional points of three scripts ignored;
+ *  spacing too in an unspaced script), then the author's words located loosely in
+ *  the user's sentence — and return the source's own text as the pinned quote. A
+ *  quote holding no letter or digit locates nothing in any lane. The
+ *  latest matching source wins; messageID restricts resolution to one durable row or
+ *  question call. With `loose` off the folded match is the last step: a quote that
+ *  may be a rule's own wording counts only where the user wrote it. */
 export function matchSource(sources: readonly UserSource[], quote: string, messageID?: string, loose = true): UserSource | undefined {
   const locator = quote.trim()
-  if (!locator) return undefined
+  const pattern = locator ? fold(locator, !loose) : undefined
+  // A quote that folds away to nothing, or that never held a letter or digit, locates
+  // nothing in any lane — an exact substring included: a lone point is in every line.
+  if (!pattern || !WORDING.test(pattern.chars)) return undefined
   const inScope = (source: UserSource) => messageID === undefined || source.id === messageID
   for (let at = sources.length - 1; at >= 0; at--) {
     const source = sources[at]
@@ -69,13 +118,16 @@ export function matchSource(sources: readonly UserSource[], quote: string, messa
     const exact = source.text.indexOf(quote)
     if (exact >= 0) return { id: source.id, text: source.text.slice(exact, exact + quote.length) }
   }
-  const pattern = fold(locator, !loose)
+  const tight = UNSPACED.test(pattern.chars) ? fold(locator, !loose, true) : undefined
+  const found = (source: UserSource, needle: Folded, squeezed: boolean): UserSource | undefined => {
+    const body = fold(source.text, !loose, squeezed), hit = body.chars.indexOf(needle.chars)
+    return hit >= 0 ? { id: source.id, text: source.text.slice(body.spans[hit][0], body.spans[hit + needle.chars.length - 1][1]) } : undefined
+  }
   for (let at = sources.length - 1; at >= 0; at--) {
     const source = sources[at]
     if (!inScope(source)) continue
-    const body = fold(source.text, !loose)
-    const hit = body.chars.indexOf(pattern.chars)
-    if (hit >= 0) return { id: source.id, text: source.text.slice(body.spans[hit][0], body.spans[hit + pattern.chars.length - 1][1]) }
+    const hit = found(source, pattern, false) ?? (tight ? found(source, tight, true) : undefined)
+    if (hit) return hit
   }
   const words = wordsOf(locator).text
   if (!loose || !words.length) return undefined
@@ -110,13 +162,15 @@ export function echoesRule(quote: string, rules: readonly string[]): boolean {
 }
 
 type Words = { readonly text: readonly string[]; readonly spans: readonly (readonly [number, number])[] }
-const WORD = /[\p{L}\p{N}_']+/gu
+/** A word keeps its marks — a vowel sign or tone mark is part of it — and folds
+ *  width and case: an unspaced run is one word. */
+const WORD = /[\p{L}\p{N}\p{M}_']+/gu
 /** Lowercased words with their [start, end) spans in the source text. */
 const wordsOf = (text: string): Words => {
   const list: string[] = [], spans: [number, number][] = []
   for (const match of text.matchAll(WORD)) {
     const start = match.index ?? 0
-    list.push(match[0].toLowerCase())
+    list.push(match[0].normalize("NFKC").toLowerCase())
     spans.push([start, start + match[0].length])
   }
   return { text: list, spans }

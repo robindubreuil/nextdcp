@@ -365,9 +365,12 @@ an empty one: a model that sent nothing to change meant exactly that.
   recorded along the checkpoint chain, oldest first, so the cut's own rows win
   when both match. A quote resolving to a span of a real user row's text or a
   completed built-in `question` call's structured `state.metadata.answers`
-  proves its rule: the quote is a locator, exact match first, then
-  whitespace/typography-normalized resolution, then a loose location of the
-  author's words in the user's sentence — every candidate word in order inside
+  proves its rule: the quote is a locator — one holding no letter or digit
+  locates nothing, an exact substring included — exact match first, then a
+  folded match (case, width, quote marks, dashes, punctuation and the optional
+  points of Arabic, Hebrew and Syriac ignored, spacing too in a script written
+  without spaces), then a loose location of the author's words in the user's
+  sentence — every candidate word in order inside
   one window of at most `max(12, 3n)` source words, or else a window of `n ≥ 4`
   source words sharing four fifths of its words with the candidate. The stored
   rule is `{ rule, quote, messageID, replaces? }`: the formulation the next
@@ -597,15 +600,22 @@ or direct authorship, never a preliminary summary for a compactor that already
 has the data — and they always send the model back to work: they state when the
 cut lands, and never ask it to decide in that reply or end its turn first.
 
-The prompt asks for the user's language. A limited writing-system check asks
-whether CJK prose in the archive note is anchored in what the user wrote — the
-cut's user rows plus the sources recorded along the chain, never a state or
-summary a model wrote — and when the chain is incomplete the archive is asked
-once, as for a refused rule. A drifting note is never fatal: a main edit is
-refused by name and nothing is staged; a generated handoff is repaired once, then
-its note is reduced to the episode's name (`Title: E12`) rather than dropping the
-cut to native compaction for a label. It is not a general language detector. The
-parser does not prove semantic completeness.
+The prompt asks for English: the archive note and every working field, whatever
+the user's language — quotes verbatim, a term that is not English in backticks —
+while `replyLanguage` carries the user's language for the reply and for `recall`
+queries. A limited prose check judges the note and the prose fields a handoff
+sent — the objective, the lanes, the rules that are not their own quote, the
+state, the steps and the references — on the settled state, so text carried
+unchanged from the prior one never counts, a rule that is its own quote is the
+user's pinned words, code spans and path-like tokens are evidence rather than
+prose, and only a preponderance of non-Latin letters counts — Cyrillic, Greek or
+Arabic drift is drift too. No user message authorizes another language, so the
+archive is never asked to anchor a note. A drifting note or field is never fatal:
+a main edit is refused by name and nothing is staged; a generated handoff is
+repaired once, then its note is reduced to the episode's name (`Title: E12`) and
+the drifting fields kept and named, rather than dropping the cut to native
+compaction for a label. It is not a general language detector. The parser does
+not prove semantic completeness.
 
 The normal working-state target is at most about 1,000 estimated tokens;
 `memory.budget` (default 2,000) above it is a ceiling. Count all rendered
@@ -641,7 +651,7 @@ reference detail into a file, then re-send, or send `{}` for compactor
 generation); a staged edit that revalidates over the ceiling at the cut is
 refused the same way, and the compactor regenerates. For **compactor
 generation**, when neither attempt stands the valid candidates are ranked — in
-budget and in the user's language before one that is not, then the one that
+budget and in English before one that is not, then the one that
 dropped the fewest lost rules, then the shortest — and the best commits, with a
 warning that names the choice. Never slice
 constraints to meet the budget. When no valid handoff exists, or essential

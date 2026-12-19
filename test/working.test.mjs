@@ -110,55 +110,74 @@ test("an untitled note is labelled by its opening line, kept whole; a Title line
   assert.deepEqual(episodeNote(note(`${opening}\nBody.`)), { title: "This first sentence is long enough that the title rule should prefer it as the episode label here.", body: `${opening}\nBody.` })
 })
 
-test("a CJK note needs a user message in that language; a Title line in either language is canonicalized; the refusal is named", () => {
-  const drift = (archive, users = [], base, archived = []) => parseHandoff(raw({ archive }), base, users, ids, archived).drift === true
+test("a note not in English prose is flagged whatever the user wrote, in any script; a Title line in either language is canonicalized; the refusal is named", () => {
+  const drift = (archive, users = [], base, archived = []) => parseHandoff(raw({ archive }), base, users, ids, archived).noteDrift === true
   const archive = "Title: 修复会话标签\n调查并修复了对话层污染问题。"
-  assert.ok(drift(archive) && drift("标题：修复会话标签\n正文内容。"), "no user message is CJK prose")
+  assert.ok(drift(archive) && drift("标题：修复会话标签\n正文内容。"), "the note is English whatever the user writes")
+  assert.ok(drift("Title: Проверка\nПродолжаем проверку.", [user("u1", "Продолжай проверку.")]), "Cyrillic drift is drift, and a Cyrillic user message authorizes nothing")
+  assert.ok(drift("Title: تحقق\nاستمر في التحقق."), "Arabic too")
   const cjk = [user("u1", "请调查并修复对话层污染问题。")]
-  assert.equal(parseHandoff(raw({ archive }), undefined, cjk, ids).archive, archive)
+  assert.equal(parseHandoff(raw({ archive }), undefined, cjk, ids).archive, archive, "the note is kept as written for the repair: the flag carries the finding")
   for (const label of ["标题：修复会话标签", "标题: 修复会话标签", "title: 修复会话标签"]) {
     assert.equal(parseHandoff(raw({ archive: `${label}\n正文内容。` }), undefined, cjk, ids).archive, "Title: 修复会话标签\n正文内容。", label)
   }
-  assert.equal(parseHandoff(raw({ archive }), undefined, [], ids, cjk).archive, archive, "a user message an earlier cut archived anchors the language too")
-  assert.equal(drift(archive, [user("u1", "Please continue.")]), true, "an English user message anchors nothing")
-  assert.equal(drift(archive, [], structured(working({ objective: "调查并修复对话层污染问题" }))), true, "a state a model wrote is no evidence")
-  assert.throws(() => anchored(parseHandoff(raw({ archive }), undefined, [], ids)), (error) => error.message === LANGUAGE_FAILURE)
-  assert.equal(anchored(parseHandoff(raw({ archive }), undefined, cjk, ids)).archive, archive)
+  assert.equal(drift(archive, [user("u1", "Please continue.")], undefined, cjk), true, "an archived user message authorizes nothing either")
+  assert.equal(needsArchive(parseHandoff(raw({ archive }), undefined, [], ids)), false, "the note's language asks the archive for nothing")
+  assert.equal(parseHandoff(raw({ archive: "Title: 让部署流程支持v2.0回滚" }), structured(working()), [], ids).noteDrift, true, "a token holding a non-Latin letter is prose, never a path")
+  assert.throws(() => anchored(parseHandoff(raw({ archive }), undefined, cjk, ids)), (error) => error.message === `${LANGUAGE_FAILURE} (not in English: the note)`)
 })
 
-test("a CJK task keeps its language through archived user messages, not through the state a model wrote, with fields sent or omitted", () => {
-  for (const [objective, archive] of [
-    ["调查并修复对话层污染问题", "Title: 修复会话标签\n继续调查并验证修复结果。"],
-    ["会話の履歴を修正してください", "Title: 履歴の修正\n引き続き修正と検証を行いました。"],
-  ]) {
-    const base = structured(working({ objective })), archived = [user("u1", objective)]
-    for (const users of [[], [user("u2", "continue")]]) {
-      assert.equal(parseHandoff(raw({ archive }), base, users, ids).drift, true, "the inherited objective is no evidence")
-      assert.equal(parseHandoff(raw({ archive }), base, users, ids, archived).archive, archive)
-      assert.equal(parseHandoff(raw({ archive, working: {} }), base, users, ids, archived).archive, archive)
-    }
-  }
+test("prose a handoff sends in another script is drift by field; quotes, a bare-string pin, carried text, identifiers and the reply language never count", () => {
+  const fields = (input, base = structured(working()), rows = []) => parseHandoff(raw({ archive: "Title: Ship", ...input }), base, rows, ids).proseDrift
+  assert.deepEqual(fields({ working: working({ state: ["已验证问题"], next: ["继续测试"] }) }), ["state", "next"])
+  assert.deepEqual(fields({ working: working({ lanes: ["测试部署"], references: [{ id: "E1", why: "设计决策" }] }) }), ["lanes", "references"])
+  const proposed = parseHandoff(raw({ archive: "Title: Ship", working: working({ objective: "调查并修复对话层污染问题" }) }), structured(working()), [], ids)
+  assert.deepEqual([proposed.proseDrift, proposed.proposed], [["objective"], { objective: "调查并修复对话层污染问题" }], "sent under generation it is a proposal, and is judged all the same")
+  assert.deepEqual(fields({ working: working({ constraints: [{ rule: "保持简洁可靠", quote: "请保持简洁可靠" }] }) }, structured(working()), [user("u1", "请保持简洁可靠")]), ["constraints"],
+    "a formulated rule is the author's words")
+  assert.equal(fields({ working: working({ constraints: ["请保持简洁可靠"] }) }, structured(working()), [user("u1", "请保持简洁可靠")]), undefined, "a bare-string pin is the user's own words")
+  const prior = structured(working({ objective: "调查并修复对话层污染问题", lanes: [{ lane: "测试部署", status: "active" }], state: ["已验证问题"], next: ["继续测试"],
+    constraints: ["请保持简洁可靠"], references: [{ id: "E1", why: "设计决策" }] }))
+  assert.equal(fields({ working: {} }, prior), undefined, "carried text is the main model's to rewrite")
+  assert.equal(fields({ working: { ...working(), next: ["Deploy `生产环境` config, then verify src/release/deploy.ts."] } }), undefined, "a code span and a path are evidence, whatever they name")
+  assert.equal(fields({ working: working({ replyLanguage: "简体中文" }) }), undefined, "the reply language names a language and is never judged")
 })
 
-test("a native summary is no evidence at all: neither for the note's language nor for a withdrawal", () => {
+test("a native summary proves no withdrawal: an archived message proves a rule, never its retirement — and no note's language", () => {
   const archive = "Title: 验证修复\n继续验证修复结果。"
   const quote = "You may now replace the active plugin."
-  const base = native([constraint]), archived = [{ id: "old", text: "调查并修复了对话层污染问题。" }]
-  assert.equal(parseHandoff(raw({ archive }), base, [], ids, archived).archive, archive)
-  assert.equal(parseHandoff(raw({ archive }), base, [], ids).drift, true)
-  assert.deepEqual(parseHandoff(raw({ working: working({ constraints: [] }) }), base, [], ids, archived).working.constraints, [stored(constraint)],
-    "the rules a native checkpoint left are the standing rules")
+  const base = native([constraint]), archived = [{ id: "old", text: "调查并修复对话层污染问题。" }]
+  const kept = parseHandoff(raw({ archive, working: working({ constraints: [] }) }), base, [], ids, archived)
+  assert.equal(kept.noteDrift, true, "the archived message anchors no language")
+  assert.deepEqual(kept.working.constraints, [stored(constraint)], "the rules a native checkpoint left are the standing rules")
   const refused = parseHandoff(raw({ archive, working: working({ constraints: [] }), retiredConstraints: [{ constraint, messageID: "native", quote }] }), base, [], ids, archived)
   assert.deepEqual(refused.working.constraints, [stored(constraint)])
   assert.deepEqual(refused.refused, [refusal("retirement", constraint, NOT_FOUND)], "an archived message proves a rule, never its withdrawal")
 })
 
-test("CJK identifiers and fullwidth punctuation do not count as prose-language drift", () => {
+test("identifiers, code spans and fullwidth punctuation in an English note do not count as prose drift", () => {
   for (const archive of [
     "Title: Export fixes\nUpdated src/非常に長い日本語の識別子.ts and verified the exported symbol.",
     "Title: Export fixes\nPreserved `非常に長い日本語の識別子` exactly in the generated declaration.",
     "Title: Export fixes\nVerified exports（including the public entrypoint）.",
-  ]) assert.equal(parseHandoff(raw({ archive }), structured(working()), [], ids).archive, archive)
+    "Title: Race in cancel()\nThe flag α is cleared in `设置` before the await, for every β branch.",
+  ]) assert.equal(parseHandoff(raw({ archive }), structured(working()), [], ids).noteDrift, undefined, archive)
+})
+
+test("the reply language is the main model's, like the objective: carried when omitted, filled from unset by a generated handoff, replaced or cleared by an edit", () => {
+  const reply = (input, base, replace = false) => parseHandoff(raw({ archive: "Title: Ship", working: input }), base, [], ids, [], replace).working.replyLanguage
+  const unset = structured(working()), set = structured(working({ replyLanguage: "简体中文" }))
+  assert.equal(reply({ ...working(), replyLanguage: "简体中文" }, unset), "简体中文", "a generated handoff fills it from unset")
+  assert.equal(reply({ ...working(), replyLanguage: "日本語" }, set), "简体中文", "and otherwise keeps the standing one")
+  assert.equal(reply({ ...working(), replyLanguage: "" }, set), "简体中文", "blank clears nothing under generation")
+  assert.equal(reply({ ...working(), replyLanguage: "English" }, unset), undefined, "English is no reply language")
+  assert.equal(reply({ ...working(), replyLanguage: "日本語" }, set, true), "日本語", "an edit replaces it")
+  for (const blank of ["", "  ", "ENGLISH"]) {
+    assert.equal(reply({ ...working(), replyLanguage: blank }, set, true), undefined, "an edit's blank or english clears it")
+  }
+  assert.equal(reply({ ...working(), replyLanguage: " 简体中文 " }, unset), "简体中文", "trimmed")
+  assert.equal(reply({}, set), "简体中文", "carried when omitted")
+  assert.throws(() => reply({ ...working(), replyLanguage: 5 }, unset, true), /replyLanguage must be text/, "its shape is text: anything else fails the handoff by name")
 })
 
 test("budget counts the entire rendered state; the overage report is exact and canonical", () => {
@@ -499,13 +518,16 @@ test("a question reply can retire a constraint and its proof uses the recallable
     [refusal("retirement", constraint, NOT_FOUND)])
 })
 
-test("structured question answers count as user-language evidence, unlike arbitrary tool output", () => {
+test("a structured question answer proves a rule like user text, anchors no language, and stops proving once the tool is not the question tool", () => {
   const archive = "Title: 验证修复\n继续验证修复结果。"
-  const rows = [questionRow([["请继续验证修复结果。"]])]
-  assert.equal(parseHandoff(raw({ archive }), undefined, rows, ids).archive, archive)
-  assert.equal(parseHandoff(raw({ archive, working: {} }), structured(working()), rows, ids).archive, archive)
+  const rule = { rule: "Continue verifying the fix", quote: "请继续验证修复结果。" }
+  const rows = [questionRow([[rule.quote]])]
+  const proved = parseHandoff(raw({ archive, working: working({ constraints: [rule] }) }), undefined, rows, ids)
+  assert.equal(proved.noteDrift, true, "an answer in another script authorizes no language")
+  assert.deepEqual(proved.working.constraints, [{ ...rule, messageID: "call_question" }], "the answer is the user's words")
   rows[0].content[0].name = "read"
-  assert.equal(parseHandoff(raw({ archive }), structured(working()), rows, ids).drift, true)
+  const refused = parseHandoff(raw({ archive, working: working({ constraints: [rule] }) }), undefined, rows, ids)
+  assert.deepEqual([refused.working.constraints, refused.refused], [[], [refusal("constraint", rule.rule, UNPROVEN)]], "arbitrary tool output proves nothing")
 })
 
 /** Rules proven in the tests below, and the reasons a gather or a proof is refused. */

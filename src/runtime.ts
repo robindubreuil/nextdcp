@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
 import { address, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
@@ -672,9 +672,10 @@ export function createController(context: Plugin.Context) {
       catch (error) { backfill = undefined; log("archived user sources", error); return memory.users }
     }
   }
-  /** Parse against the recorded sources; a refused rule or a note in a language
-   *  no recorded user message supports then asks the archive once, and the
-   *  handoff is judged again against everything the user said in this session. */
+  /** Parse against the recorded sources; a refused rule then asks the archive
+   *  once, and the handoff is judged again against everything the user said in
+   *  this session. The note's language asks for nothing: it is English, whatever
+   *  the user writes. */
   const parseArchived = async (sessionID: SessionID, memory: Memory, parse: (archived: readonly UserSource[]) => Handoff): Promise<Handoff> => {
     const result = parse(memory.users)
     if (memory.usersComplete || !needsArchive(result)) return result
@@ -778,8 +779,8 @@ export function createController(context: Plugin.Context) {
         ...(!boundary.archived ? { gap: true } : {}),
       })
       // One shared two-attempt budget across the selected-model fallback. A valid
-      // state that is oversized, whose note drifts, or that dropped rules no
-      // standing rule repeats is kept as a candidate:
+      // state that is oversized, whose note or sent prose is not in English, or that
+      // dropped rules no standing rule repeats is kept as a candidate:
       // never truncate constraints, never drop to native compaction for a label.
       const candidates: Settled[] = []
       let chosen: Settled | undefined
@@ -816,18 +817,19 @@ export function createController(context: Plugin.Context) {
       }
       const validate = async (result: Handoff, generator?: string, repair = true) => {
         const settled = settle(result, generator)
-        // Either defect leaves a valid state: keep it, and spend the repair on the defect.
-        if (result.drift || settled.size > memoryBudget) {
-          candidates.push(settled)
-          throw new HandoffError(result.drift ? LANGUAGE_FAILURE : budgetFailure(settled.size, memoryBudget))
-        }
         // A proposed rule that no user message proves and no standing rule repeats is a user
-        // instruction on its way out: the first attempt alone is spent on proving it. What the
+        // instruction on its way out: the one repair is spent on proving it first. What the
         // handoff that stands dropped is said once, below.
         const lost = result.refused.filter((item) => item.lost)
         if (lost.length && repair) {
           candidates.push(settled)
           throw new LostRules(`the handoff dropped ${lost.length} proposed constraint${lost.length === 1 ? "" : "s"} that no user message proves and no standing rule repeats: ${refusedNote(lost)}. Prove each from the user's words — a quote copied verbatim from one message — or leave it out`)
+        }
+        // Prose not in English or a state over budget leaves a valid state: keep it, and
+        // spend the repair on the defect when the lost rules left one.
+        if (drifting(result) || settled.size > memoryBudget) {
+          candidates.push(settled)
+          throw new HandoffError(drifting(result) ? languageFailure(result.noteDrift === true, result.proseDrift ?? []) : budgetFailure(settled.size, memoryBudget))
         }
         chosen = settled
       }
@@ -873,19 +875,19 @@ export function createController(context: Plugin.Context) {
       let reduced = false
       if (!chosen) {
         if (!candidates.length) throw new Error("No bounded handoff")
-        // The candidate with the least defect stands: in budget and in the user's language
-        // before one that dropped fewer rules, then the one that dropped fewer, then the
-        // shortest. A note no user message anchors is reduced to the episode's name:
-        // never native compaction for a label.
+        // The candidate with the least defect stands: in budget and in English before
+        // one that dropped fewer rules, then the one that dropped fewer, then the
+        // shortest. A note not in English is reduced to the episode's name: never
+        // native compaction for a label; prose not in English is kept and named.
         const lostBy = (item: Settled) => item.handoff.refused.filter((one) => one.lost).length
-        const defect = (item: Settled) => [item.handoff.drift === true || item.size > memoryBudget, lostBy(item), item.size]
+        const defect = (item: Settled) => [drifting(item.handoff) || item.size > memoryBudget, lostBy(item), item.size]
         const before = (one: readonly (boolean | number)[], other: readonly (boolean | number)[]) =>
           one[0] !== other[0] ? !one[0] : Number(one[1]) !== Number(other[1]) ? Number(one[1]) < Number(other[1]) : Number(one[2]) < Number(other[2])
         const best = candidates.reduce((best, item) => before(defect(item), defect(best)) ? item : best)
         const shortest = candidates.reduce((shortest, item) => (item.size < shortest.size ? item : shortest))
-        reduced = best.handoff.drift === true
+        reduced = best.handoff.noteDrift === true
         chosen = settle(reduced ? { ...best.handoff, archive: `Title: ${id}` } : best.handoff, best.generator)
-        const why = defect(best)[0] !== defect(shortest)[0] ? "the valid handoff in budget and in the user's language over a shorter defective one"
+        const why = defect(best)[0] !== defect(shortest)[0] ? "the valid handoff in budget and in English over a shorter defective one"
           : `the valid handoff that dropped the fewest proposed constraints (${lostBy(best)}; the shortest dropped ${lostBy(shortest)})`
         await warnCycle(`${chosen.size > memoryBudget ? `Working state exceeded its budget (${chosen.size} > ${memoryBudget} estimated tokens); ` : ""}accepted ${best === shortest ? "the shortest valid handoff" : why} rather than falling back to unbounded native compaction${reduced ? `; its archive note was reduced to "Title: ${id}" (${LANGUAGE_FAILURE})` : ""}.`)
       }
@@ -917,9 +919,11 @@ export function createController(context: Plugin.Context) {
         resentNote(handoff.resent ?? []) ? `Re-sent as standing: ${resentNote(handoff.resent ?? [])}.` : "",
         handoff.merged?.length ? `Lanes merged by name: ${mergedNote(handoff.merged)}.` : "",
         handoff.restored?.length ? `Restored on the user's newer words: ${quoted(handoff.restored)}.` : "",
-        handoff.proposed ? `Objective kept; the compactor proposed: "${handoff.proposed.objective}" — stage an edit if the user changed the goal.` : "",
+        handoff.proposed?.objective ? `Objective kept; the compactor proposed: "${handoff.proposed.objective}" — stage an edit if the user changed the goal.` : "",
+        handoff.proposed?.replyLanguage ? `Reply language kept; the compactor proposed: "${handoff.proposed.replyLanguage}" — stage an edit if the user changed it.` : "",
         stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut.` : "",
-        reduced ? `The archive note was not in the language of the user's messages; it was reduced to "Title: ${id}".` : "",
+        reduced ? `The archive note was not in English; it was reduced to "Title: ${id}".` : "",
+        handoff.proseDrift?.length ? `Sent not in English and kept: ${handoff.proseDrift.join(", ")} — rewrite in English at the next edit; quotes stay verbatim.` : "",
       ].filter(Boolean).join(" ")
       const episode = episodeFor(handoff.archive)
       // The retirement list is written even when a restore left it empty: the rule must not rise again

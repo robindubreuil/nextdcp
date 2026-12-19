@@ -888,6 +888,10 @@ function printCheckpoint(session: string, label: string, record: Record<string, 
   if (working) {
     count("objective", working.objective, typeof working.objective === "string" ? 1 : 0)
     if (typeof working.objective === "string") console.log(`objective: ${working.objective}`)
+    // The reply language, as the next context reads it: shown only when one is set — a blank clears it.
+    count("replyLanguage", working.replyLanguage, typeof working.replyLanguage === "string" ? 1 : 0)
+    const language = typeof working.replyLanguage === "string" ? working.replyLanguage.trim() : ""
+    if (language) console.log(`reply language: ${language}`)
     // Lanes as the next context reads them; an unreadable entry is skipped, as in every other list, and counted.
     const lanes = Array.isArray(working.lanes) ? working.lanes.flatMap((lane: unknown) => {
       if (!object(lane) || typeof lane.lane !== "string" || !lane.lane) return []

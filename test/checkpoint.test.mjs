@@ -81,13 +81,15 @@ test("conclusions are required of a main author: no note or a bare title is refu
   assert.deepEqual(parseCheckpoint({ archive: "Title: 验证修复\n继续验证修复结果。", working: { state: ["Sealed"] } }, base, [], ids).working.state, ["Sealed"])
 })
 
-test("a main-authored seed anchors its language in user text, never in a native summary, which grants no withdrawal either", () => {
+test("a main-authored seed is refused for a note or prose not in English, whatever the archive or a native summary holds, which grants no withdrawal either", () => {
   const input = { archive: "Title: 验证修复\n继续验证修复结果。", working: { ...working, objective: "调查并修复对话层污染问题" } }
   const quote = "You may now discard my local changes."
   const archived = [{ id: "old", text: "调查并修复对话层污染问题。" }]
-  assert.equal(parseCheckpoint(input, native, [], ids, archived).archive, input.archive)
-  assert.equal(parseCheckpoint(input, native, [], ids).drift, true, "a native summary a model wrote is no evidence")
-  assert.throws(() => anchored(parseCheckpoint(input, native, [], ids)), (error) => error.message === LANGUAGE_FAILURE)
+  for (const sources of [[], archived]) {
+    const parsed = parseCheckpoint(input, native, [], ids, sources)
+    assert.equal(parsed.archive, input.archive, "the note is kept as written: the flag carries the finding")
+    assert.throws(() => anchored(parsed), (error) => error.message === `${LANGUAGE_FAILURE} (not in English: the note, objective)`)
+  }
   const refused = parseCheckpoint({ ...input, retire: [{ constraint: working.constraints[0], quote }] }, native, [], ids, archived)
   assert.deepEqual(refused.working.constraints, standing, "the rule stays")
   assert.deepEqual(refused.refused, [refusal("retirement", working.constraints[0], NOT_FOUND)])

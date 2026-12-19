@@ -55,6 +55,9 @@ export const laneLine = (lane: Lane): string => `${lane.status}: ${lane.lane}` +
   (lane.status === "done" ? (lane.evidence ? ` — evidence: ${lane.evidence}` : "") : (lane.doneWhen ? ` — done when: ${lane.doneWhen}` : ""))
 export type WorkingMemory = {
   readonly objective: string
+  /** The user's language when it is not English: the main model's, like the
+   *  objective. Every other word of the state is English whatever the user writes. */
+  readonly replyLanguage?: string
   readonly lanes?: readonly Lane[]
   readonly constraints: readonly Rule[]
   readonly state: readonly string[]
@@ -83,9 +86,9 @@ export type Handoff = {
   readonly resent?: readonly Resent[]
   /** Rules retired earlier that this handoff restored on the user's newer words. */
   readonly restored?: readonly string[]
-  /** A generated handoff's objective when a standing one was kept instead: said
+  /** A generated handoff's objective, or reply language, when a standing one was kept instead: said
    *  at the cut, for the main model to stage when the user changed the goal. */
-  readonly proposed?: { readonly objective: string }
+  readonly proposed?: { readonly objective?: string; readonly replyLanguage?: string }
   /** Sent lane names that matched a standing lane loosely: what was sent and the
    *  lane it joined — kept under generation as the standing name, an edit's own. */
   readonly merged?: readonly (readonly [string, string])[]
@@ -93,10 +96,12 @@ export type Handoff = {
    *  retirement without its proof, an unknown reference or an unreadable lane is
    *  dropped and named here; it never fails the handoff. */
   readonly refused: readonly Refused[]
-  /** The archive note is not in the language of the user's messages. The rest of
-   *  the handoff stands: a main-authored edit is refused for it, a generated one
-   *  loses only its note. */
-  readonly drift?: true
+  /** The archive note is not in English. The rest of the handoff stands: a
+   *  main-authored edit is refused for it, a generated one loses only its note. */
+  readonly noteDrift?: true
+  /** Working fields the handoff sent that are not in English prose, by name. Kept
+   *  as sent and named at the cut; a main-authored edit is refused for them. */
+  readonly proseDrift?: readonly string[]
 }
 export type Refused = { readonly kind: "constraint" | "reference" | "retirement" | "lane"; readonly value: string; readonly reason: string
   /** The entry quotes the prompt whose admission this cut precedes: the user's own
@@ -136,20 +141,24 @@ export const QUEUED = "its quote is in the message being admitted, not yet a row
  *  wording counts only where the user wrote exactly that. */
 const inQueued = (admitting: readonly UserSource[], quote: string, echoes: boolean): boolean => !!matchSource(admitting, quote, undefined, !echoes)
 /** The language refusal, named: carried verbatim into a main model's answer. */
-export const LANGUAGE_FAILURE = "Archive note must stay in the language of the user's messages: no user message is CJK prose, but the note mostly is"
+export const LANGUAGE_FAILURE = "Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks"
+/** The refusal for what drifted: the note, the working fields sent, or both. */
+export const languageFailure = (note: boolean, fields: readonly string[]): string =>
+  `${LANGUAGE_FAILURE} (not in English: ${[...(note ? ["the note"] : []), ...fields].join(", ")})`
 /** Why a quote that copies a rule's wording is refused: it is the author's
  *  memory of the rule, not the user's words, so it proves nothing. */
 const ECHO = "it repeats a standing rule's wording — quote the user's own words"
 /** Whether a handoff asks for the archive before its verdict stands: a rule it
- *  could not prove, or a note whose language no recorded user message supports.
- *  A waiting rule asks for nothing: the message it quotes is no row, so the
- *  archive cannot hold it. */
-export const needsArchive = (handoff: Handoff): boolean => handoff.drift === true || handoff.refused.some((item) => item.kind === "constraint" && !item.queued)
+ *  could not prove. A waiting rule asks for nothing: the message it quotes is
+ *  no row, so the archive cannot hold it. */
+export const needsArchive = (handoff: Handoff): boolean => handoff.refused.some((item) => item.kind === "constraint" && !item.queued)
+/** Whether a handoff's note, or prose it sent, is not in English. */
+export const drifting = (handoff: Handoff): boolean => handoff.noteDrift === true || !!handoff.proseDrift?.length
 /** A main model's edit, or a staged one re-judged at the cut, is refused for a
- *  drifting note: its author is in the loop and can write the note again. The
- *  compactor loop never sees this refusal — it repairs, then salvages. */
+ *  note or prose not in English: its author is in the loop and can write it
+ *  again. The compactor loop never sees this refusal — it repairs, then salvages. */
 export const anchored = (handoff: Handoff): Handoff => {
-  if (handoff.drift) throw new HandoffError(LANGUAGE_FAILURE)
+  if (drifting(handoff)) throw new HandoffError(languageFailure(handoff.noteDrift === true, handoff.proseDrift ?? []))
   return handoff
 }
 const text = (value: unknown): value is string => typeof value === "string" && !!value.trim()
@@ -164,6 +173,8 @@ const ruleInput = (value: unknown): value is string | RuleInput => text(value) |
 
 const validField = {
   objective: (value: unknown): value is string => text(value),
+  // Blank clears the reply language, so any string is its shape.
+  replyLanguage: (value: unknown): value is string => typeof value === "string",
   constraints: (value: unknown): value is (string | RuleInput)[] => Array.isArray(value) && value.every(ruleInput),
   // Only a lanes field that is no list fails the handoff; each lane is admitted on its own.
   lanes: (value: unknown): value is unknown[] => Array.isArray(value),
@@ -180,7 +191,7 @@ export const WORKING_FIELDS: readonly string[] = Object.keys(validField)
 /** Per-field shape failures, named: the offending key and its accepted shape. */
 const fieldProblems = (fields: Record<string, unknown>): string[] => {
   // Keyed by the shared list: a field admitted without a message here fails the typecheck, not a handoff as "unknown".
-  const shape: Record<keyof typeof validField, string> = { objective: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
+  const shape: Record<keyof typeof validField, string> = { objective: "must be text", replyLanguage: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
     constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs" }
   return Object.keys(fields).map((key) => key in shape
@@ -335,7 +346,7 @@ const titled = (note: string): string => {
 export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
   const section = (name: string, items: readonly string[]) => items.length ? `\n\n${name}:\n${items.map((item) => `- ${item}`).join("\n")}` : ""
   // Objective first, the lanes second: the broader objective and the current lane are the first lines read.
-  return `## Current working state\nObjective: ${working.objective}` + section("Lanes", lanesOf(working).map(laneLine)) +
+  return `## Current working state\nObjective: ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") + section("Lanes", lanesOf(working).map(laneLine)) +
     section("User constraints", working.constraints.map((item) => asRule(item).rule)) + section("State", working.state) +
     section("Next", working.next) + section("References", working.references.map((ref) => `${ref.id}: ${ref.why}`)) +
     (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
@@ -344,14 +355,56 @@ export function renderWorking(working: WorkingMemory, through: string, gap = fal
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
- *  note. Code spans and paths are evidence; only predominantly CJK prose counts.
+ *  text: code spans and path-like tokens are evidence, and only predominantly
+ *  non-Latin prose counts — Cyrillic, Greek or Arabic drift is drift too. A
+ *  token holding a non-Latin letter is prose, never a path ("让部署流程支持v2.0回滚").
  *  The Title word itself is no evidence either way. */
-const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
-const cjkProse = (value: string): boolean => {
-  const prose = value.replace(/^(?:Title|标题)[:：][\t ]*/, "").replace(/`[^`]*`/g, "").replace(/\S*(?:[/\\]|\.[\p{L}\p{N}_])\S*/gu, "")
+const LATIN = /\p{Script=Latin}/u
+const PATH_LIKE = /\S*(?:[/\\]|\.[\p{L}\p{N}_])\S*/gu
+const foreignProse = (value: string): boolean => {
+  const prose = value.replace(/^(?:Title|标题)[:：][\t ]*/, "").replace(/`[^`]*`/g, "").replace(PATH_LIKE, (token) =>
+    [...token].some((char) => /\p{L}/u.test(char) && !LATIN.test(char)) ? token : "")
   const letters = prose.match(/\p{L}/gu) ?? []
-  const cjk = letters.filter((letter) => CJK.test(letter)).length
-  return cjk > 0 && cjk * 2 >= letters.length
+  const foreign = letters.filter((letter) => !LATIN.test(letter)).length
+  return foreign > 0 && foreign * 2 >= letters.length
+}
+
+/** The working fields a handoff sent that are not in English prose, by name. Judged
+ *  on the settled state, so text carried unchanged from the prior one never counts —
+ *  a pre-0.34 record's objective or lane names are the main model's to rewrite — and
+ *  neither does a rule that is its own quote: the user's pinned words. The reply
+ *  language names a language and is never judged. */
+const proseDriftOf = (working: WorkingMemory, sent: string | undefined, prior: WorkingMemory | undefined, rules: readonly (string | Rule)[]): string[] => {
+  const carried = new Set<string>(), stood = (text: string | undefined) => { if (text?.trim()) carried.add(wording(text)) }
+  stood(prior?.objective)
+  for (const lane of lanesOf(prior)) { stood(lane.lane); stood(lane.doneWhen); stood(lane.evidence) }
+  for (const rule of rules) stood(asRule(rule).rule)
+  for (const item of [...(prior?.state ?? []), ...(prior?.next ?? [])]) stood(item)
+  for (const ref of prior?.references ?? []) stood(ref.why)
+  const drifts = (texts: readonly (string | undefined)[]): boolean =>
+    texts.some((text) => !!text?.trim() && !carried.has(wording(text)) && foreignProse(text))
+  return ([
+    ["objective", drifts([sent])],
+    ["lanes", drifts(lanesOf(working).flatMap((lane) => [lane.lane, lane.doneWhen, lane.evidence]))],
+    ["constraints", drifts(working.constraints.map((rule) => rule.rule === rule.quote ? undefined : rule.rule))],
+    ["state", drifts(working.state)], ["next", drifts(working.next)],
+    ["references", drifts(working.references.map((ref) => ref.why))],
+  ] as const).filter(([, drift]) => drift).map(([name]) => name)
+}
+
+/** The reply language as the user names it, or none: English, in any casing, and
+ *  blank mean none — the state is replied in and searched in English by default. */
+const namedReply = (value: string): string | undefined => {
+  const name = value.trim()
+  return name && name.toLowerCase() !== "english" ? name : undefined
+}
+/** The reply language after a handoff. A main-authored edit decides: what it sent
+ *  replaces the standing one, and blank or `english` clears it. A generated handoff
+ *  fills it only from unset and otherwise keeps the standing one. */
+const settleReply = (sent: string | undefined, standing: string | undefined, replace: boolean): string | undefined => {
+  const was = standing === undefined ? undefined : namedReply(standing)
+  if (sent === undefined || (!replace && was !== undefined)) return was
+  return namedReply(sent)
 }
 
 /** Extract the first parseable JSON object containing "archive": stateless generation
@@ -409,13 +462,14 @@ function parseShell(raw: string): { archive: string; working: Record<string, unk
   return { archive, working: working ?? {}, retiredConstraints: retiredConstraints ?? [] }
 }
 
-/** The new episode's note: titled, and — when it is CJK prose — anchored in a
- *  user message. Only what the user wrote counts: a state or summary a model
- *  wrote cannot authorize a language. Drift is reported, never thrown: the
- *  compactor loop repairs and then salvages it; a main model's edit is refused. */
-function shellArchive(note: string, corpus: readonly UserSource[]): { readonly archive: string; readonly drift?: true } {
+/** The new episode's note: titled, and flagged when it is not English prose.
+ *  No user message authorizes another language: the note is English whatever the
+ *  user writes, and the reply language is the state's own field. Drift is
+ *  reported, never thrown: the compactor loop repairs and then salvages it; a
+ *  main model's edit is refused. */
+function shellArchive(note: string): { readonly archive: string; readonly noteDrift?: true } {
   const archive = titled(note)
-  return cjkProse(archive) && !corpus.some((row) => cjkProse(row.text)) ? { archive, drift: true } : { archive }
+  return foreignProse(archive) ? { archive, noteDrift: true } : { archive }
 }
 
 /** The standing rule an author names — in a gather or a retirement: by its exact
@@ -778,8 +832,8 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
  *  The objective is the main model's: a generated handoff never rewrites a
  *  standing one, and what it proposed instead rides the handoff to the cut's
  *  note, for an edit to stage when the user changed the goal. `archived` are the
- *  user sources recorded along the checkpoint chain: they locate new rules and
- *  anchor the note's language, and before this cut's rows they date a restore —
+ *  user sources recorded along the checkpoint chain: they locate new rules, and
+ *  before this cut's rows they date a restore —
  *  never a retirement, which needs a message newer than the cut. `base.retired`
  *  are the rules retired up to this handoff; the list written is those less what
  *  the handoff restored, then its own. `replace` lets a main-authored edit gather
@@ -797,11 +851,12 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const kept = !replace && said.trim() ? said : undefined
   const objective = kept ?? fields.objective ?? prior?.objective
   if (objective === undefined) throw new HandoffError("Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it")
-  const proposed = kept !== undefined && fields.objective && wording(fields.objective) !== wording(kept) ? { objective: fields.objective } : undefined
+  const proposal: { objective?: string; replyLanguage?: string } = {}
+  if (kept !== undefined && fields.objective && wording(fields.objective) !== wording(kept)) proposal.objective = fields.objective
   const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []
   const admitting: UserSource[] = queued ? [{ id: "", text: queued }] : []
   const corpus = [...archived, ...users]
-  const { archive, drift } = shellArchive(value.archive, corpus)
+  const { archive, noteDrift } = shellArchive(value.archive)
   const priorRules = base?.working?.constraints ?? base?.constraints ?? []
   const earlier = base?.retired ?? [], withdrawn = shellRetirements(value.retiredConstraints, priorRules, users, refused, admitting, earlier)
   // At most three references survive, and only to episodes that exist: an invented
@@ -816,17 +871,25 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const back = new Set(restored.map(foldKey))
   const retiredConstraints = [...earlier.filter((one) => !back.has(foldKey(one.constraint))), ...withdrawn]
   const { lanes, merged } = settleLanes(fields.lanes, lanesOf(prior), replace, refused)
+  const replyLanguage = settleReply(fields.replyLanguage, prior?.replyLanguage, replace)
   const working: WorkingMemory = {
     objective,
+    ...(replyLanguage ? { replyLanguage } : {}),
     ...(lanes.length ? { lanes } : {}),
     constraints: rules,
     state: fields.state ?? prior?.state ?? [],
     next: fields.next ?? prior?.next ?? [],
     references,
   }
+  // The reply language is the main model's too: under generation a differing one is a proposal.
+  const standing = settleReply(undefined, prior?.replyLanguage, false)
+  if (!replace && standing !== undefined && fields.replyLanguage !== undefined && namedReply(fields.replyLanguage)?.toLowerCase() !== standing.toLowerCase())
+    proposal.replyLanguage = fields.replyLanguage.trim()
+  const proposed = Object.keys(proposal).length ? proposal : undefined
+  const proseDrift = proseDriftOf(working, fields.objective, prior, priorRules)
   const handoff: Handoff = { archive, working, retiredConstraints, replaced, refused, ...(resent.length ? { resent } : {}), ...(restored.length ? { restored } : {}),
-    ...(proposed ? { proposed } : {}), ...(merged.length ? { merged } : {}) }
-  return drift ? { ...handoff, drift } : handoff
+    ...(proposed ? { proposed } : {}), ...(merged.length ? { merged } : {}), ...(proseDrift.length ? { proseDrift } : {}) }
+  return noteDrift ? { ...handoff, noteDrift } : handoff
 }
 
 /** A handoff as the shell its validator reads: the committed fields, never its report. */

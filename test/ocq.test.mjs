@@ -118,7 +118,7 @@ async function fixture(t) {
   put("ses_cut0004/checkpoints/msg_k2", { id: "msg_k2", parent: "msg_k1", episode: { id: "E2", summary: "Title: Second", rowIDs: [] }, author: "compactor", generator: "gen#1",
     working: { objective: "Write the defect specs", constraints: [], state: [], next: [], references: [] } }, 20_000)
   put("ses_cut0004/checkpoints/msg_k3", { id: "msg_k3", parent: "msg_k2", episode: { id: "E3", summary: "Title: Third", rowIDs: [] }, author: "main", note: "dropped at the cut: constraint \"Make sure\" (not a quote from a user message)",
-    working: { objective: "Ship 0.24.0", constraints: ["Make it perfect, KISS.",
+    working: { objective: "Ship 0.24.0", replyLanguage: "Français", constraints: ["Make it perfect, KISS.",
       // A formulated rule with the user's words that prove it; a merge of standing rules, its own proof.
       { rule: "Keep the change small and simple.", quote: "Keep the diff minimal, KISS.", messageID: "msg_u9" },
       { rule: "Ship 0.24.0 with every test green.", quote: "Ship 0.24.0 with every test green.", messageID: "" }],
@@ -512,6 +512,7 @@ test("state reads the checkpoint chain, the latest working state and every warni
   assert.deepEqual(state.out.trimEnd().split("\n"), [
     "ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3",
     "objective: Ship 0.24.0",
+    "reply language: Français",
     "constraints (3):", "  - Make it perfect, KISS.", "  - Keep the change small and simple.", "      user: Keep the diff minimal, KISS.", "  - Ship 0.24.0 with every test green.",
     "state (1):", "  - src/cli.ts: cuts and state done",
     "next (1):", "  - Implement the language anchor in src/working.ts",
@@ -571,7 +572,7 @@ test("state names what its own build cannot show — a stored field it does not 
     JSON.stringify({ status: "completed", summary: "new summary", time: { created: 7000 }, metadata: { nextdcp: { version: 2, author: "main" } } }))
   writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run("plugin:006e006500780074006400630070:sessions/ses_new0006/checkpoints/msg_n7", JSON.stringify(JSON.stringify({
     id: "msg_n7", parent: null, episode: { id: "E9", summary: "Title: New", rowIDs: [] }, author: "main", merges: [],
-    working: { objective: "Ship", risks: ["a field this build has never known"],
+    working: { objective: "Ship", replyLanguage: 7, risks: ["a field this build has never known"],
       lanes: [{ lane: "Ship", status: "done", evidence: "tagged" }, { title: "a lane without a name this build reads" }],
       state: ["src/a.ts: done", { step: "an entry of a shape this build does not read" }], next: [], references: [] },
   })), 7000, 7000)
@@ -596,7 +597,7 @@ test("state names what its own build cannot show — a stored field it does not 
     "lanes (1):", "  - done: Ship — evidence: tagged",
     "state (1):", "  - src/a.ts: done",
     "unknown fields (2): record.merges, risks — another nextdcp version stored them and this build does not show them; update nextdcp",
-    "not shown (2), of a shape this build does not read: lanes 1, state 1 — update nextdcp",
+    "not shown (3), of a shape this build does not read: replyLanguage 1, lanes 1, state 1 — update nextdcp",
     "warnings: none",
   ])
   assert.deepEqual(JSON.parse(run(db, "state", "new-six", "--json").out).flatMap((entry) => entry.checkpoints).map((at) => [at.record.merges, at.record.working.risks, at.record.working.state]),

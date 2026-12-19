@@ -872,7 +872,7 @@ test("a separate compaction model's drifted handoff falls back to the main model
   assert.match(result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\./)
   assert.equal(h.state.stateless.length, 1)
   assert.equal(h.state.prompts.length, 1)
-  assert.match(h.state.prompts[0], /previous attempt failed: Archive note must stay in the language/)
+  assert.match(h.state.prompts[0], /previous attempt failed: Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks \(not in English: the note\)\. Produce a complete valid replacement/)
   assert.ok(h.state.warnings.some((item) => String(item.data?.message ?? "").includes("Cannot produce a handoff")))
 })
 
@@ -894,34 +894,36 @@ test("a cut a stateless model generated names that model in the row and on the r
   assert.equal((await authored.store.getCheckpoint("c1")).generator, undefined)
 })
 
-test("a CJK task continues through generated and main-authored checkpoints with no new user row", async () => {
+test("a CJK-writing user's task continues in English through generated and main-authored checkpoints, its reply language carried, with no new user row", async () => {
   const h = harness()
-  h.state.handoff = { archive: "Title: 修复历史记录\n调查并修复了对话层污染问题。", working: {
-    objective: "调查并修复对话层污染问题", constraints: [], state: ["已验证问题"], next: ["继续测试"], references: [],
+  h.state.handoff = { archive: "Title: Fix the history\nInvestigated the polluted conversation layer.", working: {
+    objective: "Investigate and fix the polluted conversation layer", replyLanguage: "简体中文", constraints: [], state: ["The defect is reproduced"], next: ["Continue testing"], references: [],
   }, retiredConstraints: [] }
   const first = await compactRows(h, [user("u1", "请调查并修复对话层污染问题。"), running("c1")])
-  h.state.handoff = { archive: "Title: 验证修复\n继续验证修复结果。", working: {}, retiredConstraints: [] }
+  assert.match(first.summary, /\nObjective: Investigate and fix the polluted conversation layer\nReply language: 简体中文 — reply and query recall in it\n/)
+  assert.equal((await h.store.getCheckpoint("c1")).working.replyLanguage, "简体中文", "a generated handoff fills the reply language from unset")
+  h.state.handoff = { archive: "Title: Verify the fix\nContinued verifying.", working: {}, retiredConstraints: [] }
   const second = await compactRows(h, [completed("c1", first), assistant("a2", "继续验证修复结果。"), running("c2")])
-  assert.match(second.summary, /调查并修复对话层污染问题/)
-  assert.equal(h.state.prompts.length, 2, "the inherited-language patch succeeds on its first attempt")
+  assert.match(second.summary, /Reply language: 简体中文 — reply and query recall in it/, "carried when the handoff omits it")
+  assert.equal(h.state.prompts.length, 2, "an English handoff succeeds on its first attempt")
   h.state.rows = [completed("c2", second), assistant("a3", "测试已通过。")]
-  const input = { archive: "Title: 测试通过\n所有测试已通过。", working: { next: ["提交修复"] } }
+  const input = { archive: "Title: Tests pass\nAll tests pass.", working: { next: ["Commit the fix"] } }
   assert.match((await publishCheckpoint(h, input)).output, /Prepared:/)
   h.state.rows.push(running("c3"))
   const cut = event()
   await h.controller.onCompaction(cut)
   assert.equal(cut.result?.metadata.nextdcp.author, "main")
-  assert.match(cut.result.summary, /提交修复/)
+  assert.match(cut.result.summary, /Next:\n- Commit the fix\n/)
   assert.equal(h.state.prompts.length, 2, "revalidation of a main-authored continuation needs no generation")
 })
 
-test("a native CJK summary is no language evidence; a user message the earlier cut archived is, for generated and main-authored checkpoints alike", async (t) => {
+test("a CJK native summary and a CJK user message alike anchor no language: both authors' checkpoints are English, with no retry and no fallback", async (t) => {
   t.mock.method(console, "warn", () => {})
+  const handoff = { archive: "Title: Verify the fix\nContinued verifying.", working: {
+    objective: "Investigate and fix the polluted conversation layer", replyLanguage: "简体中文", constraints: [], state: ["The defect is reproduced"], next: ["Continue testing"], references: [],
+  }, retiredConstraints: [] }
   for (const author of ["compactor", "main"]) {
     const h = harness()
-    const handoff = { archive: "Title: 验证修复\n继续验证修复结果。", working: {
-      objective: "调查并修复对话层污染问题", constraints: [], state: ["已验证问题"], next: ["继续测试"], references: [],
-    }, retiredConstraints: [] }
     h.state.handoff = handoff
     const cjk = user("u0", "请调查并修复对话层污染问题。")
     await h.store.archiveRows([cjk])
@@ -931,37 +933,71 @@ test("a native CJK summary is no language evidence; a user message the earlier c
     const cut = event()
     await h.controller.onCompaction(cut)
     assert.equal(cut.result?.metadata.nextdcp.author, author)
-    assert.match(cut.result.summary, /调查并修复对话层污染问题/)
-    assert.equal(h.state.prompts.length, author === "main" ? 0 : 1, "the archived message anchors the note: no retry, no fallback")
+    assert.match(cut.result.summary, /\nObjective: Investigate and fix the polluted conversation layer\nReply language: 简体中文/)
+    assert.equal(h.state.prompts.length, author === "main" ? 0 : 1, "no retry, no fallback")
   }
 })
 
-test("a note in a language no user message anchors is repaired once, then reduced to its episode name — never native", async () => {
+test("a note not in English is repaired once, then reduced to its episode name — never native", async () => {
   const h = harness()
   // The native row is adopted as E1, so the cut below allocates E2 and names it.
   h.state.rows = [native("prior", "调查并修复了对话层污染问题。"), assistant("a1", "继续验证修复结果。")]
   h.state.queue = [{ ...h.state.handoff, archive: "Title: 验证修复\n继续验证修复结果。" }, { ...h.state.handoff, archive: "标题：再次验证\n继续验证。" }]
   const result = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(h.state.prompts.length, 2, "one repair attempt, carrying the exact failure")
-  assert.match(h.state.prompts[1], /previous attempt failed: Archive note must stay in the language/)
+  assert.match(h.state.prompts[1], /previous attempt failed: Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks \(not in English: the note\)\. Produce a complete valid replacement/)
   assert.equal(result.metadata.nextdcp.author, "compactor")
   assert.deepEqual((await h.store.getCheckpoint("c1")).episode.summary, "Title: E2", "the drifting note is reduced to the episode's name")
   assert.match(stateOf(result.summary), /Older episodes and exact evidence: recall id=catalog; search: recall\(query\)\./)
   assert.doesNotMatch(stateOf(result.summary), /Conclusions of the last cut/, "a note reduced to the episode's name carries no conclusions")
   assert.doesNotMatch(result.summary, /验证修复|再次验证/)
-  assert.match(result.summary, /\n\nLast cut: The archive note was not in the language of the user's messages; it was reduced to "Title: E2"\.$/)
+  assert.match(result.summary, /\n\nLast cut: The archive note was not in English; it was reduced to "Title: E2"\.$/)
   assert.match(await h.storage.get("sessions/s/model/warning"), /accepted the shortest valid handoff rather than falling back to unbounded native compaction; its archive note was reduced to "Title: E2" \(/)
 })
 
-test("a main-authored note in a language no user message anchors is refused by name, and {} still generates", async () => {
+test("a main-authored note or prose not in English is refused by name, whatever the user wrote, and {} still generates", async () => {
   const h = harness({ idle: false, budget: false })
-  h.state.rows = [user("u1", "Please continue in English.")]
-  const refusal = /^Not admitted: Archive note must stay in the language of the user's messages: no user message is CJK prose, but the note mostly is\. Nothing was truncated or requested\.$/
+  h.state.rows = [user("u1", "请继续。")]
+  const refusal = (fields) => new RegExp(`^Not admitted: Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks \\(not in English: ${fields}\\)\\. Nothing was truncated or requested\\.$`)
   const cjk = { archive: "Title: 验证修复\n继续验证修复结果。", working: { ...h.state.handoff.working, objective: "调查并修复对话层污染问题" } }
-  assert.match((await publishCheckpoint(h, cjk, false, { ...toolContext, messageID: "cjk", id: "cjk-cut" })).output, refusal)
-  assert.match((await publishCheckpoint(h, { ...cjk, archive: "标题：验证修复\n继续验证修复结果。" }, false, { ...toolContext, messageID: "titled", id: "titled-cut" })).output, refusal)
+  assert.match((await publishCheckpoint(h, cjk, false, { ...toolContext, messageID: "cjk", id: "cjk-cut" })).output, refusal("the note, objective"))
+  assert.match((await publishCheckpoint(h, { ...cjk, archive: "标题：验证修复\n继续验证修复结果。" }, false, { ...toolContext, messageID: "titled", id: "titled-cut" })).output, refusal("the note, objective"))
+  const state = { archive: "Title: Verify by hand\nVerified the fix.", working: { ...h.state.handoff.working, state: ["已验证问题"] } }
+  assert.match((await publishCheckpoint(h, state, false, { ...toolContext, messageID: "state", id: "state-cut" })).output, refusal("state"), "an English note with prose not in English names the field alone")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "a refusal is the tool result, never a warning")
   assert.match((await h.controller.checkpointNow({}, toolContext)), /^Prepared:/, "nothing was staged by a refused edit")
+})
+
+test("prose not in English is repaired once like a note; then the note is dropped, the prose fields are kept and named, and a lost rule has the repair first", async () => {
+  const h = harness()
+  const cjk = { ...h.state.handoff, working: { ...h.state.handoff.working, state: ["已验证问题"], next: ["继续测试"] } }
+  h.state.queue = [cjk, cjk]
+  const result = await compactRows(h, [user("u1", "words"), running("c1")])
+  assert.equal(h.state.prompts.length, 2, "one repair, carrying the exact failure")
+  assert.match(h.state.prompts[1], /previous attempt failed: Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks \(not in English: state, next\)\. Produce a complete valid replacement/)
+  assert.match(result.summary, /State:\n- 已验证问题\n\nNext:\n- 继续测试\n/, "prose not in English is kept, never dropped")
+  assert.match(result.summary, /Last cut: (.* )?Sent not in English and kept: state, next — rewrite in English at the next edit; quotes stay verbatim\./)
+  assert.equal((await h.store.getCheckpoint("c1")).note, "Sent not in English and kept: state, next — rewrite in English at the next edit; quotes stay verbatim.")
+  // A lost rule and a note not in English: the one repair goes to the rule.
+  const both = harness()
+  const lost = { ...h.state.handoff, archive: "Title: 验证修复\n继续验证修复结果。", working: { ...h.state.handoff.working, constraints: [{ rule: "Never deploy on Fridays.", quote: "never deploy on fridays" }] } }
+  both.state.queue = [lost, { ...both.state.handoff, archive: "Title: 验证修复\n继续验证修复结果。" }]
+  const ranked = await compactRows(both, [user("u1", "words"), running("c1")])
+  assert.match(both.state.prompts[1], /previous attempt failed: the handoff dropped 1 proposed constraint that no user message proves and no standing rule repeats: constraint "Never deploy on Fridays\."/)
+  assert.equal((await both.store.getCheckpoint("c1")).episode.summary, "Title: E1", "the repair proved the rule; the note it wrote again is dropped at the cut")
+  assert.doesNotMatch(ranked.summary, /验证修复|继续验证/)
+})
+
+test("a generated handoff cannot change the reply language: the standing one is kept and the other is proposed in the cut's note", async () => {
+  const h = harness()
+  const handoff = (replyLanguage) => ({ ...h.state.handoff, working: { ...h.state.handoff.working, replyLanguage } })
+  h.state.queue = [handoff("简体中文")]
+  const first = await compactRows(h, [user("u1", "words"), running("c1")])
+  assert.match(first.summary, /Reply language: 简体中文/)
+  h.state.queue = [handoff("日本語")]
+  const second = await compactRows(h, [completed("c1", first), assistant("a2", "继续。"), running("c2")])
+  assert.match(second.summary, /Reply language: 简体中文 — reply and query recall in it/)
+  assert.match(second.summary, /Last cut: (.* )?Reply language kept; the compactor proposed: "日本語" — stage an edit if the user changed it\./)
 })
 
 test("an over-budget handoff commits the shortest valid artifact with a warning instead of native fallback", async () => {
@@ -3559,7 +3595,7 @@ test("between attempts that each fall short, a valid one outranks a defective on
   valid.state.queue = [padded, { ...h.state.handoff, archive: "Title: 验证修复\n继续验证修复结果。" }]
   const result = await compactRows(valid, [user("u1", "words"), running("c1")])
   assert.match(result.summary, /V{20}/)
-  assert.ok(await said(valid, /accepted the valid handoff in budget and in the user's language over a shorter defective one rather than falling back to unbounded native compaction\./))
+  assert.ok(await said(valid, /accepted the valid handoff in budget and in English over a shorter defective one rather than falling back to unbounded native compaction\./))
   assert.match(await valid.storage.get("sessions/s/model/warning"), /^The compactor's handoff dropped 1 proposed constraint: constraint "Rule one unproven\." .*\. Standing rules are unchanged\.$/)
 })
 
