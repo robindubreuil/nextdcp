@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionCompaction, SessionContext, SessionIdle, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
-import { adoptNative, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
+import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
@@ -17,7 +17,7 @@ import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
-import { captureEvidence, changedEvidence, CHECKPOINT_INPUT, parseCheckpoint, type CheckpointInput, type Evidence, type Publication } from "./checkpoint.ts"
+import { captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, type CheckpointInput, type Evidence, type Publication } from "./checkpoint.ts"
 import { freshEvidence, liveBudget, NEAR_SHARE, pause, reminderFor, type Reminder } from "./safeguard.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
@@ -40,6 +40,10 @@ const STATE_TARGET = 1_000
 /** Standing rules alone past this are mostly task steps and restatements: said
  *  once, in the tool result, where the author can gather them. */
 const RULE_TARGET = 200
+/** A main-authored note at twice its 150-word target (p97 of measured notes) is
+ *  told its word count, once, where the author can cut it and re-stage in the
+ *  same step. Nothing is refused: the note shows whole either way. */
+const NOTE_LONG = 300
 const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
 /** The rule texts of a list that may still hold the bare strings of an older record. */
 const ruleTexts = (rules: readonly (string | Rule)[]): string[] => rules.map((item) => asRule(item).rule)
@@ -79,9 +83,11 @@ const sizeFinding = (size: number, budget: number): string => {
 }
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
+// `build` names the nextdcp build that wrote the handoff — the record format's
+// `version` is not the build, and a field diagnosis dates a record by it.
 // `model` names the stateless model that generated the state, when one did.
 const handoffMetadata = (author?: Checkpoint["author"], keep?: string, model?: string) =>
-  ({ keepID: keep ?? null, nextdcp: { version: 2, ...(author ? { author } : {}), ...(model ? { model } : {}) } })
+  ({ keepID: keep ?? null, nextdcp: { version: 2, build: BUILD, ...(author ? { author } : {}), ...(model ? { model } : {}) } })
 
 // All per-session runtime state in one record, so a session's lifecycle — above all
 // deletion — touches a single entry instead of a dozen maps keyed in parallel.
@@ -928,7 +934,7 @@ export function createController(context: Plugin.Context) {
       const episode = episodeFor(handoff.archive)
       // The retirement list is written even when a restore left it empty: the rule must not rise again
       // from an older record's list.
-      const record: Checkpoint = { id: boundary.id, parent: boundary.parent, episode, author, working: handoff.working, users: userSources(transcriptRows),
+      const record: Checkpoint = { id: boundary.id, parent: boundary.parent, episode, author, build: BUILD, working: handoff.working, users: userSources(transcriptRows),
         ...(handoff.retiredConstraints.length || handoff.restored?.length ? { retiredConstraints: handoff.retiredConstraints } : {}),
         ...(generator ? { generator } : {}), ...(note ? { note } : {}) }
       await store.saveCheckpoint(record)
@@ -1441,6 +1447,8 @@ export function createController(context: Plugin.Context) {
       if (size > memoryBudget) throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling; ${DETAIL}, then re-send, or send {} for compactor generation`)
       notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints, base?.working ?? existing.working)}`
       if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
+      const length = noteWords(handoff.archive)
+      if (length >= NOTE_LONG) notes += ` Archive note: ${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
       const observed = entry.evidence
       regenerate = !observed ? "No current main-model evidence observation is available."
         : observed.checkpoint !== checkpoint ? "The base checkpoint changed."

@@ -452,7 +452,7 @@ test("cuts name who authored every compaction row", async (t) => {
   assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "cuts", "--json", "--all").out).map((cut) => cut.seq), [1], "the own session, when no reference is given")
 })
 
-test("cuts name an author this ocq does not know unknown, never an older build's", async (t) => {
+test("cuts name an author this ocq does not know unknown, never an older build's, and carry the build that wrote a row", async (t) => {
   const { db } = await fixture(t)
   // No build before this one recorded an author beyond main and compactor, and an older one recorded none:
   // an author beyond both is a newer nextdcp build's.
@@ -460,12 +460,18 @@ test("cuts name an author this ocq does not know unknown, never an older build's
   const writer = new DatabaseSync(db)
   writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_n8", "ses_cut0004", "compaction", 40, 40_000, 40_000,
     JSON.stringify({ status: "completed", summary: "newer summary", model: { id: "m", providerID: "p" }, time: { created: 40_000 },
-      metadata: { nextdcp: { version: 2, author: "planner" } } }))
+      metadata: { nextdcp: { version: 2, author: "planner", build: "9.9.0" } } }))
+  // A build this ocq does not know that left no author is unknown too: no build before 0.35.0 wrote one.
+  writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_n9", "ses_cut0004", "compaction", 45, 45_000, 45_000,
+    JSON.stringify({ status: "completed", summary: "newer still", model: { id: "m", providerID: "p" }, time: { created: 45_000 },
+      metadata: { nextdcp: { version: 2, build: "9.9.9" } } }))
   writer.close()
   const authors = (...args) => json(db, "cuts", "cut-four", ...args).map((cut) => [cut.seq, cut.author])
-  assert.deepEqual(authors(), [[10, "legacy"], [15, "native"], [20, "compactor"], [30, "main"], [40, "unknown"]])
-  assert.deepEqual(authors("--author", "unknown"), [[40, "unknown"]], "listed on its own")
-  assert.deepEqual(authors("--author", "legacy"), [[10, "legacy"]], "an older build's row, which recorded no author, alone")
+  assert.deepEqual(authors(), [[10, "legacy"], [15, "native"], [20, "compactor"], [30, "main"], [40, "unknown"], [45, "unknown"]])
+  assert.deepEqual(authors("--author", "unknown"), [[40, "unknown"], [45, "unknown"]], "listed on their own")
+  assert.deepEqual(authors("--author", "legacy"), [[10, "legacy"]], "an older build's row, which recorded neither an author nor a build, alone")
+  assert.deepEqual(json(db, "cuts", "cut-four", "--all").map((cut) => [cut.seq, cut.build]),
+    [[10, null], [15, null], [20, null], [30, null], [40, "9.9.0"], [45, "9.9.9"]], "the JSON names the build that wrote a row: none before 0.35.0, none for a native cut")
 })
 
 test("cuts flag a subagent's cuts and those no later row read, with the rows around them", async (t) => {
@@ -584,6 +590,13 @@ test("state names what its own build cannot show — a stored field it does not 
     writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run(`plugin:006e006500780074006400630070:sessions/ses_gone0007/checkpoints/${id}`,
       JSON.stringify(JSON.stringify({ id, parent, episode: { id: episode, summary: `Title: ${episode}`, rowIDs: [] }, author: "main" })), 8000, 8000)
   }
+  // A working state stored as something else than an object: nothing of it can be shown.
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_bad00008", null, "bad-eight", "Bad eight", "/w", 0, 0, 0, 0, 0, 0, 1000, 9000)
+  writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_b9", "ses_bad00008", "compaction", 9, 9000, 9000,
+    JSON.stringify({ status: "completed", summary: "bad summary", time: { created: 9000 }, metadata: { nextdcp: { version: 2, author: "main", build: "0.35.0" } } }))
+  writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run("plugin:006e006500780074006400630070:sessions/ses_bad00008/checkpoints/msg_b9", JSON.stringify(JSON.stringify({
+    id: "msg_b9", parent: null, episode: { id: "E10", summary: "Title: Bad", rowIDs: [] }, author: "main", build: "0.35.0", working: "a string where an object belongs",
+  })), 9000, 9000)
   writer.close()
   assert.deepEqual(run(db, "state", "gone-seven", "--all").out.split("\n").filter((line) => /^ses_/.test(line)), [
     "ses_gone0007  checkpoint msg_g0  episode E1 main  chain 1 of 2",
@@ -596,12 +609,20 @@ test("state names what its own build cannot show — a stored field it does not 
     "objective: Ship",
     "lanes (1):", "  - done: Ship — evidence: tagged",
     "state (1):", "  - src/a.ts: done",
-    "unknown fields (2): record.merges, risks — another nextdcp version stored them and this build does not show them; update nextdcp",
-    "not shown (3), of a shape this build does not read: replyLanguage 1, lanes 1, state 1 — update nextdcp",
+    "unknown fields (2): record.merges, risks — stored by a writer this build does not know (a newer nextdcp or another tool); not shown here",
+    "not shown (3), of a shape this build does not read: replyLanguage 1, lanes 1, state 1 — stored by a writer this build does not know (a newer nextdcp or another tool)",
     "warnings: none",
-  ])
+  ], "the notices say what the check shows — the shape, not a writer it cannot name — and no repair that may change nothing")
   assert.deepEqual(JSON.parse(run(db, "state", "new-six", "--json").out).flatMap((entry) => entry.checkpoints).map((at) => [at.record.merges, at.record.working.risks, at.record.working.state]),
     [[[], ["a field this build has never known"], ["src/a.ts: done", { step: "an entry of a shape this build does not read" }]]], "the JSON keeps what was stored")
+  assert.deepEqual(run(db, "state", "bad-eight").out.trimEnd().split("\n"), [
+    "ses_bad00008  checkpoint msg_b9 (#9)  episode E10 main  chain 1",
+    "summary: Title: Bad",
+    "not shown (1), of a shape this build does not read: working 1 — stored by a writer this build does not know (a newer nextdcp or another tool)",
+    "warnings: none",
+  ], "a working state of another shape is counted as not shown, as a mis-shaped entry is, instead of printing the summary alone")
+  assert.deepEqual(JSON.parse(run(db, "state", "bad-eight", "--json").out).flatMap((entry) => entry.checkpoints).map((at) => [at.record.build, at.record.working]),
+    [["0.35.0", "a string where an object belongs"]], "the JSON names the build that wrote a record, a field diagnosis's first question")
 })
 
 test("the database is only ever read, and bad invocations fail loudly", async (t) => {

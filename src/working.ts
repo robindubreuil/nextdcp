@@ -532,8 +532,9 @@ export const foldKey = (value: string) => value.normalize("NFKC").toLowerCase().
 
 /** The words that carry a rule's meaning. A negation is one word, "not"; the
  *  words left are stemmed, so that "searching" and "search" are one. Digits are
- *  never stemmed: a number is a fact of its own. */
-const SPLIT = /[^\p{L}\p{N}]+/u
+ *  never stemmed: a number is a fact of its own, and a dot between two digits is
+ *  part of it — `0.34.4` is one word, as it is to recall's identifier search. */
+const SPLIT = /[^\p{L}\p{N}.]+|\.(?!\p{N})|(?<!\p{N})\./u
 const token = (text: string): string[] => text.normalize("NFKC").replace(/\u2019/g, "'").toLowerCase()
   .replace(/\bwon't\b/g, "will not").replace(/\bcan't\b/g, "can not").replace(/n't\b/g, " not").split(SPLIT).filter(Boolean)
 const NEG = new Set(["not", "no", "never", "none", "nothing", "neither", "nor", "without", "unless", "cannot"])

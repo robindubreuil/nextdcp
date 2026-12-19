@@ -664,7 +664,7 @@ const AUTHORS = ["main", "compactor", "legacy", "native", "unknown"] as const
 type Author = (typeof AUTHORS)[number]
 type CutRow = StoredMessage & { session_id: string; sub: number; unread: number }
 type Cut = {
-  session: string; seq: number; status: string; author: Author; model: string | null; generator: string | null
+  session: string; seq: number; status: string; author: Author; build: string | null; model: string | null; generator: string | null
   est: number; summary: string; created: number
   sub: boolean; unread: boolean; before: readonly string[]; after: string
 }
@@ -724,22 +724,24 @@ function within(entries: readonly string[], max: number): string {
 /** Who wrote the state a compaction row carries. The plugin records its author
  *  in metadata.nextdcp; an older build left only the version marker; the
  *  host's own compaction leaves neither — the native fallback nextdcp warns
- *  about. `generator` names the stateless compaction model when one wrote the
- *  handoff; without it the row's model, the session model, did. */
-function cutAuthor(data: Record<string, unknown>): { author: Author; generator: string | null } {
+ *  about. `build` is the nextdcp build that wrote it, `null` before 0.35.0 and
+ *  for a native cut. `generator` names the stateless compaction model when one
+ *  wrote the handoff; without it the row's model, the session model, did. */
+function cutAuthor(data: Record<string, unknown>): { author: Author; build: string | null; generator: string | null } {
   const metadata = object(data.metadata) ? data.metadata : undefined
   const next = metadata !== undefined && object(metadata.nextdcp) ? metadata.nextdcp : undefined
-  if (!next) return { author: "native", generator: null }
+  const build = typeof next?.build === "string" ? next.build : null
+  if (!next) return { author: "native", build: null, generator: null }
   // No build before this one recorded an author beyond main and compactor, and an older one recorded none:
-  // an author this ocq does not know is a newer nextdcp build's, never a legacy one's.
-  const author = next.author === "main" || next.author === "compactor" ? next.author : next.author === undefined ? "legacy" : "unknown"
-  return { author, generator: typeof next.model === "string" ? next.model : null }
+  // an author this ocq does not know is a newer nextdcp build's, never a legacy one's — nor is a build's that left none.
+  const author = next.author === "main" || next.author === "compactor" ? next.author : next.author === undefined && build === null ? "legacy" : "unknown"
+  return { author, build, generator: typeof next.model === "string" ? next.model : null }
 }
 
 function toCut(row: CutRow, read: (row: StoredMessage) => Message): Omit<Cut, "before" | "after"> {
-  const message = read(row), { data } = message, { author, generator } = cutAuthor(data)
+  const message = read(row), { data } = message, { author, build, generator } = cutAuthor(data)
   return {
-    session: row.session_id, seq: row.seq, author, generator,
+    session: row.session_id, seq: row.seq, author, build, generator,
     status: typeof data.status === "string" ? data.status : "?",
     model: generator ?? modelLabel(object(data.model) ? data.model : undefined),
     est: estimate(message), summary: typeof data.summary === "string" ? data.summary : "", created: row.time_created,
@@ -768,7 +770,7 @@ function cutsCommand(args: readonly string[], options: Options, database: Databa
   const cuts = bounded(matched, options, every ? "first" : "last").map((cut) => ({ ...cut, ...around(cut.session, cut.seq) })), now = Date.now()
   if (options.json === true) {
     console.log(JSON.stringify(cuts.map((cut) => ({
-      session: cut.session, seq: cut.seq, status: cut.status, author: cut.author, model: cut.model, generator: cut.generator,
+      session: cut.session, seq: cut.seq, status: cut.status, author: cut.author, build: cut.build, model: cut.model, generator: cut.generator,
       estTokens: cut.est, preview: clip(oneline(cut.summary), 60).body, created: cut.created,
       sub: cut.sub, unread: cut.unread, before: cut.before.join(" "), after: cut.after,
     })), null, 2))
@@ -863,7 +865,7 @@ function printCheckpoint(session: string, label: string, record: Record<string, 
   const items = (name: string, list: readonly string[]) => { if (list.length) console.log(`${name} (${list.length}):\n${list.map((item) => `  - ${item}`).join("\n")}`) }
   // What this build cannot read, it names. The writer admits a field or an entry
   // only in the shape of its own build, so one stored beyond that shape came from
-  // another nextdcp version, newer or older: an older ocq must not print a state
+  // a writer this build does not know: an older ocq must not print a state
   // shorter than the one stored without saying so.
   const unread = new Map<string, number>()
   const count = (name: string, stored: unknown, shown: number) => {
@@ -911,18 +913,22 @@ function printCheckpoint(session: string, label: string, record: Record<string, 
     count("references", working.references, references.length)
     if (references.length) console.log(`references (${references.length}): ${references.join("; ")}`)
   } else {
+    // A stored working state of another shape is not shown, and is counted, as a mis-shaped entry is.
+    if (record.working !== undefined) unread.set("working", 1)
     constraints(record.constraints)
     const summary = typeof episode?.summary === "string" ? oneline(episode.summary) : ""
     if (summary) console.log(`summary: ${clip(summary, 120).body}`)
   }
-  // A stored field outside the lists this build reads was written by another nextdcp version, as was an
-  // entry left unread above: named, with the way back, instead of skipped in silence.
+  // A stored field outside the lists this build reads was written by a writer this build does not know,
+  // as was an entry left unread above: named as stored and not shown, instead of skipped in silence.
+  // The check reads the shape, not the writer — a test, an adapter or a hand edit stores the same shape.
   const unknown = [
     ...Object.keys(record).filter((key) => !Object.hasOwn(RECORD_FIELDS, key)).map((key) => `record.${key}`),
     ...Object.keys(working ?? {}).filter((key) => !WORKING_FIELDS.includes(key)),
   ]
-  if (unknown.length) console.log(`unknown fields (${unknown.length}): ${unknown.join(", ")} — another nextdcp version stored them and this build does not show them; update nextdcp`)
-  if (unread.size) console.log(`not shown (${[...unread.values()].reduce((total, n) => total + n, 0)}), of a shape this build does not read: ${[...unread].map(([name, n]) => `${name} ${n}`).join(", ")} — update nextdcp`)
+  const foreign = "stored by a writer this build does not know (a newer nextdcp or another tool)"
+  if (unknown.length) console.log(`unknown fields (${unknown.length}): ${unknown.join(", ")} — ${foreign}; not shown here`)
+  if (unread.size) console.log(`not shown (${[...unread.values()].reduce((total, n) => total + n, 0)}), of a shape this build does not read: ${[...unread].map(([name, n]) => `${name} ${n}`).join(", ")} — ${foreign}`)
   if (typeof record.note === "string") console.log(`note: ${record.note}`)
 }
 

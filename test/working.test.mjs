@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { questionRow } from "./support/question.ts"
 
@@ -275,6 +275,14 @@ test("a lane's name is read past case, spacing and a closing mark, so a resend n
   assert.deepEqual(laneFindings(prior, { ...prior, lanes: [lane("design review", "active", { doneWhen: "both reviews settle" })] }), [], "a respelling leaves no lane behind")
   assert.deepEqual(laneEdit([{ lane: "Design", status: "done" }, { lane: "Design Review", status: "done" }], prior).working.lanes,
     [lane("Design Review", "done"), lane("Design", "done")], "only the same wording is the same lane")
+})
+
+test("a version is one word: a dot between two digits does not split it, so two lanes that share only a version are not one lane", () => {
+  // Before 0.35.0 `0.34.4` lexed as `0 34 4` — a run of three ending both names, the loose join's own test.
+  assert.equal(sameLane("Defect mining round 2 on 0.34.4", "Report and release 0.34.4"), false, "a round's first edit no longer folds into a round-1 lane by name")
+  assert.equal(sameLane("Catalog as a hierarchy for 1.2.3", "Unrelated lane 1.2.3"), false, "an unrelated lane with the same version is not its predecessor")
+  assert.equal(sameLane("Report and offer release", "Report and release 0.34.4"), false, "a rename this loose is not joined by a version either")
+  assert.equal(sameLane("Report and offer release", "Report and release"), true, "the shorter name inside the longer's still joins")
 })
 
 test("the state renders its lanes second, one line each — status and name, then the commitment while open or the receipt once done — and no block without lanes", () => {

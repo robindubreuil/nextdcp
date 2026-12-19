@@ -1,5 +1,14 @@
+import { readFileSync } from "node:fs"
 import { asRule, episodeNote, foldKey, renderWorking, type Retirement, type Rule, type WorkingMemory } from "./working.ts"
 import type { UserSource } from "./user-sources.ts"
+
+/** The build that writes a record: the package version, read once. A build that
+ *  cannot find its own package still loads — a diagnostic must never take the
+ *  plugin down — and writes `unknown`. */
+export const BUILD: string = (() => {
+  try { return (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: unknown }).version as string ?? "unknown" }
+  catch { return "unknown" }
+})()
 
 /** The fields a stored row is read through; `metadata` is the host's, uninterpreted. */
 export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number }; readonly metadata?: unknown }
@@ -21,6 +30,8 @@ export type Checkpoint = {
   readonly parent: string | null
   readonly episode: Episode
   readonly author?: "main" | "compactor"
+  /** The nextdcp build that wrote the record. A record without it predates 0.35.0. */
+  readonly build?: string
   readonly working?: WorkingMemory
   /** The standing rules a structured state left, when the working state itself
    *  did not survive: bare rule texts in records older than formulations. */
@@ -36,7 +47,7 @@ export type Checkpoint = {
 }
 /** Every key a record's top level can hold: what a reader may find stored, bound to the type. */
 export const RECORD_FIELDS: Record<keyof Checkpoint, true> = {
-  id: true, parent: true, episode: true, author: true, working: true, constraints: true, retiredConstraints: true, users: true, generator: true, note: true,
+  id: true, parent: true, episode: true, author: true, build: true, working: true, constraints: true, retiredConstraints: true, users: true, generator: true, note: true,
 }
 export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string }
 
@@ -63,6 +74,7 @@ export function adoptNative(row: Row, episodeID: string, pending?: Pending, inhe
   return {
     id: row.id,
     parent: pending?.parent ?? null,
+    build: BUILD,
     episode: { id: episodeID, summary: row.summary, rowIDs: pending?.rowIDs ?? [], native: true, ...(!pending?.archived ? { gap: true } : {}) },
     // The summary is authoritative now. The working state continues as the parent's
     // stable half; a parent without one leaves its standing rules behind, which

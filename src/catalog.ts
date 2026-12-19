@@ -1,5 +1,5 @@
 import { formatSpan } from "./time.ts"
-import { nearObjective, sameLane, wording, type Lane, type WorkingMemory } from "./working.ts"
+import { lanesOf, nearObjective, sameLane, wording, type Lane, type WorkingMemory } from "./working.ts"
 
 /** One archived episode as the catalog reads it: its label fields and whole note,
  *  and the working state in force at its cut, from which the hierarchy is derived.
@@ -48,6 +48,9 @@ export type Era = {
   readonly entries: readonly CatalogEntry[]
   /** The working state the era's first episode started from: the last one before it, if any. */
   readonly before?: WorkingMemory
+  /** Every lane name the later eras give, absent on the last one: a lane they name
+   *  again was carried past the objective, not left open at its end. */
+  readonly after?: readonly string[]
 }
 
 const objectiveOf = (entry: CatalogEntry): string | undefined => entry.working?.objective.trim() || undefined
@@ -59,7 +62,7 @@ const objectiveOf = (entry: CatalogEntry): string | undefined => entry.working?.
  *  so episodes from before states keep a line of their own. In doubt a split: a false
  *  one keeps every goal findable under its own line, a false merge hides one. */
 export function erasOf(entries: readonly CatalogEntry[]): Era[] {
-  const eras: { objective?: string; entries: CatalogEntry[]; before?: WorkingMemory }[] = []
+  const eras: { objective?: string; entries: CatalogEntry[]; before?: WorkingMemory; after?: readonly string[] }[] = []
   let previous: string | undefined, before: WorkingMemory | undefined
   for (const entry of [...entries].sort(byAge)) {
     const objective = objectiveOf(entry), era = eras.at(-1)
@@ -70,6 +73,11 @@ export function erasOf(entries: readonly CatalogEntry[]): Era[] {
     previous = objective ?? previous
     before = entry.working ?? before
   }
+  let after: string[] = []
+  for (let at = eras.length - 1; at >= 0; at--) {
+    if (at < eras.length - 1) eras[at].after = after
+    after = [...eras[at].entries.flatMap((entry) => lanesOf(entry.working).map((lane) => lane.lane)), ...after]
+  }
   return eras
 }
 
@@ -78,12 +86,20 @@ export function erasOf(entries: readonly CatalogEntry[]): Era[] {
 export const eraAt = (entries: readonly CatalogEntry[], id: string): Era | undefined =>
   erasOf(entries).find((era) => era.entries.some((entry) => entry.id === id))
 
-type LaneGroup = { name: string; status: Lane["status"]; closed: boolean; last: number; episodes: CatalogEntry[] }
+type LaneGroup = { name: string; status: Lane["status"]; closed: boolean; last: number; episodes: CatalogEntry[]; mark?: string }
 
 /** The era's lanes, most recently kept first: the latest wording and status the plan
  *  gave a lane, and the episodes cut under it — while it was active, or closing it.
  *  Lanes join across episodes as the plan joins them (`settleLanes`) and never within one state, where the
- *  plan itself keeps two apart. */
+ *  plan itself keeps two apart.
+ *
+ *  The plan has the last word on an open lane, and the column says so. A plan is an
+ *  episode carrying a working state: its lanes list is the plan at its cut, and a
+ *  state without one names nothing — an edit that emptied the list is stored without
+ *  it. An open lane the era's last plan no longer names was let go at the first plan
+ *  after its last, and its cut's note says so; an open lane in a past objective's
+ *  last plan was left open at the objective's end — unless a later era names it
+ *  again: carried, not left. */
 const laneGroups = (era: Era): LaneGroup[] => {
   const groups: LaneGroup[] = []
   era.entries.forEach((entry, at) => {
@@ -106,6 +122,13 @@ const laneGroups = (era: Era): LaneGroup[] => {
       group.last = at
     }
   })
+  const plans = era.entries.flatMap((entry, at) => entry.working ? [at] : []), lastPlan = plans.at(-1)
+  for (const group of groups) {
+    if (group.status === "done") continue
+    const carried = era.after?.some((name) => sameLane(name, group.name))
+    if (lastPlan !== undefined && group.last < lastPlan) group.mark = `left the plan at ${era.entries[plans.find((at) => at > group.last)!].id} (${group.status})`
+    else if (era.after !== undefined && !carried) group.mark = `open when the objective ended (${group.status})`
+  }
   return groups.sort((a, b) => b.last - a.last)
 }
 
@@ -140,7 +163,7 @@ const eraLine = (era: Era): string => {
 }
 
 const laneLine = (group: LaneGroup): string =>
-  `${group.status}  ${brief(group.name)}  (${group.episodes.length ? `${range(group.episodes)} | ${count(group.episodes)}` : group.closed ? "closed before this era" : "no episode yet"})`
+  `${group.mark ?? group.status}  ${brief(group.name)}  (${group.episodes.length ? `${range(group.episodes)} | ${count(group.episodes)}` : group.closed ? "closed before this era" : "no episode yet"})`
 
 const drill = (era: Era): string => `  episodes: recall id=catalog objective ${era.entries.at(-1)!.id}`
 

@@ -156,7 +156,8 @@ count, its estimate and its calls come out the same whichever era wrote it.
 
 `ocq cuts` lists every compaction row with its author — `main` (the session
 model wrote the state), `compactor` (a selected compaction model, named in
-`MODEL`), `legacy` (an older nextdcp build, which recorded none), `native`
+`MODEL`), `legacy` (a record with neither an author nor a build — an older nextdcp build),
+`native`
 (the host compacted on its own: the fallback nextdcp reports as a warning,
 and the one to look for first) or `unknown` (one this ocq does not know: a
 newer nextdcp build's — update nextdcp) — with the row's status, estimated
@@ -186,11 +187,15 @@ present: the first N of a listing ranked newest or largest first (`sessions`,
 `--seq` names (`:B`, `A:B`). A `--seq` that names a
 start and no end (`A`, `A:`) anchors there instead — the first N from that
 row, where the reading goes forward — since its latest rows would be the
-listing's own. `ocq state` names every stored field another
-nextdcp version wrote that its own build does not know (`unknown fields
-(N): …`) and every entry of a shape it cannot read (`not shown (N): state
-2, …`), each with `— update nextdcp`, instead of printing a state that
-silently lacks them.
+listing's own. `ocq state` names every stored field its own build does not
+know (`unknown fields (N): …`) and every entry of a shape it cannot read, a
+stored `working` that is not an object included (`not shown (N), of a shape
+this build does not read: state 2, working 1`), each as stored by a writer
+this build does not know — a newer nextdcp or another tool — and not shown
+here, instead of printing a state that silently lacks them. The check reads the
+shape, not the writer, so the notice claims no more: a test, an adapter or a
+hand edit stores the same shape. `cuts --json` and `state --json` give each
+record's `build` when it has one — the nextdcp version that wrote it (0.35.0 on).
 
 ## Compaction model
 
@@ -337,7 +342,9 @@ checkpoint_now({
   is its name as the objective is read — past case, spacing and a closing mark —
   and loosely when only one lane answers: all of the shorter name's words (two at
   least) inside the longer's, or a run of three or more words ending both names,
-  as a task name puts its target last (`… + stale watch status line`). So a
+  as a task name puts its target last (`… + stale watch status line`); a dotted
+  number is one word (`0.34.4`), so two names ending in the same version stay
+  two lanes. So a
   respelled resend never forks one lane into two, while siblings stay apart
   (`… on empty input` / `… on huge input`, `… for the parser` / `… for the
   store`). A **main-authored edit** replaces the list, as every list does — two
@@ -426,8 +433,11 @@ checkpoint_now({
   with the working state in the next context, search evidence afterwards — not a
   second copy of the working state — a
   `Title: <episode name>` first line (`标题` and either colon read the same), then
-  up to 150 words on what you concluded and why, what you ruled out, and what is
-  still unsure, with distinctive paths and symbols as search cues. Your reasoning
+  150 words as the target on what you concluded and why, what you ruled out, and
+  what is still unsure, with distinctive paths and symbols as search cues. The
+  target is not a limit: a note of 300 words or more is told its count in the
+  tool's result (`Archive note: 412 words, at least twice the 150-word target …`),
+  where you can cut it and re-send in the same step, and nothing is refused. Your reasoning
   is not replayed after the cut, and only its settled tails are searchable —
   labeled, unverified, ranked below evidence — so this is where your conclusions
   live: an edit without a note, or with a title alone, is **not admitted** and
@@ -477,7 +487,12 @@ pointer to everything older (`Older episodes and exact evidence: recall
 id=catalog; search: recall(query).`). The catalog is a hierarchy, not a flat
 list: one block per objective — a run of episodes toward one goal, newest first —
 with each lane on its own line and the episodes cut under it, so a long session
-reads as a few eras instead of hundreds of titles; `recall id=catalog objective
+reads as a few eras instead of hundreds of titles. A lane's line leads with its
+status, and the status says when the plan stopped naming it: `left the plan at
+E<n>` for an open lane the current objective's last plan no longer lists, `open
+when the objective ended` for one left open by a finished objective — the
+plan's own word in parentheses after each (`(active)`), so nothing is to be
+done under that name until a plan names it again. `recall id=catalog objective
 E<n>` opens one objective's episodes, `catalog E<n>` one note, `catalog all` every
 note. A cut that found something ends its summary
 with **`Last cut: …`**: a compactor-written state past its target (a main-authored

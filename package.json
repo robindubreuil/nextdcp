@@ -1,6 +1,6 @@
 {
   "name": "nextdcp",
-  "version": "0.34.4",
+  "version": "0.35.0",
   "description": "Bounded task-focused working memory and archived recall for OpenCode V2",
   "type": "module",
   "bin": {

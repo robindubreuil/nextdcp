@@ -235,7 +235,7 @@ One response contains an archive note and replacement working state:
 
 ```text
 archive: Title line + the cut's conclusions (what was worked out and why,
-         ruled out, still unsure; at most 150 words) and distinctive paths/symbols
+         ruled out, still unsure; target 150 words) and distinctive paths/symbols
 working: objective, lanes[{ lane, status, doneWhen?, evidence? }],
           constraints[{ rule, quote } | quote], state[], next[], references[at most 3]
 retiredConstraints: exact old rule + verbatim new-user evidence (cumulative along the chain)
@@ -300,7 +300,7 @@ an empty one: a model that sent nothing to change meant exactly that.
 - **Archive note.** The cut's written conclusions: an explicit `Title:` line —
   `标题` and either colon read the same, in any casing — is canonicalized to
   `Title:`, then what the author concluded and why, what it ruled out and what
-  is still unsure (the prompt asks for at most 150 words), with distinctive paths
+  is still unsure (the prompt names 150 words as the target), with distinctive paths
   and symbols as search cues. A thinking model's reasoning is not replayed after
   the cut, and only its settled tails are searchable — labeled, unverified, ranked
   below evidence — so this is where its conclusions live: a main-authored edit
@@ -331,7 +331,10 @@ an empty one: a model that sent nothing to change meant exactly that.
   case, spacing and a closing mark; failing that, it matches loosely when
   exactly one lane answers: all of the shorter name's significant words (two at
   least) inside the longer's, or a run of three or more significant words ending
-  both names, for an English task name puts its target last. A one-word name
+  both names, for an English task name puts its target last. A dotted number is
+  one significant word (`0.34.4`, not `0 34 4`), so two names ending in the same
+  version are not one lane and one name carrying a version joins its respelling.
+  A one-word name
   matches only exactly, and siblings stay apart (`… on empty input` / `… on huge
   input`). So a respelled resend joins its lane instead of forking one into two,
   and every loose match is reported (`Lanes merged by name: "…" and "…"`). Under
@@ -494,6 +497,19 @@ cut that stays true, so a boundary a compactor wrote is disclosed to the next
 context. It is never a standing line in the rendered state: that block is a
 snapshot at the last cut, an order in it goes stale as soon as work moves, and
 only another cut could clear it.
+
+**150 words is a target, said as one, and counted where it can be cut.** The
+note the next context shows is measured — its body past the Title line, the
+archive a main-authored edit sent or the compactor's: on the chains behind this
+design the median main-authored note was 150 words, a tenth past 245, three in
+a hundred past 300. A main-authored staged edit whose note is 300 words or
+more — twice the target, the ninety-seventh percentile — is told its count in
+the tool's result (`Archive note: 412 words, at least twice the 150-word target …`),
+where it can be cut and re-staged in the same step. Nothing is refused and
+nothing is trimmed: a refusal would cost the staged state or a regeneration to
+save reader tokens, and a count at 150 would fire on half of all notes and
+carry the archive again on each re-stage. The compactor's handoff is not
+reported: no one can act on it.
 
 Each checkpoint record carries the user sources of its span (`users`), written
 when a handoff is saved and when a native cut is adopted, and memory resolution
@@ -659,9 +675,12 @@ checkpoint saving fails, leave `event.result` unset and disclose native fallback
 as an unbounded exception.
 
 Save the structured checkpoint and its archive note before returning
-`{ summary, metadata: { nextdcp: { version: 2, author: "main" | "compactor", model? } } }`:
+`{ summary, metadata: { nextdcp: { version: 2, build, author: "main" | "compactor", model? } } }`:
 `model` names the stateless model that generated the state, when one did, and
-the record carries it as `generator`. The record also carries `note`, what the
+the record carries it as `generator`. `build` names the nextdcp build that
+wrote the record, and the record carries it too, since `ocq state` reads
+records and a row's metadata dies with its row; `version` is the record format,
+not the build. A record without `build` predates 0.35.0. The record also carries `note`, what the
 cut itself found — a compactor-written state past its target (a main-authored
 edit already heard its size at staging), entries dropped at the cut, what the cut
 did to the objective and the lanes and the lane boundary it left (section 4), a
@@ -1004,6 +1023,20 @@ findable under its own line while a false merge hides one. A lane joins across
 records as the plan joins them (`sameLane`) and never within one record, where
 the plan itself keeps two apart; an episode sits under the lane that was active
 at its cut, or that it closed. A native cut keeps the era it was cut in.
+**The status column carries a lane's correction**, so the reader who scans
+"open" first reads it before the name's end. A plan is an episode whose state
+has a lanes list. An open lane the era's last plan does not name reads
+`left the plan at E<n>` — n the first plan after its last — and an open lane in
+the last plan of an era that is not the last reads
+`open when the objective ended`, unless a later episode names a lane
+`sameLane` joins, in which case it carries the plan's word: a live lane
+survives a false era boundary unmarked. The plan's word sits in parentheses in
+both. The mark states what the records show — the plan stopped naming this lane
+— and no more: on the chain behind this design 6 of 9 marks name a rename,
+split or merge the plan did not recognise under the old wording, and the words
+"abandoned", "dropped" and "renamed" appear nowhere. A successor by name
+nearness beyond `sameLane` was declined: it fires on every dropped lane too, and
+a false `split into` is the misleading line this exists to remove.
 `catalog objective E<n>` lists one era's episodes newest first under their lanes,
 `catalog E<n>` gives one whole note, and `catalog all` gives the note view.
 Pagination preserves surrogate pairs and exact original reconstruction.
@@ -1090,13 +1123,19 @@ range — except that a start with no end (`A`, `A:`) takes the first N from
 there: with a default limit its latest rows would be the listing's own, and
 `--seq` would select nothing. Each notice names the end it kept and how many
 rows lie past it. `state` names each stored field and each entry of a shape
-this build does not read, with the repair (`update nextdcp`) — in the human
-view, the JSON view returning the record as stored — and its exit status is
-unchanged: a reader behind a newer build is not a failure. `cuts` labels an
-author it does not know `unknown`, never `legacy`: no build before 0.32
-recorded more than `main` and `compactor`. Not taken: a `--last` flag (one rule
-for every listing is the smaller contract); a writer version stored in each
-record (the stored shape already tells the two cases apart); anchoring a closed
+this build does not read, as stored by a writer this build does not know (a
+newer nextdcp or another tool) and not shown here — in the human view, the JSON
+view returning the record as stored — and its exit status is unchanged: a
+reader behind a newer build is not a failure. The check is structural and so is
+its wording: `saveCheckpoint` validates nothing, and a test, an adapter or a
+hand edit would otherwise be told to update nextdcp for nothing. A stored
+non-object `working` counts as not shown (`working 1`), as a mis-shaped entry
+does. `cuts` labels an author it does not know `unknown`, never `legacy`: no
+build before 0.32 recorded more than `main` and `compactor`, and a record that
+carries a `build` is never `legacy` — that label is for a record without either.
+`cuts --json` and `state --json` name the build of each record that has one.
+Not taken: a `--last` flag (one rule for every listing is the smaller
+contract); anchoring a closed
 `A:B` at its start as well (it has an end of its own, and the end of a range is
 where its conclusions are); printing the stored author in place of the label
 (the JSON view has it, and the label is one `--author` value).

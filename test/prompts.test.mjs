@@ -49,7 +49,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.equal(lanes.items.properties.status.enum, undefined, "a synonym such as completed is normalised by the validator, never refused by the host")
   for (const name of Object.keys(lanes.items.properties)) assert.equal(lanes.items.properties[name].description, undefined, `${name} carries its meaning`)
   // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
-  assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then ≤150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
+  assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
   assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required\), then only changed fields; omissions carry forward, lists replace\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
@@ -107,7 +107,7 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.match(WORKING_PROMPT, /archived ones too/)
   // The compactor never sees raw thinking: it continues the main model's written conclusions instead.
   assert.match(WORKING_PROMPT, /"archive":"Title: <task\/outcome>\\n<the cut's conclusions: what was worked out and why, ruled out, still unsure; distinctive paths\/symbols>/)
-  assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions — shown with the working state in the next context, search evidence afterwards — not a duplicate working state \(at most 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)
+  assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions — shown with the working state in the next context, search evidence afterwards — not a duplicate working state \(target 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)
   const value = workingPrompt({ through: "E2", budget: 2000, archives: ["E1", "E2"] }, undefined, true)
   assert.match(value, /not a quota/)
   assert.doesNotMatch(value, /"users"|"previous"/)

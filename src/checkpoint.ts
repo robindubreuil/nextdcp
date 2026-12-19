@@ -18,11 +18,14 @@ export type Evidence = readonly (readonly [string, string])[]
  *  is neither replayed after the cut nor searched, so what it worked out must be
  *  written where the archive keeps it. `{}` is not an edit: it delegates to the
  *  compactor, whose handoff already requires a note. */
-export const CONCLUSIONS_REQUIRED = "an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation"
+export const CONCLUSIONS_REQUIRED = "an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation"
 
 /** What a note says beyond its Title line: a title alone names the episode and
  *  concludes nothing. */
 const conclusions = (note: string): string => note.replace(/^(?:Title|标题)[:：][^\r\n]*(?:\r?\n|$)/, "").trim()
+
+/** The words the target counts: a note's body past its Title line, whitespace words. */
+export const noteWords = (archive: string): number => (conclusions(archive).match(/\S+/g) ?? []).length
 
 /** Main-model edits use the same canonical merger and constraint proof as generated
  *  handoffs. Resolve quotes against user text — the new rows and the archived
@@ -97,7 +100,7 @@ const list = { type: "array", items: text } as const
 const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
-    archive: { ...text, description: "Required: 'Title: <name>' first line, then ≤150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
+    archive: { ...text, description: "Required: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
       objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },

@@ -61,7 +61,41 @@ test("a lane keeps its identity across a rename; episodes sit under the lane act
     "  done  Write the release notes  (E1–E3 | 3 episodes)",
     "  under no lane: 3 episodes",
     "  episodes: recall id=catalog objective E6",
-  ], "one line per lane: its latest status and wording; the closing episode counts once, a later restated done does not; a cut under no open lane is unlaned")
+  ], "one line per lane: its latest status and wording; the closing episode counts once, a later restated done does not; a cut under no open lane is unlaned; a lane the last plan still names carries no mark — a later record without a state is no plan")
+})
+
+test("the column says what became of an open lane: let go by a later plan, left open at a past objective's end, or carried", () => {
+  const notes = "Write the release notes", report = "Report to the user", draft = "Draft the announcement"
+  const chain = [
+    entry("E1", state(A, [lane(notes), lane(report, "pending"), lane(draft)])),
+    entry("E2", state(A, [lane(notes), lane(report, "pending")])),
+    entry("E3"),
+    entry("E4", state(C, [lane("Write the release notes for npm"), lane("Install on the board"), lane(draft)])),
+    entry("E5"),
+  ]
+  const eras = erasOf(chain)
+  assert.deepEqual(eras[0].after, ["Write the release notes for npm", "Install on the board", draft], "a past era knows every lane named after it")
+  assert.equal(eras[1].after, undefined, "the last era has none after it")
+  assert.deepEqual(lines(chain, 1), [
+    `Objective E1–E3 (3 episodes): ${A}`,
+    `  active  ${notes}  (E1–E2 | 2 episodes)`,
+    `  open when the objective ended (pending)  ${report}  (no episode yet)`,
+    `  left the plan at E2 (active)  ${draft}  (E1 | 1 episode)`,
+    "  under no lane: 1 episode",
+    "  episodes: recall id=catalog objective E3",
+  ], "a lane the next era names again, under a wording the plan joins, is carried and unmarked; one no later episode names was left open at the objective's end; one let go mid-era says at which plan, whatever came later")
+  assert.deepEqual(lines(chain, 0).slice(1, 3), [
+    "  active  Write the release notes for npm  (E4 | 1 episode)",
+    "  active  Install on the board  (E4 | 1 episode)",
+  ], "the live lanes of the last era carry no mark")
+  assert.ok(formatObjective(eras[0]).split("\n").includes(`  open when the objective ended (pending)  ${report}  (no episode yet)`), "the era view carries the same column")
+  const { lanes, ...bare } = state(A)
+  assert.ok(bare.objective && !("lanes" in bare), "a state as an edit that emptied the list is stored: no lanes key")
+  const wiped = [entry("E1", state(A, [lane(notes), lane(report, "pending")])), entry("E2", bare)]
+  assert.deepEqual(lines(wiped, 0).slice(1, 3), [
+    `  left the plan at E2 (active)  ${notes}  (E1 | 1 episode)`,
+    `  left the plan at E2 (pending)  ${report}  (no episode yet)`,
+  ], "a plan that names nothing let every open lane go")
 })
 
 test("a lane done before the era is never credited to one of its episodes", () => {
@@ -85,9 +119,9 @@ test("lanes join as the plan joins them: the exact wording first, a unique loose
   ]
   assert.deepEqual(lines(chain, 0).slice(1, 4), [
     "  active  Ship catalog tests for pages  (E4 | 1 episode)",
-    "  active  Ship catalog  (E1–E3 | 2 episodes)",
-    "  active  Ship catalog tests  (E1–E2 | 2 episodes)",
-  ], "two near names in one state stay apart, most recently kept first; an exact wording rejoins its own lane over a newer loose match; a name matching two lanes opens one")
+    "  left the plan at E4 (active)  Ship catalog  (E1–E3 | 2 episodes)",
+    "  left the plan at E3 (active)  Ship catalog tests  (E1–E2 | 2 episodes)",
+  ], "two near names in one state stay apart, most recently kept first; an exact wording rejoins its own lane over a newer loose match; a name matching two lanes opens one, and the two it left say at which plan")
 })
 
 test("formatObjective lists an era's episodes newest first under their lane, unlaned ones last", () => {
@@ -102,7 +136,7 @@ test("formatObjective lists an era's episodes newest first under their lane, unl
     `Objective E1–E3 (3 episodes, ${formatSpan(1_000, 3_000)}): ${A}`,
     "Episodes newest first, each under the lane it was cut under; one episode's note: recall id=catalog E<n>.",
     "  pending  Report to the user  (no episode yet)",
-    "  active  Write the release notes for npm  (E1–E2 | 2 episodes)",
+    "  left the plan at E3 (active)  Write the release notes for npm  (E1–E2 | 2 episodes)",
     "    E2 — Beta",
     `    E1 — Alpha (${own})`,
     "  under no lane: 1 episode",

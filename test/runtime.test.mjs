@@ -11,7 +11,7 @@ import { THERMOSTAT_VERSION } from "../src/thermostat.ts"
 import { memoryRpc } from "../src/memory-rpc.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { createController, install } from "../src/runtime.ts"
-import { carriedNote } from "../src/memory.ts"
+import { BUILD, carriedNote } from "../src/memory.ts"
 import { createProjectStore, createStore } from "../src/store.ts"
 
 // Node's dependency-free tests replace only Plugin.define, whose v2.3.2 implementation
@@ -203,9 +203,10 @@ test("compaction archives every original before generation and recall retrieves 
   assert.ok(h.state.prompts[0].startsWith(WORKING_PROMPT))
   assert.match(compact.result.summary, /^## Current working state/)
   assert.match(compact.result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\.\n\nOlder episodes and exact evidence: recall id=catalog; search: recall\(query\)\.$/, "the handoff carries the author's conclusions, then one pointer to everything older")
-  assert.deepEqual(compact.result.metadata, { keepID: null, nextdcp: { version: 2, author: "compactor" } }, "no verbatim host tail duplicates the working state")
+  assert.deepEqual(compact.result.metadata, { keepID: null, nextdcp: { version: 2, build: BUILD, author: "compactor" } }, "no verbatim host tail duplicates the working state")
   assert.equal(compact.result.native, undefined)
   assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "a1"])
+  assert.equal((await h.store.getCheckpoint("c1")).build, BUILD, "the record names the build that wrote it, as its row does")
 
   h.state.rows = [completed("c1", compact.result), user("live", "currentcontextneedle")]
   assert.match(await h.controller.recall("s", { id: "E1" }), /exact user wording with archiveneedle/)
@@ -369,7 +370,7 @@ test("a long session reads as objectives over lanes over episodes; a drill line 
   h.state.rows = [...done, user("u5", "still working"), running("c5")]
 
   const compact = await h.controller.recall("s", { id: "catalog" })
-  assert.match(compact, /\nObjective E4 \(1 episode[^)]*\): Ship the Debian installer to the board\n  pending  Package the installer  \(no episode yet\)\n  under no lane: 1 episode\n  episodes: recall id=catalog objective E4\n\nObjective E1–E3 \(3 episodes[^)]*\): Ship the catalog hierarchy\n  active  Report to the user  \(E3 \| 1 episode\)\n  done  Write the release notes  \(E1–E2 \| 2 episodes\)\n  episodes: recall id=catalog objective E3$/m,
+  assert.match(compact, /\nObjective E4 \(1 episode[^)]*\): Ship the Debian installer to the board\n  pending  Package the installer  \(no episode yet\)\n  under no lane: 1 episode\n  episodes: recall id=catalog objective E4\n\nObjective E1–E3 \(3 episodes[^)]*\): Ship the catalog hierarchy\n  open when the objective ended \(active\)  Report to the user  \(E3 \| 1 episode\)\n  done  Write the release notes  \(E1–E2 \| 2 episodes\)\n  episodes: recall id=catalog objective E3$/m,
     "newest era first over a blank line: the goal as first stated, one line per lane with its latest status and the episodes it took")
   for (const id of ["E1", "E2", "E3"]) {
     const era = await h.controller.recall("s", { id: `catalog objective ${id}` })
@@ -662,6 +663,7 @@ test("first use of an existing fork imports its inherited checkpoint without rep
   const store = createStore(h.storage, "existing-child")
   const adopted = await store.getCheckpoint("child-native")
   assert.equal(adopted.parent, "copied-cp")
+  assert.equal(adopted.build, BUILD, "an adopted native cut names the build that adopted it")
   assert.equal(adopted.episode.id, "E2")
   assert.equal(adopted.episode.summary, "child's own summary")
   assert.match(String(h.storage.values.get("sessions/existing-child/model/warning") ?? ""), /without a nextdcp handoff/,
@@ -882,15 +884,15 @@ test("a cut a stateless model generated names that model in the row and on the r
   addCheap(stateless)
   await saveModel(stateless, { mode: "specific", model: cheap })
   const generated = await compactRows(stateless, [user("u1", "some words"), running("c1")])
-  assert.deepEqual(generated.metadata, { keepID: null, nextdcp: { version: 2, author: "compactor", model: label } })
+  assert.deepEqual(generated.metadata, { keepID: null, nextdcp: { version: 2, build: BUILD, author: "compactor", model: label } })
   assert.equal((await stateless.store.getCheckpoint("c1")).generator, label)
   const inline = await compactRows(harness(), [user("u1", "some words"), running("c1")])
-  assert.deepEqual(inline.metadata, { keepID: null, nextdcp: { version: 2, author: "compactor" } })
+  assert.deepEqual(inline.metadata, { keepID: null, nextdcp: { version: 2, build: BUILD, author: "compactor" } })
   const authored = harness({ idle: false, budget: false })
   authored.state.rows = [user("u1", "some words")]
   assert.match((await publishCheckpoint(authored, edit({ objective: "Continue current work" }))).output, /Prepared:/)
   const main = await compactRows(authored, [...authored.state.rows, running("c1")])
-  assert.deepEqual(main.metadata, { keepID: null, nextdcp: { version: 2, author: "main" } })
+  assert.deepEqual(main.metadata, { keepID: null, nextdcp: { version: 2, build: BUILD, author: "main" } })
   assert.equal((await authored.store.getCheckpoint("c1")).generator, undefined)
 })
 
@@ -2520,7 +2522,7 @@ test("a first seed may carry only the objective; an untitled note is named and a
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c1", cut)]
   const noteless = await publishCheckpoint(h, { working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "second", id: "second-cut" })
-  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then up to 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
+  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
   const resent = await publishCheckpoint(h, { archive: "Title: Release verified\nTests pass; the tag is not pushed yet.", working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "third", id: "third-cut" })
   assert.match(resent.output, /^Prepared:.*Validated working-state edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/, "the re-send stages over nothing: the refusal left no earlier staging")
   await compactRows(h, [...h.state.rows, running("c2")])
@@ -2550,6 +2552,23 @@ test("direct edits preserve standing constraints and retire only quotes from the
   assert.deepEqual(saved.retiredConstraints, [{ constraint: "Preserve the exact request.", quote, messageID: "new-user" }])
   assert.equal(saved.author, "main")
   assert.equal(h.state.prompts.length, 1)
+})
+
+test("an authored note at twice the 150-word target is told its word count; nothing is refused", async () => {
+  // The target is said as one; from twice on, the count is a fact in the result, where
+  // the author can cut the note and re-stage in the same step. The count is of the
+  // body past the Title line — the text the next context shows.
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  const title = "Title: A title of seven words here now"
+  const lean = { archive: `${title}\n${"word ".repeat(299).trim()}`, working: { objective: "Continue current work" } }
+  assert.doesNotMatch((await publishCheckpoint(h, lean)).output, /Archive note:/, "one word under the line carries no count")
+  const wide = { archive: `${title}\n${"word ".repeat(300).trim()}`, working: {} }
+  const { output } = await publishCheckpoint(h, wide, true, { ...toolContext, messageID: "second", id: "second-cut" })
+  assert.match(output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 0 next, 0 constraints, ~\d+ tokens\. Archive note: 300 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step\. Continue with your next tool call/)
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal((await h.store.getCheckpoint("c1")).episode.summary, wide.archive, "the note is kept whole — a count, never a cut")
+  assert.equal(cut.metadata.nextdcp.author, "main")
 })
 
 test("new or changed evidence at the actual cut regenerates instead of committing a stale main edit", async () => {
