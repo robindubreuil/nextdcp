@@ -91,7 +91,7 @@ export function evidenceTokens(rows: readonly Row[]): number {
  *  complete-request meter. */
 export function retainedTokens(rows: readonly Row[]): number {
   const index = rows.findLastIndex((row) => row.type === "compaction" && row.status === "completed")
-  const checkpoint = rows[index] as (Row & { readonly metadata?: unknown }) | undefined
+  const checkpoint = rows[index]
   const metadata = object(checkpoint?.metadata) ? checkpoint.metadata : {}
   const summary = typeof checkpoint?.summary === "string" ? tokens(checkpoint.summary) : 0
   const recent = typeof metadata.recent === "string" ? tokens(metadata.recent) : 0

@@ -1,7 +1,8 @@
 import { asRule, episodeNote, foldKey, renderWorking, type Retirement, type Rule, type WorkingMemory } from "./working.ts"
 import type { UserSource } from "./user-sources.ts"
 
-export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number } }
+/** The fields a stored row is read through; `metadata` is the host's, uninterpreted. */
+export type Row = { readonly id: string; readonly type: string; readonly status?: string; readonly summary?: string; readonly content?: readonly unknown[]; readonly time?: { readonly created?: number }; readonly metadata?: unknown }
 export type Episode = {
   readonly id: string
   readonly summary: string
@@ -48,18 +49,28 @@ export function planCut(rows: readonly Row[], checkpoint?: string): { checkpoint
   return { checkpoint: rows[end].id, parent: start < 0 ? null : rows[start].id, rowIDs: rows.slice(start + 1, end).map((row) => row.id) }
 }
 
+/** The stable half of a working state as a native cut continues it: objective, lanes,
+ *  constraints and references. State and next start empty — the native summary is
+ *  authoritative and carries the conclusions; a stale "patch mode is active" or
+ *  "run the suite" must not resume as if nothing had been cut. */
+const carried = (parent: WorkingMemory): WorkingMemory => ({ ...parent, state: [], next: [] })
+export const carriedNote = (id: string): string => `Native compaction ran without a nextdcp handoff; the working state is carried over from ${id}.`
+
 /** A pending record preserves the old chain and archive boundary if generation fell back to native. */
-export function adoptNative(row: Row, episodeID: string, pending?: Pending, inherited?: Pick<Checkpoint, "working" | "constraints">, users: readonly UserSource[] = []): Checkpoint {
+export function adoptNative(row: Row, episodeID: string, pending?: Pending, inherited?: Pick<Checkpoint, "episode" | "working" | "constraints" | "retiredConstraints">, users: readonly UserSource[] = []): Checkpoint {
   if (row.type !== "compaction" || row.status !== "completed" || typeof row.summary !== "string") throw new Error("Not a completed native checkpoint")
   if (pending && pending.id !== row.id) throw new Error("Pending checkpoint does not match")
   return {
     id: row.id,
     parent: pending?.parent ?? null,
     episode: { id: episodeID, summary: row.summary, rowIDs: pending?.rowIDs ?? [], native: true, ...(!pending?.archived ? { gap: true } : {}) },
-    // The summary is authoritative now. Do not patch stale objective/state/next.
-    // Standing constraints survive independently until new user evidence retires them.
-    ...((inherited?.working?.constraints ?? inherited?.constraints)?.length
-      ? { constraints: inherited?.working?.constraints ?? inherited?.constraints } : {}),
+    // The summary is authoritative now. The working state continues as the parent's
+    // stable half; a parent without one leaves its standing rules behind, which
+    // survive until new user evidence retires them.
+    ...(inherited?.working
+      ? { working: carried(inherited.working), note: carriedNote(inherited.episode.id) }
+      : inherited?.constraints?.length ? { constraints: inherited.constraints } : {}),
+    ...(inherited?.retiredConstraints?.length ? { retiredConstraints: inherited.retiredConstraints } : {}),
     users,
   }
 }
@@ -88,14 +99,27 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
     episodes.push(record.episode)
   }
   const latest = current === null ? undefined : records.get(current)
+  // A native record saved before a cut kept its parent's stable half holds no working
+  // state of its own. It is completed in memory from the nearest ancestor that holds
+  // one, as a cut now adopts it: nothing is written, and every read path stays read-only.
+  let near: WorkingMemory | undefined, origin = "", working = latest?.working, note = latest?.note
+  for (const record of lineage) {
+    if (record.working) { near = record.working; origin = record.episode.id }
+    else if (record.episode.native && near) {
+      // Records older than formulations hold bare rule texts where a state holds rules.
+      near = { ...carried(near), ...(record.constraints ? { constraints: record.constraints as readonly Rule[] } : {}) }
+      if (record === latest) { working = near; note ??= carriedNote(origin) }
+    } else near = undefined
+  }
   // A record's list is cumulative and replaces what came before it — a restore writes the rule out of
   // the list it is in, even when that leaves the list empty — and a record without one inherits.
   let retired: Retirement[] = []
   for (const record of lineage) if (record.retiredConstraints !== undefined) retired = record.retiredConstraints.slice()
   const uniqueRetired = new Map<string, Retirement>()
   for (const one of retired) { const key = foldKey(one.constraint); uniqueRetired.delete(key); uniqueRetired.set(key, one) }
-  return { episodes, catalog, working: latest?.episode.native ? undefined : latest?.working,
-    constraints: latest?.working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id, note: latest?.note,
+  return { episodes, catalog, working, /** The active checkpoint is a native cut: its summary is the host's, not a handoff. */
+    native: latest?.episode.native === true,
+    constraints: working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id, note,
     /** The rules still retired at the current checkpoint, from the whole lineage, each once. */
     retired: [...uniqueRetired.values()],
     /** The chain's user sources, oldest first; complete only when every record brought its own. */
@@ -107,8 +131,9 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
  *  stores and the one re-rendered from records alone share this composition. */
 export const noted = (summary: string, note?: string): string => note ? `${summary}\n\nLast cut: ${note}` : summary
 
-/** Only the latest working state is visible, carrying the last cut's conclusions;
- *  without one, adopted native summaries render as the bounded episode chain. */
+/** Only the latest working state is visible, carrying the last cut's conclusions — a
+ *  native cut's summary body over the stable half it continues; without one, adopted
+ *  native summaries render as the bounded episode chain. */
 export function renderHandoff(memory: ReturnType<typeof resolveMemory>): string {
   const gap = [...memory.catalog.values()].some((episode) => episode.gap)
   if (!memory.working || !memory.through) {
@@ -116,6 +141,13 @@ export function renderHandoff(memory: ReturnType<typeof resolveMemory>): string 
     return constraints + renderMemory(memory.episodes)
   }
   return noted(renderWorking(memory.working, memory.through, gap, episodeNote(memory.catalog.get(memory.through)?.summary ?? "").body), memory.note)
+}
+
+/** The stable half a native cut continues — objective, lanes, constraints, references,
+ *  no conclusions: the native summary in the context carries those. Empty without one. */
+export const renderCarried = (memory: ReturnType<typeof resolveMemory>): string => {
+  if (!memory.native || !memory.working || !memory.through) return ""
+  return renderWorking(carried(memory.working), memory.through, [...memory.catalog.values()].some((episode) => episode.gap))
 }
 
 /** Without a working state the episode chain stands in for it, bounded the same way:

@@ -45,6 +45,13 @@ export const CHECKPOINT_NOW_DESCRIPTION = `Stage a checkpoint as the ONLY tool i
 {} lets the compactor write the state; it already has the conversation and prior state, no recap needed. Authoring it yourself is cheapest and keeps your reasoning across the cut: archive first (required), then only changed fields; omissions carry forward, lists replace. A later call in the same round re-stages on top of the earlier edit. Standing rules persist, reworded or not: send only new ones, or a merge through replaces; unproven entries are dropped and reported.
 Keep only what the next decision needs, ideally under ~1k tokens (soft: never truncate essentials): no history, finished work, re-injected instructions, or detail that files or recall restore. Admission is not completion: Prepared means staged, not committed.`
 
+/** Appended last on every build over a native cut, which kept the host's summary
+ *  but none of the working state. Request-scoped: never a system part, which would
+ *  rewrite the cached prefix, and never counted toward the gate's capacity test. */
+export const carriedNotice = (state: string) =>
+  `[Working state carried over a native cut — automated notice, not a user message; keep working, no acknowledgement needed]
+${state}`
+
 /** Sent once when the turn ends right after a staged checkpoint whose state still
  *  lists next steps or an open lane: the model stopped by accident, and the staged
  *  cut lands only through its next tool call. A synthetic message, never a user's

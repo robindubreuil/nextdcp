@@ -2,8 +2,8 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionCompaction, SessionContext, SessionIdle, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
-import { adoptNative, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
-import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
+import { adoptNative, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
+import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
@@ -124,11 +124,19 @@ type SessionState = {
   decision?: MemoryDecision
   cut?: { id: string; reason: string; author?: Checkpoint["author"] }
   lastCut?: MemoryDecision
+  /** The tail notice's text for the active checkpoint — the stable half a native cut
+   *  continues, empty for a plugin's checkpoint or a native record without one. */
+  carried?: { readonly checkpoint: string; readonly text: string }
 }
 const sameRound = (round: Round | undefined, info: { time?: { busy?: number; idle?: number } }): boolean =>
   round !== undefined && round.busy === info.time?.busy && round.idle === info.time?.idle
 const activeCheckpoint = (rows: readonly Row[]) => rows.findLast((row) => row.type === "compaction" && row.status === "completed")?.id ?? null
 const running = (rows: readonly Row[]) => rows.some((row) => row.type === "compaction" && row.status === "running")
+/** A compaction row the host completed without this plugin's handoff: a native cut. */
+const nativeRow = (row: Row | undefined) => {
+  const metadata = object(row?.metadata) ? row.metadata : {}
+  return row !== undefined && !(object(metadata.nextdcp) && metadata.nextdcp.version === 2)
+}
 const GUARD_TIMEOUT = 3 * 60_000
 const TRANSCRIPT_CACHE_CHARS = 8_000_000
 const INDEX_CACHE_CHARS = 8_000_000
@@ -452,7 +460,8 @@ export function createController(context: Plugin.Context) {
       entry.live = automatic && sizes ? { checkpoint, model: entry.request.model, overhead } : undefined
       // Our own notices count toward capacity too. Optional guidance is omitted
       // when it won't fit; a required gate notice yields to capacity recovery.
-      const appendNotice = (text: string, required = false): boolean => {
+      // A tail notice never rides the system part, whatever the notice option says.
+      const appendNotice = (text: string, required = false, tail = false): boolean => {
         const notice = tokens(text) * scale, request = entry.request!
         if (request.total + notice > ceiling) {
           if (required) {
@@ -462,93 +471,107 @@ export function createController(context: Plugin.Context) {
           }
           return false
         }
-        if (noticeInSystem) event.system.push({ type: "text", text })
+        const system = noticeInSystem && !tail
+        if (system) event.system.push({ type: "text", text })
         else messages.push({ role: "user", content: [{ type: "text", text } as Part] })
-        entry.request = { ...request, total: request.total + notice, ...(noticeInSystem ? { system: request.system + notice } : { messages: request.messages + notice }) }
+        entry.request = { ...request, total: request.total + notice, ...(system ? { system: request.system + notice } : { messages: request.messages + notice }) }
         return true
       }
-      if (info.revert) { decide(entry, "held", "A staged revert is active."); return }
-      if (running(rows)) { decide(entry, "held", "A compaction is already running."); return }
-      if (projected > ceiling && growth > 0) {
-        entry.gate = entry.deferral = undefined
-        gateStat(event.sessionID, "capacity")
-        void requestCompact(event.sessionID, checkpoint, growth, "Complete request exceeds safe input capacity.")
-        return
-      }
-      if (budget <= 0) {
-        decide(entry, "held", "Auto budget is unavailable because the model window is unknown.")
-        return log("budget trigger is disabled; the model window is unknown and options.budget is not set", undefined)
-      }
-      if (budget === Infinity) { decide(entry, "held", "Soft budget scheduling is disabled."); return }
-      // A large unchanged native tail/summary cannot be improved by another cut
-      // with no new durable rows; reasoning counts as such a row on replaying hosts.
-      if (growth <= 0) { decide(entry, "held", "No new durable growth; unchanged summary/tail is not re-compacted."); return }
-      if (measured <= budget) {
-        // Fresh evidence may have bought room on this very build: a gate whose
-        // crossing no longer exists must not be repaid at idle or failure.
-        entry.gate = undefined
-        // Optional guidance rides the tail only: a system part would rewrite the
-        // cached prefix of the whole request for a suggestion.
-        const seen = pause(cycleRows)
-        const reminder = automatic && !noticeInSystem && info.time?.busy !== undefined && entry.guard === undefined && (entry.cooldownUntil ?? 0) <= Date.now()
-          ? reminderFor({ checkpoint, pause: { ...seen, unseen: seen.unseen * scale }, growth, baseline, request: projected, ceiling }, entry.reminder) : undefined
-        if (reminder && appendNotice(checkpointReminder(growth, reminder.kind === "boundary" && measured >= budget * NEAR_SHARE ? budget : undefined,
-            reminder.kind === "capacity" ? { total: projected, ceiling } : undefined))) {
-          entry.reminder = reminder
-          decide(entry, "reminded", reminder.kind === "capacity" ? "The complete request nears safe capacity; one checkpoint warning, no cut queued."
-            : "The model paused after substantial work; one spaced checkpoint suggestion, no cut queued.")
+      // A native cut kept the host's summary and none of the working state: every
+      // build that proceeds to evaluation carries its stable half as the last tail
+      // message — never a system part (the cached prefix), never while a cut or a
+      // revert is pending, and after every gate decision, so it counts toward none.
+      let proceeding = true
+      try {
+        if (info.revert) { proceeding = false; decide(entry, "held", "A staged revert is active."); return }
+        if (running(rows)) { proceeding = false; decide(entry, "held", "A compaction is already running."); return }
+        if (projected > ceiling && growth > 0) {
+          proceeding = false
+          entry.gate = entry.deferral = undefined
+          gateStat(event.sessionID, "capacity")
+          void requestCompact(event.sessionID, checkpoint, growth, "Complete request exceeds safe input capacity.")
           return
         }
-        decide(entry, "held", !automatic ? "New durable growth is within the soft budget."
-          : live.allowance > 0 ? "Fresh tool evidence has temporary working room; the complete request fits capacity."
-          : "Retained conversation is within the overdue-checkpoint safeguard.")
-        return
-      }
-      if (entry.deferral?.approved && sameRound(entry.deferral, info)) { decide(entry, "held", "The automatic rate-spike hold still covers this round."); return }
-      const current = state(event.sessionID)
-      if (current.gate) {
-        const gate = current.gate
-        current.gate = undefined
-        // Build N+1 closes the gate it opened; a gate from another round or boundary is
-        // stale and falls through to a fresh crossing. A held gate stays open so the
-        // grant's idempotent re-affirmation keeps its round.
-        if (sameRound(gate, info) && gate.checkpoint === checkpoint) {
-          gateStat(event.sessionID, "continued")
-          return void requestCompact(event.sessionID, checkpoint, growth, "The budget gate's evaluation step ended.")
+        if (budget <= 0) {
+          decide(entry, "held", "Auto budget is unavailable because the model window is unknown.")
+          return log("budget trigger is disabled; the model window is unknown and options.budget is not set", undefined)
         }
-      }
-      // Explicit growth-budget compatibility only: recent turns are growing at multiples of the learned
-      // rate — bulk reads and dumps, not conversation — so a cut here would shred
-      // work recall cannot reassemble cheaply. Hold this round's compaction the way
-      // a granted deferral did, automatically and for one round. The complete request
-      // capacity check above has already established room for this build.
-      if (!automatic && info.time?.busy !== undefined && !sameRound(current.deferral, info) &&
-          thermostat?.entry && thermostat.entry.growth > 0) {
-        const recent = recentDurable(rows, RECENT_TURNS)
-        if (recent.turns > 0 && (recent.tokens * scale) / recent.turns >= SPIKE * thermostat.entry.growth) {
-          current.deferral = { busy: info.time.busy, idle: info.time.idle, approved: true }
-          decide(current, "held", "Recent durable growth is at least twice the learned rate; this round still fits capacity.")
-          gateStat(event.sessionID, "spikeHeld")
+        if (budget === Infinity) { decide(entry, "held", "Soft budget scheduling is disabled."); return }
+        // A large unchanged native tail/summary cannot be improved by another cut
+        // with no new durable rows; reasoning counts as such a row on replaying hosts.
+        if (growth <= 0) { decide(entry, "held", "No new durable growth; unchanged summary/tail is not re-compacted."); return }
+        if (measured <= budget) {
+          // Fresh evidence may have bought room on this very build: a gate whose
+          // crossing no longer exists must not be repaid at idle or failure.
+          entry.gate = undefined
+          // Optional guidance rides the tail only: a system part would rewrite the
+          // cached prefix of the whole request for a suggestion.
+          const seen = pause(cycleRows)
+          const reminder = automatic && !noticeInSystem && info.time?.busy !== undefined && entry.guard === undefined && (entry.cooldownUntil ?? 0) <= Date.now()
+            ? reminderFor({ checkpoint, pause: { ...seen, unseen: seen.unseen * scale }, growth, baseline, request: projected, ceiling }, entry.reminder) : undefined
+          if (reminder && appendNotice(checkpointReminder(growth, reminder.kind === "boundary" && measured >= budget * NEAR_SHARE ? budget : undefined,
+              reminder.kind === "capacity" ? { total: projected, ceiling } : undefined))) {
+            entry.reminder = reminder
+            decide(entry, "reminded", reminder.kind === "capacity" ? "The complete request nears safe capacity; one checkpoint warning, no cut queued."
+              : "The model paused after substantial work; one spaced checkpoint suggestion, no cut queued.")
+            return
+          }
+          decide(entry, "held", !automatic ? "New durable growth is within the soft budget."
+            : live.allowance > 0 ? "Fresh tool evidence has temporary working room; the complete request fits capacity."
+            : "Retained conversation is within the overdue-checkpoint safeguard.")
           return
         }
+        if (entry.deferral?.approved && sameRound(entry.deferral, info)) { decide(entry, "held", "The automatic rate-spike hold still covers this round."); return }
+        const current = state(event.sessionID)
+        if (current.gate) {
+          const gate = current.gate
+          current.gate = undefined
+          // Build N+1 closes the gate it opened; a gate from another round or boundary is
+          // stale and falls through to a fresh crossing. A held gate stays open so the
+          // grant's idempotent re-affirmation keeps its round.
+          if (sameRound(gate, info) && gate.checkpoint === checkpoint) {
+            gateStat(event.sessionID, "continued")
+            return void requestCompact(event.sessionID, checkpoint, growth, "The budget gate's evaluation step ended.")
+          }
+        }
+        // Explicit growth-budget compatibility only: recent turns are growing at multiples of the learned
+        // rate — bulk reads and dumps, not conversation — so a cut here would shred
+        // work recall cannot reassemble cheaply. Hold this round's compaction the way
+        // a granted deferral did, automatically and for one round. The complete request
+        // capacity check above has already established room for this build.
+        if (!automatic && info.time?.busy !== undefined && !sameRound(current.deferral, info) &&
+            thermostat?.entry && thermostat.entry.growth > 0) {
+          const recent = recentDurable(rows, RECENT_TURNS)
+          if (recent.turns > 0 && (recent.tokens * scale) / recent.turns >= SPIKE * thermostat.entry.growth) {
+            current.deferral = { busy: info.time.busy, idle: info.time.idle, approved: true }
+            decide(current, "held", "Recent durable growth is at least twice the learned rate; this round still fits capacity.")
+            gateStat(event.sessionID, "spikeHeld")
+            return
+          }
+        }
+        // Arm the gate together with its notice. The notice rides the conversation tail
+        // — the most salient and the cheapest position: a request-scoped message touches
+        // no cached prefix, unlike a system part before the whole history.
+        // Explicit growth overrides may postpone during diagnosis. An overdue
+        // automatic safeguard gets its one evaluation step even after tool errors.
+        // This never bypasses capacity. The next build re-evaluates the latest result.
+        if (!automatic && recentToolFailure(rows)) { decide(entry, "held", "A recent tool failure postpones the soft cut during diagnosis."); return }
+        if (info.time?.busy !== undefined && current.guard === undefined && (current.cooldownUntil ?? 0) <= Date.now() && !sameRound(current.deferral, info)) {
+          if (!appendNotice(budgetGateNotice(measured, budget, window, automatic && thermostat !== undefined && shortCycles(thermostat.entry, thermostat.bounds),
+            automatic ? "retained" : "growth"), true)) { proceeding = false; return }
+          current.gate = { busy: info.time.busy, idle: info.time.idle, checkpoint, growth }
+          decide(current, "gate-open", automatic ? "A checkpoint is overdue under the adaptive safeguard; one evaluation step precedes compaction admission." : "One evaluation step precedes the soft cut; compaction is not yet admitted.")
+          gateStat(event.sessionID, "gates")
+          return
+        }
+        gateStat(event.sessionID, "silent")
+        void requestCompact(event.sessionID, checkpoint, growth, automatic ? "Retained conversation exceeds the overdue-checkpoint safeguard without an eligible gate." : "New durable growth exceeds the soft budget without an eligible gate.")
+      } finally {
+        if (proceeding && checkpoint !== null && nativeRow(rows.find((row) => row.id === checkpoint))) {
+          const text = await carriedText(event.sessionID, rows, checkpoint)
+          if (text) appendNotice(carriedNotice(text), false, true)
+        }
       }
-      // Arm the gate together with its notice. The notice rides the conversation tail
-      // — the most salient and the cheapest position: a request-scoped message touches
-      // no cached prefix, unlike a system part before the whole history.
-      // Explicit growth overrides may postpone during diagnosis. An overdue
-      // automatic safeguard gets its one evaluation step even after tool errors.
-      // This never bypasses capacity. The next build re-evaluates the latest result.
-      if (!automatic && recentToolFailure(rows)) { decide(entry, "held", "A recent tool failure postpones the soft cut during diagnosis."); return }
-      if (info.time?.busy !== undefined && current.guard === undefined && (current.cooldownUntil ?? 0) <= Date.now() && !sameRound(current.deferral, info)) {
-        if (!appendNotice(budgetGateNotice(measured, budget, window, automatic && thermostat !== undefined && shortCycles(thermostat.entry, thermostat.bounds),
-          automatic ? "retained" : "growth"), true)) return
-        current.gate = { busy: info.time.busy, idle: info.time.idle, checkpoint, growth }
-        decide(current, "gate-open", automatic ? "A checkpoint is overdue under the adaptive safeguard; one evaluation step precedes compaction admission." : "One evaluation step precedes the soft cut; compaction is not yet admitted.")
-        gateStat(event.sessionID, "gates")
-        return
-      }
-      gateStat(event.sessionID, "silent")
-      void requestCompact(event.sessionID, checkpoint, growth, automatic ? "Retained conversation exceeds the overdue-checkpoint safeguard without an eligible gate." : "New durable growth exceeds the soft budget without an eligible gate.")
     } catch (error) { log("context", error) }
   }
 
@@ -573,7 +596,7 @@ export function createController(context: Plugin.Context) {
     }
     const parent = boundary?.parent
     if (parent) await ensureCheckpoint(sessionID, parent, rows?.find((item) => item.id === parent), rows, seen, false)
-    // Native summaries invalidate patch state; only standing constraints carry over.
+    // The parent's stable half carries over; state and next start empty at the native summary.
     dropIndex(sessionID)
     const inherited = parent ? await store.getCheckpoint(parent) : undefined
     // The span's user sources ride with the record: a native cut evicts its rows from
@@ -602,6 +625,20 @@ export function createController(context: Plugin.Context) {
       await exclusive(keyFor(sessionID, "adopt"), () => ensureCheckpoint(sessionID, checkpoint, rows.find((row) => row.id === checkpoint), rows))
     }
     return resolveMemory(checkpoint, await store.chain(checkpoint))
+  }
+
+  /** The working state a native cut continues, as the tail notice's text: empty over a
+   *  plugin checkpoint or a native record holding none. One read per checkpoint id. A
+   *  failed read is not cached as none — the next build tries again, as a refused rule's
+   *  archive read does — so a transient failure costs one build, not the rest of the cut. */
+  const carriedText = async (sessionID: SessionID, rows: readonly Row[], checkpoint: string): Promise<string> => {
+    const entry = state(sessionID)
+    if (entry.carried?.checkpoint === checkpoint) return entry.carried.text
+    try {
+      const text = renderCarried(await memoryAt(sessionID, rows, checkpoint))
+      entry.carried = { checkpoint, text }
+      return text
+    } catch (error) { log("carried working state", error); return "" }
   }
 
   /** The archived rows a backfill holds minus those a checkpoint already recorded,
@@ -800,10 +837,15 @@ export function createController(context: Plugin.Context) {
       }
       for (let attempt = 0; !chosen && attempt < 2; attempt++) {
         // Inline generation already sees the checkpoint and user text. Only a
-        // stateless model needs the prior state copied into its prompt. Native
-        // fallback may have lost protected rules from its summary: supply those.
-        const prompt = workingPrompt(target ? { ...context, previous: existing.working ? { ...existing.working, constraints: ruleTexts(existing.working.constraints) } : renderHandoff(existing) }
-          : !existing.working && existing.constraints.length ? { ...context, constraints: ruleTexts(existing.constraints) } : context, failure)
+        // stateless model needs the prior state copied into its prompt; over a native
+        // cut it also needs the summary's conclusions, which a carried state lacks,
+        // while inline gets the state alone: the host's summary is in its context.
+        // Native fallback may have lost protected rules from its summary: supply those.
+        const state = existing.working ? { ...existing.working, constraints: ruleTexts(existing.working.constraints) } : undefined
+        const prompt = workingPrompt(target
+          ? { ...context, previous: state && !existing.native ? state : renderHandoff(existing) }
+          : state ? existing.native ? { ...context, previous: state } : context
+          : existing.constraints.length ? { ...context, constraints: ruleTexts(existing.constraints) } : context, failure)
         const generator = target ? modelLabel(target) : undefined
         try {
           await lifecycle.assertOpen(event.sessionID)
@@ -1429,7 +1471,7 @@ export function createController(context: Plugin.Context) {
     const latestCut = rows.findLast((row) => row.type === "compaction" && (row.status === "completed" || row.status === "failed"))
     const usage = latestProviderUsage(rows)
     return { sessionID, at: Date.now(),
-      ...(checkpoint ? { checkpoint: { id: checkpoint, ...(saved ? { episode: saved.episode.id, ...(saved.author ? { author: saved.author } : {}) } : {}), native: saved?.episode.native ?? !(object(metadata.nextdcp) && metadata.nextdcp.version === 2) } } : {}),
+      ...(checkpoint ? { checkpoint: { id: checkpoint, ...(saved ? { episode: saved.episode.id, ...(saved.author ? { author: saved.author } : {}) } : {}), native: saved?.episode.native ?? nativeRow(current as Row | undefined) } } : {}),
       summary: { chars: summary.length, tokens: tokens(summary) * scale }, recent: { chars: recent.length, tokens: tokens(recent) * scale },
       growth: { rows: cycle.length, tokens: growth }, retained: retainedTokens(rows) * scale, scale,
       budgetMode: budgetOption === Infinity ? "disabled" : budgetOption > 0 ? "explicit" : thermostat ? "auto" : "unknown",

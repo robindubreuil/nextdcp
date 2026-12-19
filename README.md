@@ -692,7 +692,7 @@ from recent completed requests; without such usage the raw estimate applies.
 |---|---:|---|
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
-| `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
+| `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
 | `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the repair; above the ~1000 target it commits whole, noted in the tool result, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless. |
 
@@ -864,9 +864,19 @@ and backups accordingly.
   to native; native compaction takes over only when no valid handoff was produced,
   and is a reported exception to the plugin's memory budget, not a secretly
   successful bounded checkpoint.
-- A native textual fallback invalidates stale structured state. The next full
-  regeneration receives that native summary and still-active standing constraints,
-  rather than patching the pre-fallback state as if nothing happened.
+- A native textual fallback keeps the **stable half** of the working state — the
+  objective, lanes, standing constraints and references — and empties `state` and
+  `next`: its summary is authoritative for the conclusions, and a stale "run the
+  suite" must not resume as if nothing had been cut. While that cut is the active
+  checkpoint, every build appends the stable half as one request-scoped tail
+  notice, framed as automated and needing no acknowledgement. It never rides the
+  system part (whatever `notice` says), never appears while a compaction runs or a
+  revert is staged, is appended after every gate decision so it counts toward
+  none, and is skipped without consequence when it alone would not fit safe
+  capacity. The text is read once per checkpoint (a failed read is tried again on
+  the next build); the next full regeneration
+  receives that native summary and the carried state rather than patching the
+  pre-fallback conclusions.
 - Standing rules survive accidental model omission. One leaves through explicit
   new-user withdrawal or misattribution correction with a verbatim quote — the
   validator pins it to the exact source span and records its source row — or by a
@@ -895,8 +905,8 @@ and backups accordingly.
   / "rerun the login test") forks it, and a renamed lane sharing too little with
   its former name opens a new one. A merge is reported (`Lanes merged by name:
   …`); a fork shows only as a new lane, and a main-authored edit undoes either.
-  A native fallback loses the lanes with the rest of the structured state, and
-  the next state starts without a plan.
+  A native fallback keeps the lanes and the objective — the plan survives the
+  cut — while `state` and `next` start empty.
 - An opaque provider-native checkpoint with no textual summary stays under
   native control rather than being replaced. Episode-based recall, archive
   search, and later custom episodes may be unavailable on that chain; an

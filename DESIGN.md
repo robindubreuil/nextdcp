@@ -130,12 +130,24 @@ only the active checkpoint's ancestry, so a revert selects the matching working
 state and catalog. Previously archived branch originals are not erased by revert.
 
 A structured prior state is the base every later handoff continues: omitted
-fields carry forward from it. A **native textual checkpoint invalidates stale
-structured objective/lanes/state/next**: its summary is authoritative, and the next
-regeneration receives it rather than continuing pre-fallback state. The lanes
-leave with the rest — a native fallback has no plan to carry — so the next state
-opens without one until its author writes it.
-Still-active standing constraints travel separately across that transition.
+fields carry forward from it. A **native textual checkpoint keeps the stable half
+of that state** — objective, lanes, standing constraints, references and
+retirements — and empties `state` and `next`: its summary is authoritative for the
+conclusions, and a stale "patch mode is active" must not resume as if nothing had
+been cut. A saved native record holding no working state (records from before
+0.34) is completed in memory from the nearest ancestor that holds one; nothing
+is rewritten. A native record without a parent keeps the constraints-only fallback.
+
+While such a cut is the active checkpoint, every build that proceeds to
+evaluation appends the stable half as the **last tail message** — never a system
+part, which would rewrite the cached prefix; never while a compaction runs or a
+revert is staged; after every gate decision, so it counts toward none of their
+capacity tests; skipped without consequence when it alone would not fit under the
+ceiling. Framed as an automated notice that needs no acknowledgement, it carries
+no `state` or `next`: the native summary in the context holds the conclusions. Its
+text is read once per checkpoint id and cached in the session state; a failed read
+is not cached as none — the next build tries again, so a transient storage failure
+costs one build, not the rest of the cut.
 
 Adoption uses the saved pending boundary when available. Without an archived cut,
 the native episode explicitly reports the missing originals. An opaque provider

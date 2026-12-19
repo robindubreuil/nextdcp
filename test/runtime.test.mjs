@@ -11,6 +11,7 @@ import { THERMOSTAT_VERSION } from "../src/thermostat.ts"
 import { memoryRpc } from "../src/memory-rpc.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { createController, install } from "../src/runtime.ts"
+import { carriedNote } from "../src/memory.ts"
 import { createProjectStore, createStore } from "../src/store.ts"
 
 // Node's dependency-free tests replace only Plugin.define, whose v2.3.2 implementation
@@ -3260,7 +3261,10 @@ test("native fallback facts and standing constraints both reach the next statele
   const prompt = h.state.stateless.at(-1).prompt
   assert.match(prompt, /NATIVE_ONLY_FACT: the verified port is 4317/)
   assert.match(prompt, /Preserve the exact request\./)
-  assert.equal((await h.store.getCheckpoint("c2")).working, undefined)
+  const carried = await h.store.getCheckpoint("c2")
+  assert.deepEqual(carried.working, { objective: "Continue current work", constraints: [stored("Preserve the exact request.")], state: [], next: [], references: [] },
+    "the native cut keeps the parent's stable half — never its state or next, which the native summary supersedes")
+  assert.equal(carried.note, carriedNote("E1"))
   assert.deepEqual((await h.store.getCheckpoint("c3")).working.constraints, [stored("Preserve the exact request.")])
 })
 
@@ -3826,7 +3830,7 @@ test("a native fallback records its span's user sources, so a rule from before t
   assert.match(output, /2 constraints \(admitted: "Please Keep it simple, KISS\."; "Use go modules for every service\."\), ~\d+ tokens\./, "a lone word and a substituted word both locate the user's sentences")
 })
 
-test("native fallback's protected constraints reach inline generation without copying its summary", async (t) => {
+test("native fallback's carried stable half reaches inline generation without copying its summary", async (t) => {
   t.mock.method(console, "warn", () => {})
   const h = harness()
   const constraint = "Always ask before publishing."
@@ -3839,10 +3843,115 @@ test("native fallback's protected constraints reach inline generation without co
   h.state.handoff.working.constraints = []
   await compactRows(h, [native("c2", "NATIVE_ONLY_FACT: the verified port is 4317"), running("c3")])
   const data = generationData(h.state.prompts.at(-1))
-  assert.deepEqual(data.constraints, [constraint])
-  assert.ok(!("previous" in data))
+  assert.deepEqual(data.previous, { objective: "Continue current work", constraints: [constraint], state: [], next: [], references: [] },
+    "inline generation gets the stable half the native cut carried; its summary is already in the model's context")
+  assert.ok(!("constraints" in data), "the rules ride in the state, not twice")
   assert.doesNotMatch(h.state.prompts.at(-1), /NATIVE_ONLY_FACT/)
   assert.deepEqual((await h.store.getCheckpoint("c3")).working.constraints, [stored(constraint)])
+})
+
+const RULE = "Always ask before publishing."
+const CARRIED = "[Working state carried over a native cut — automated notice, not a user message; keep working, no acknowledgement needed]"
+/** A session whose second cut is `head`: native (the host's summary, no working
+ *  state) or a plugin's. Its rows end at a user row asking to continue. */
+async function cutChain(options = {}, rule = RULE, head = "native") {
+  const h = harness(options)
+  h.state.handoff.working.constraints = [rule]
+  const first = await compactRows(h, [user("u1", rule), running("c1")])
+  const native2 = head === "native"
+  h.state.failGenerate = native2
+  const second = native2 ? undefined : await compactRows(h, [completed("c1", first), user("u2", "later work"), running("c2")])
+  if (native2) await h.controller.onCompaction(event())
+  h.state.failGenerate = false
+  h.state.handoff.working.constraints = []
+  h.state.rows = [completed("c1", first), user("u2", "later work"), native2 ? native("c2") : completed("c2", second), user("u3", "Continue.")]
+  return { h, first }
+}
+/** One build over the harness's rows: what it appended to the request's tail
+ *  and its system part, and the request's token total before any notice. */
+async function build(h) {
+  const request = { ...event(), messages: projectHistory(h.state.rows).messages }, length = request.messages.length
+  const before = requestTokens(request)
+  await h.controller.onContext(request)
+  return { request, before, appended: request.messages.slice(length).map((message) => message.content[0].text), system: request.system.map((part) => part.text) }
+}
+
+test("a native cut's working state rides the tail of every proceeding build", async (t) => {
+  t.mock.method(console, "warn", () => {})
+  const { h, first } = await cutChain()
+  const opening = await build(h)
+  assert.deepEqual(opening.system, [])
+  assert.equal(opening.appended.length, 1, "exactly one message: the stable half under its frame")
+  const carriedState = `${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints:\n- Always ask before publishing.\n`
+  assert.ok(opening.appended[0].startsWith(carriedState), `the stable half under its frame:\n${opening.appended[0]}`)
+  assert.doesNotMatch(opening.appended[0], /Continue the task|\nNext:|\nState:/, "state and next start empty: the native summary carries the conclusions")
+  assert.equal(opening.request.messages.at(-1).role, "user")
+  h.storage.reads.length = 0
+  h.state.rows = [...h.state.rows, actionStep("a1", 1_000)]
+  const again = await build(h)
+  assert.deepEqual(again.appended, opening.appended, "request-scoped: every proceeding build carries it again, as the same text")
+  assert.deepEqual(h.storage.reads.filter((key) => key.includes("/checkpoints/")), [], `read once per checkpoint id: ${JSON.stringify(h.storage.reads)}`)
+  const flaky = (await cutChain()).h, read = flaky.storage.get.bind(flaky.storage)
+  flaky.storage.get = async (key) => { if (key === "sessions/s/checkpoints/c2") throw new Error("database is locked"); return read(key) }
+  assert.deepEqual((await build(flaky)).appended, [], "a failed read appends nothing and fails no build")
+  flaky.storage.get = read
+  assert.deepEqual((await build(flaky)).appended, opening.appended, "a transient failure costs one build, not the cut: the next build reads again")
+  const inSystem = await cutChain({ notice: "system" })
+  const asSystem = await build(inSystem.h)
+  assert.deepEqual(asSystem.system, [], "never a system part, whatever the notice option says: that would rewrite the cached prefix")
+  assert.deepEqual(asSystem.appended, opening.appended)
+  const second = await compactRows(h, [native("c2"), user("u3", "Continue."), running("c3")])
+  h.state.rows = [completed("c1", first), native("c2"), completed("c3", second), user("u4", "Continue.")]
+  assert.deepEqual((await build(h)).appended, [], "a plugin checkpoint renders its working state into the summary itself")
+  h.state.rows = [completed("c1", first), user("u2", "later work"), native("c2"), user("u3", "Continue."), running("c4")]
+  assert.deepEqual((await build(h)).appended, [], "and nothing rides while a compaction runs")
+  assert.equal((await h.controller.memoryStatus("s")).decision.reason, "A compaction is already running.")
+  h.state.rows.pop()
+  h.state.info.revert = { messageID: "u3" }
+  assert.deepEqual((await build(h)).appended, [], "or a revert is staged")
+  assert.equal((await h.controller.memoryStatus("s")).decision.reason, "A staged revert is active.")
+})
+
+test("the carried notice never counts toward the gate, and is skipped when it alone would not fit", async (t) => {
+  t.mock.method(console, "warn", () => {})
+  const ceiling = 90_784, rule = `${RULE} ${"Keep every answer short and plain. ".repeat(74)}`
+  /** Rows whose pre-notice request totals exactly `target` tokens. */
+  const sized = (h, target) => {
+    const head = h.state.rows.slice(0, 3)
+    const fixed = requestTokens({ ...event(), messages: projectHistory([...head, readStep("read", 0, 1_000)]).messages })
+    h.state.rows = [...head, readStep("read", 4 * (target - fixed), 1_000)]
+  }
+  const roomy = await cutChain({}, rule)
+  sized(roomy.h, ceiling - 1_500)
+  const fits = await build(roomy.h)
+  assert.equal(fits.before, ceiling - 1_500)
+  assert.equal(fits.appended.length, 2, "the headroom warning, then the carried state last")
+  assert.match(fits.appended[0], /^\[Checkpoint headroom/)
+  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints:\n- ${rule}\n`))
+  assert.ok(requestTokens(fits.request) <= ceiling)
+  const carried = tokens(fits.appended[1]), reminder = tokens(fits.appended[0])
+  assert.ok(carried > 500 && reminder < 200, `${carried} and ${reminder} tokens`)
+  // The same request with half the carried state's room: the warning fits, the state alone does not.
+  const tight = await cutChain({}, rule)
+  sized(tight.h, ceiling - Math.round(carried / 2))
+  const skipped = await build(tight.h)
+  assert.equal(skipped.before, ceiling - Math.round(carried / 2))
+  assert.ok(skipped.before + reminder <= ceiling && skipped.before + carried > ceiling)
+  assert.equal(skipped.appended.length, 1, "the warning rides; the carried state is skipped without consequence")
+  assert.match(skipped.appended[0], /^\[Checkpoint headroom/)
+  assert.ok(requestTokens(skipped.request) <= ceiling)
+  assert.equal(tight.h.state.compact, 0, "it cannot force a compaction")
+  assert.equal(tight.h.state.warnings.length, 0)
+  const control = await cutChain({}, rule, "plugin")
+  sized(control.h, ceiling - Math.round(carried / 2))
+  assert.deepEqual((await build(control.h)).appended, skipped.appended, "the gate's capacity test sees the pre-notice total: a plugin head decides the same")
+  const { at, ...decision } = (await tight.h.controller.memoryStatus("s")).decision
+  assert.deepEqual(decision, { action: "reminded", reason: "The complete request nears safe capacity; one checkpoint warning, no cut queued." })
+  assert.deepEqual(decision, (({ at, ...rest }) => rest)((await control.h.controller.memoryStatus("s")).decision))
+  const past = await cutChain({}, rule)
+  sized(past.h, ceiling + 2_000)
+  assert.deepEqual((await build(past.h)).appended, [], "a request past safe capacity recovers capacity first")
+  assert.equal(past.h.state.compact, 1)
 })
 
 test("a queued relevance hint cannot authorize a new standing constraint", async () => {

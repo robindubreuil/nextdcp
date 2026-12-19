@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { adoptNative, episodeRows, planCut, renderMemory, resolveMemory } from "../src/memory.ts"
+import { adoptNative, episodeRows, planCut, renderCarried, renderHandoff, renderMemory, resolveMemory } from "../src/memory.ts"
 
 const row = (id, type, status, extra = {}) => ({ id, type, ...(status ? { status } : {}), ...extra })
 const ep = (id, summary, rowIDs = [], extra = {}) => ({ id, summary, rowIDs, ...extra })
@@ -125,15 +125,73 @@ test("corrupt chains fail rather than silently dropping history", () => {
   assert.throws(() => episodeRows("missing", new Map()), /Missing episode/)
 })
 
-test("a native fallback invalidates working state but preserves standing constraints and its episode allocation", () => {
+const carriedNote = (id) => `Native compaction ran without a nextdcp handoff; the working state is carried over from ${id}.`
+
+test("a native fallback carries the parent's stable half: no state or next, its episode allocation kept", () => {
   const checkpoint = row("native", "compaction", "completed", { summary: "Native summary" })
-  const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [] }
-  const adopted = adoptNative(checkpoint, "E7", { id: "native", parent: "c1", rowIDs: ["u7", "a7"], archived: true, episode: "E7" }, { working: prior })
+  const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [{ id: "E3", why: "the agreed design" }] }
+  const retired = [{ constraint: "Ask before each push.", messageID: "u1", quote: "ask before each push" }]
+  const parent = { episode: ep("E6", "prior handoff"), working: prior, retiredConstraints: retired }
+  const adopted = adoptNative(checkpoint, "E7", { id: "native", parent: "c1", rowIDs: ["u7", "a7"], archived: true, episode: "E7" }, parent)
   assert.equal(adopted.episode.id, "E7", "the reservation riding the pending is adopted, not re-allocated")
-  assert.equal(adopted.working, undefined, "stale state cannot resume patch mode")
-  assert.deepEqual(adopted.constraints, prior.constraints, "standing constraints survive separately")
+  assert.deepEqual(adopted.working, { objective: "Continue the rollout", constraints: ["Keep the build green."], state: [], next: [], references: prior.references }, "stale state cannot resume patch mode")
+  assert.equal(adopted.constraints, undefined, "the rules ride in the working state, not twice")
+  assert.deepEqual(adopted.retiredConstraints, retired, "a retirement outlives the native cut")
+  assert.equal(adopted.note, carriedNote("E6"))
+  // A parent without a working state leaves its standing rules behind, as before.
+  const bare = adoptNative(checkpoint, "E8", undefined, { episode: ep("E6", "prior handoff"), constraints: ["Keep the build green."] })
+  assert.equal(bare.working, undefined)
+  assert.deepEqual(bare.constraints, ["Keep the build green."])
+  assert.equal(bare.note, undefined)
+  assert.equal(adoptNative(checkpoint, "E8", undefined, { episode: parent.episode, working: prior }).retiredConstraints, undefined)
+  assert.equal(adoptNative(checkpoint, "E9").working, undefined, "a root cut has no parent state to inherit")
+})
+
+test("a saved native record without a working state is completed in memory from its ancestor; nothing is written", () => {
+  const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [] }
+  const retired = [{ constraint: "Ask before each push.", messageID: "u1", quote: "ask before each push" }]
+  const nativeHead = (id, parent, summary, extra = {}) => ({ ...record(id, parent, ep(id.toUpperCase(), summary, [], { native: true })), ...extra })
+  const records = new Map([
+    ["c1", { ...record("c1", null, ep("E1", "Title: First\nBody")), author: "main", working: prior, retiredConstraints: retired }],
+    ["c2", nativeHead("c2", "c1", "Native summary", { constraints: ["Keep it simple."] })],
+    ["c3", nativeHead("c3", "c2", "Native summary 2")],
+  ])
+  const before = JSON.stringify([...records])
+  const stable = (constraints) => ({ objective: "Continue the rollout", constraints, state: [], next: [], references: [] })
+  const head = resolveMemory("c3", records)
+  assert.deepEqual(head.working, stable(["Keep it simple."]), "the nearest ancestor's stable half; a record's own bare rule texts stand for its parent's")
+  assert.deepEqual(head.constraints, ["Keep it simple."])
+  assert.equal(head.native, true)
+  assert.equal(head.note, carriedNote("E1"))
+  assert.deepEqual(head.retired, retired, "the retirements come from the lineage")
+  assert.equal(resolveMemory("c2", records).working.objective, "Continue the rollout", "every record of the lineage, not only the head")
+  assert.equal(JSON.stringify([...records]), before, "no record is written")
+  // Without an ancestor that holds one, the constraints fallback stays.
+  const orphan = new Map([["c1", record("c1", null, ep("E1", "Title: First\nBody"))], ["c2", nativeHead("c2", "c1", "Native summary", { constraints: ["Keep it simple."] })]])
+  const fallback = resolveMemory("c2", orphan)
+  assert.equal(fallback.working, undefined)
+  assert.deepEqual(fallback.constraints, ["Keep it simple."])
+  // A record that is neither a handoff nor native does not pass a state on.
+  const broken = new Map([...records, ["x", record("x", "c1", ep("E9", "Title: Broken\nBody"))]])
+  broken.set("c2", nativeHead("c2", "x", "Native summary"))
+  assert.equal(resolveMemory("c2", broken).working, undefined, "only a native cut continues what its parent held")
+  assert.deepEqual(resolveMemory("c2", broken).constraints, [], "and nothing of the grandparent's rules leaks past it")
+})
+
+test("a native head renders its carried state under the host's conclusions; the tail notice renders the stable half alone", () => {
+  const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [{ id: "E3", why: "the agreed design" }] }
+  const adopted = adoptNative(row("native", "compaction", "completed", { summary: "Native summary" }), "E2", undefined, { episode: ep("E1", "prior"), working: prior })
   const memory = resolveMemory("native", new Map([["native", { ...adopted, parent: null }]]))
-  assert.equal(memory.working, undefined)
-  assert.deepEqual(memory.constraints, prior.constraints)
-  assert.equal(adoptNative(checkpoint, "E8").working, undefined, "a root cut has no parent state to inherit")
+  const state = "## Current working state\nObjective: Continue the rollout\n\nUser constraints:\n- Keep the build green.\n\nReferences:\n- E3: the agreed design"
+  // The row was adopted without a plugin boundary: its history was not archived.
+  const tail = "Older episodes and exact evidence: recall id=catalog; search: recall(query). Some original history was not archived; recall reports these gaps."
+  assert.equal(renderHandoff(memory), `${state}\n\nConclusions of the last cut (E2):\nNative summary\n\n${tail}\n\nLast cut: ${carriedNote("E1")}`)
+  assert.equal(renderCarried(memory), `${state}\n\n${tail}`, "the context holds the native summary already: no conclusions, no state, no next")
+  const bare = resolveMemory("native", new Map([["native", adoptNative(row("native", "compaction", "completed", { summary: "Native summary" }), "E2", undefined, { episode: ep("E1", "prior"), constraints: ["Keep the build green."] })]]))
+  assert.equal(bare.native, true)
+  assert.equal(renderHandoff(bare), "Applicable user constraints (preserve unless explicitly retired):\n- Keep the build green.\n\n## Episode E2 (native) (recall gap: some raw history was not archived)\nNative summary",
+    "no working state to continue: the standing rules and the bounded episode chain stand in")
+  assert.equal(renderCarried(bare), "", "no working state to carry")
+  const handoff = { ...record("c1", null, ep("E1", "Title: First\nBody")), author: "main", working: prior }
+  assert.equal(renderCarried(resolveMemory("c1", new Map([["c1", handoff]]))), "", "a plugin's checkpoint renders nothing")
 })
