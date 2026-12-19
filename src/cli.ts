@@ -69,9 +69,9 @@ for a call's full input and output.
 
 --limit (default 30) keeps the rows nearest the present: the first N of a
 listing ranked newest or largest first (sessions, cuts all, state all), and
-the latest N of one read oldest first (messages, calls, a session's cuts), up
-to the end --seq names (:B, A:B); a start with no end (A, A:) takes the first
-N from there.
+the latest N of one read oldest first (messages, calls, a session's cuts; a
+session's state, 1 by default), up to the end --seq names (:B, A:B); a start
+with no end (A, A:) takes the first N from there.
 
 'ocq cuts' lists compaction rows with their author: main (the session
 model wrote the state), compactor (a selected compaction model), legacy
@@ -84,8 +84,10 @@ message and no tool-calling turn came after it before a later cut
 replaced it; --unread lists only those). BEFORE is what a cut
 replaced: its four nearest earlier rows, with the tools they called,
 nearest last. 'ocq state' reads nextdcp's saved records: the checkpoint
-chain with the latest working state, and the fallback warnings kept per
-session; a stored field or entry its own build cannot read is named, not skipped.`
+chain — its head by default, the latest N or all of it oldest first with
+--limit N or --all, each with the working state it stored — and the
+fallback warnings kept per session; a stored field or entry its own build
+cannot read is named, not skipped.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -799,7 +801,9 @@ function stored(value: string): unknown {
 
 type Warning = { time: number; message: string }
 type Records = { records: Map<string, Record<string, unknown>>; warnings: Warning[]; updated: number }
-type StateEntry = { session: string; head: { id: string; seq: number } | null; chain: number; record: Record<string, unknown> | null; warnings: readonly Warning[]; updated: number }
+/** A checkpoint record on a session's chain; seq is its compaction row's, null once that row is gone. */
+type Checkpoint = { id: string; seq: number | null; record: Record<string, unknown> }
+type StateEntry = { session: string; head: { id: string; seq: number } | null; chain: number; checkpoints: readonly Checkpoint[]; warnings: readonly Warning[]; updated: number }
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
 
@@ -829,33 +833,32 @@ function storedRecords(database: Database, id: string | undefined): Map<string, 
   return sessions
 }
 
-/** The latest completed compaction row per session: the checkpoint the plugin resolves memory from. */
-function heads(database: Database): Map<string, { id: string; seq: number }> {
-  const latest = new Map<string, { id: string; seq: number }>()
+/** Every completed compaction row: its seq by message id, and per session the latest — the checkpoint the plugin resolves memory from. */
+function compactions(database: Database) {
+  const seqs = new Map<string, number>(), latest = new Map<string, { id: string; seq: number }>()
   const rows = database.prepare(`SELECT session_id, id, seq FROM session_message
     WHERE type = 'compaction' AND json_extract(data, '$.status') = 'completed' ORDER BY seq`).all() as { session_id: string; id: string; seq: number }[]
-  for (const row of rows) latest.set(row.session_id, { id: row.id, seq: row.seq })
-  return latest
+  for (const row of rows) { seqs.set(row.id, row.seq); latest.set(row.session_id, { id: row.id, seq: row.seq }) }
+  return { seqs, latest }
 }
 
-/** The head's record, and how many records lie on its chain back to the first. */
-function chainOf(records: ReadonlyMap<string, Record<string, unknown>>, head: { id: string } | null) {
-  const seen = new Set<string>()
-  for (let key = head?.id; key !== undefined && records.has(key) && !seen.has(key);) {
-    seen.add(key)
-    const parent = records.get(key)!.parent
-    key = typeof parent === "string" ? parent : undefined
+/** The head's records, oldest first: each record's parent, back to the first or to a cut that left none — a native one, which the plugin cannot inherit from either. */
+function chainOf(records: ReadonlyMap<string, Record<string, unknown>>, seqs: ReadonlyMap<string, number>, head: { id: string } | null): Checkpoint[] {
+  const chain: Checkpoint[] = [], seen = new Set<string>()
+  for (let id = head?.id; id !== undefined && records.has(id) && !seen.has(id);) {
+    seen.add(id)
+    chain.unshift({ id, seq: seqs.get(id) ?? null, record: records.get(id)! })
+    const parent = records.get(id)!.parent
+    id = typeof parent === "string" ? parent : undefined
   }
-  return { record: head !== null && seen.has(head.id) ? records.get(head.id)! : null, chain: seen.size }
+  return chain
 }
 
-function printState({ session, head, chain, record, warnings }: StateEntry) {
-  const episode = record && object(record.episode) ? record.episode : undefined
-  const label = !head ? "no completed compaction"
-    : !record ? `checkpoint ${head.id} (#${head.seq}) without a nextdcp record`
-    : `checkpoint ${head.id} (#${head.seq})  episode ${typeof episode?.id === "string" ? episode.id : "?"}${typeof record.author === "string" ? ` ${record.author}` : ""}${episode?.native ? " native" : ""}  chain ${chain}`
+/** One checkpoint's block: its place on the chain, and the working state the next context reads from it. */
+function printCheckpoint(session: string, label: string, record: Record<string, unknown>) {
   console.log(`${session}  ${label}`)
-  const working = record && object(record.working) ? record.working : undefined
+  const episode = object(record.episode) ? record.episode : undefined
+  const working = object(record.working) ? record.working : undefined
   const items = (name: string, list: readonly string[]) => { if (list.length) console.log(`${name} (${list.length}):\n${list.map((item) => `  - ${item}`).join("\n")}`) }
   // What this build cannot read, it names. The writer admits a field or an entry
   // only in the shape of its own build, so one stored beyond that shape came from
@@ -903,19 +906,32 @@ function printState({ session, head, chain, record, warnings }: StateEntry) {
     count("references", working.references, references.length)
     if (references.length) console.log(`references (${references.length}): ${references.join("; ")}`)
   } else {
-    constraints(record?.constraints)
+    constraints(record.constraints)
     const summary = typeof episode?.summary === "string" ? oneline(episode.summary) : ""
     if (summary) console.log(`summary: ${clip(summary, 120).body}`)
   }
   // A stored field outside the lists this build reads was written by another nextdcp version, as was an
   // entry left unread above: named, with the way back, instead of skipped in silence.
-  const unknown = record === null ? [] : [
+  const unknown = [
     ...Object.keys(record).filter((key) => !Object.hasOwn(RECORD_FIELDS, key)).map((key) => `record.${key}`),
     ...Object.keys(working ?? {}).filter((key) => !WORKING_FIELDS.includes(key)),
   ]
   if (unknown.length) console.log(`unknown fields (${unknown.length}): ${unknown.join(", ")} — another nextdcp version stored them and this build does not show them; update nextdcp`)
   if (unread.size) console.log(`not shown (${[...unread.values()].reduce((total, n) => total + n, 0)}), of a shape this build does not read: ${[...unread].map(([name, n]) => `${name} ${n}`).join(", ")} — update nextdcp`)
-  if (record && typeof record.note === "string") console.log(`note: ${record.note}`)
+  if (typeof record.note === "string") console.log(`note: ${record.note}`)
+}
+
+/** A session's state: the checkpoints shown, oldest first, then the head's row when no record answers it, and its warnings once. */
+function printState({ session, head, chain, checkpoints, warnings }: StateEntry) {
+  // Several checkpoints are each numbered by their place; one is placed by the chain's length alone.
+  const first = chain - checkpoints.length + 1
+  for (const [index, { id, seq, record }] of checkpoints.entries()) {
+    const episode = object(record.episode) ? record.episode : undefined
+    printCheckpoint(session, `checkpoint ${id}${seq === null ? "" : ` (#${seq})`}  episode ${typeof episode?.id === "string" ? episode.id : "?"}${typeof record.author === "string" ? ` ${record.author}` : ""}${episode?.native ? " native" : ""}  chain ${first + index}${checkpoints.length > 1 ? ` of ${chain}` : ""}`, record)
+  }
+  if (!checkpoints.length) {
+    console.log(`${session}  ${head ? `checkpoint ${head.id} (#${head.seq}) without a nextdcp record` : "no completed compaction"}`)
+  }
   if (!warnings.length) console.log("warnings: none")
   else {
     console.log(`warnings (${warnings.length}, latest ${new Date(Math.max(...warnings.map((item) => item.time))).toISOString().slice(0, 19)}Z):`)
@@ -926,12 +942,14 @@ function printState({ session, head, chain, record, warnings }: StateEntry) {
 function stateCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length > 1) fail('state takes at most one session reference, or "all"')
   const every = args[0] === "all"
-  if (!every && (options.all === true || options.limit !== undefined)) fail('--all and --limit apply to "state all" only')
   const id = every ? undefined : ownSession(args, "state", database)
-  const latest = heads(database)
-  const entries: StateEntry[] = [...storedRecords(database, id)].map(([session, { records, warnings, updated }]) =>
-    ({ session, head: latest.get(session) ?? null, ...chainOf(records, latest.get(session) ?? null), warnings, updated }))
-    .sort((a, b) => b.updated - a.updated)
+  // The sweep shows each head; one session shows its head too, until --limit N or --all opens the chain behind it.
+  const history = !every && (options.all === true || options.limit !== undefined)
+  const { seqs, latest } = compactions(database)
+  const entries: StateEntry[] = [...storedRecords(database, id)].map(([session, { records, warnings, updated }]) => {
+    const head = latest.get(session) ?? null, chain = chainOf(records, seqs, head)
+    return { session, head, chain: chain.length, checkpoints: history ? bounded(chain, options, "last") : chain.slice(-1), warnings, updated }
+  }).sort((a, b) => b.updated - a.updated)
   const shown = every ? bounded(entries, options, "first") : entries
   if (options.json === true) {
     console.log(JSON.stringify(shown.map(({ updated: _updated, ...entry }) => entry), null, 2))

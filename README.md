@@ -170,13 +170,17 @@ last; in `--json` every cut carries `sub`, `unread` and the rows `before` and
 checkpoint chain with the latest working state (objective, lanes, constraints —
 each rule with the user's words that prove it beneath — state, next, references,
 and the note the last cut left), and the fallback
-warnings kept per session. `cuts all` and `state all` sweep every session,
-`--limit` bounding both.
+warnings kept per session. `--limit N` or `--all` opens the chain behind the
+head — the latest N checkpoints or all of them, oldest first, each numbered by
+its place, the warnings printed once — which is how to watch lanes and rules
+drift over a long session; `--json` returns every checkpoint's stored record.
+`cuts all` and `state all` sweep every session, `--limit` bounding both.
 
-`--limit` (default 30) keeps the rows nearest the present: the first N of a
-listing ranked newest or largest first (`sessions`, `cuts all`, `state all`),
-and the latest N of one read oldest first (`messages`, `calls`, a session's
-cuts), up to the end `--seq` names (`:B`, `A:B`). A `--seq` that names a
+`--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
+present: the first N of a listing ranked newest or largest first (`sessions`,
+`cuts all`, `state all`), and the latest N of one read oldest first
+(`messages`, `calls`, a session's cuts, a session's `state`), up to the end
+`--seq` names (`:B`, `A:B`). A `--seq` that names a
 start and no end (`A`, `A:`) anchors there instead — the first N from that
 row, where the reading goes forward — since its latest rows would be the
 listing's own. `ocq state` names every stored field another

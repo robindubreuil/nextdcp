@@ -525,8 +525,8 @@ test("state reads the checkpoint chain, the latest working state and every warni
   assert.equal(run(db, "state", "beta").out,
     "ses_beta0002  no completed compaction\nwarnings (1, latest 1970-01-01T00:00:04Z):\n  - only warnings, no checkpoint ever committed\n")
   assert.match(run(db, "state", "empty").err, /no nextdcp records for ses_empty0003/)
-  assert.deepEqual(JSON.parse(run(db, "state", "cut-four", "--json").out).map((entry) => [entry.session, entry.head, entry.chain, entry.record.id, entry.warnings.length]), [
-    ["ses_cut0004", { id: "msg_k3", seq: 30 }, 3, "msg_k3", 2],
+  assert.deepEqual(JSON.parse(run(db, "state", "cut-four", "--json").out).map((entry) => [entry.session, entry.head, entry.chain, entry.checkpoints.map((at) => [at.id, at.seq]), entry.warnings.length]), [
+    ["ses_cut0004", { id: "msg_k3", seq: 30 }, 3, [["msg_k3", 30]], 2],
   ])
   // Every session with records or warnings, most recently updated first; --limit bounds it.
   assert.deepEqual(json(db, "state", "all").map((entry) => [entry.session, entry.chain, entry.warnings.length]), [
@@ -535,7 +535,25 @@ test("state reads the checkpoint chain, the latest working state and every warni
   const limited = run(db, "state", "all", "--limit", "2")
   assert.match(limited.err, /showing 2 of 3/)
   assert.deepEqual(limited.out.split("\n").filter((line) => /^ses_/.test(line)), ["ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3", "ses_alpha0002  checkpoint msg_c1 (#1) without a nextdcp record"])
-  assert.match(run(db, "state", "cut-four", "--limit", "1").err, /--all and --limit apply to "state all" only/)
+  // One session's chain, once --limit N or --all opens it: the latest N records, oldest first, each numbered by
+  // its place — past the native cut between k1 and k2, which left no record to inherit from — and the warnings once.
+  const history = run(db, "state", "cut-four", "--all")
+  assert.deepEqual(history.out.split("\n").filter((line) => /^ses_|^warnings/.test(line)), [
+    "ses_cut0004  checkpoint msg_k1 (#10)  episode E1  chain 1 of 3",
+    "ses_cut0004  checkpoint msg_k2 (#20)  episode E2 compactor  chain 2 of 3",
+    "ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3 of 3",
+    "warnings (2, latest 1970-01-01T00:00:50Z):",
+  ])
+  assert.match(history.out, /^constraints \(1\):\n  - keep it simple\nsummary: Title: First\n/m, "an older record without a working state shows its rules and summary")
+  const latestTwo = run(db, "state", "cut-four", "--limit", "2")
+  assert.match(latestTwo.err, /showing the latest 2 of 3 — 1 earlier hidden/)
+  assert.deepEqual(latestTwo.out.split("\n").filter((line) => /^ses_/.test(line)), [
+    "ses_cut0004  checkpoint msg_k2 (#20)  episode E2 compactor  chain 2 of 3",
+    "ses_cut0004  checkpoint msg_k3 (#30)  episode E3 main  chain 3 of 3",
+  ])
+  assert.deepEqual(JSON.parse(run(db, "state", "cut-four", "--all", "--json").out)[0].checkpoints.map((at) => [at.id, at.seq, at.record.working?.objective]), [
+    ["msg_k1", 10, undefined], ["msg_k2", 20, "Write the defect specs"], ["msg_k3", 30, "Ship 0.24.0"],
+  ], "the JSON carries every checkpoint's stored record")
   assert.match(run(db, "state", "cut-four", "--seq", "1").err, /--seq is not valid for state/)
   assert.deepEqual(JSON.parse(own(db, "ses_beta0002", "state", "--json").out).map((entry) => entry.head), [null], "the own session, when no reference is given")
 })
@@ -555,7 +573,19 @@ test("state names what its own build cannot show — a stored field it does not 
       lanes: [{ lane: "Ship", status: "done", evidence: "tagged" }, { title: "a lane without a name this build reads" }],
       state: ["src/a.ts: done", { step: "an entry of a shape this build does not read" }], next: [], references: [] },
   })), 7000, 7000)
+  // A chain whose first record outlived its compaction row: still shown, without a place in the transcript.
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_gone0007", null, "gone-seven", "Gone seven", "/w", 0, 0, 0, 0, 0, 0, 1000, 8000)
+  writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_g8", "ses_gone0007", "compaction", 8, 8000, 8000,
+    JSON.stringify({ status: "completed", summary: "summary", time: { created: 8000 }, metadata: { nextdcp: { version: 2, author: "main" } } }))
+  for (const [id, parent, episode] of [["msg_g0", null, "E1"], ["msg_g8", "msg_g0", "E2"]]) {
+    writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run(`plugin:006e006500780074006400630070:sessions/ses_gone0007/checkpoints/${id}`,
+      JSON.stringify(JSON.stringify({ id, parent, episode: { id: episode, summary: `Title: ${episode}`, rowIDs: [] }, author: "main" })), 8000, 8000)
+  }
   writer.close()
+  assert.deepEqual(run(db, "state", "gone-seven", "--all").out.split("\n").filter((line) => /^ses_/.test(line)), [
+    "ses_gone0007  checkpoint msg_g0  episode E1 main  chain 1 of 2",
+    "ses_gone0007  checkpoint msg_g8 (#8)  episode E2 main  chain 2 of 2",
+  ], "a record whose compaction row is gone keeps its place on the chain")
   const state = run(db, "state", "new-six")
   assert.equal(state.status, 0, "a record from another version is a fact to report, not a failure")
   assert.deepEqual(state.out.trimEnd().split("\n"), [
@@ -567,7 +597,7 @@ test("state names what its own build cannot show — a stored field it does not 
     "not shown (2), of a shape this build does not read: lanes 1, state 1 — update nextdcp",
     "warnings: none",
   ])
-  assert.deepEqual(JSON.parse(run(db, "state", "new-six", "--json").out).map((entry) => [entry.record.merges, entry.record.working.risks, entry.record.working.state]),
+  assert.deepEqual(JSON.parse(run(db, "state", "new-six", "--json").out).flatMap((entry) => entry.checkpoints).map((at) => [at.record.merges, at.record.working.risks, at.record.working.state]),
     [[[], ["a field this build has never known"], ["src/a.ts: done", { step: "an entry of a shape this build does not read" }]]], "the JSON keeps what was stored")
 })
 
@@ -577,7 +607,7 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
   for (const args of [
     ["sessions", "--all"], ["sessions", "--tool", "read", "--all"], ["messages", "ses_alpha0001", "--all"],
     ["calls", "ses_alpha0001", "--all"], ["show", "ses_alpha0001", "--json"], ["show", "ses_beta0002", "1", "--json"],
-    ["cuts", "all", "--all"], ["cuts", "all", "--unread", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"],
+    ["cuts", "all", "--all"], ["cuts", "all", "--unread", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"], ["state", "cut-four", "--all"],
   ]) {
     assert.equal(run(db, ...args).status, 0, args.join(" "))
   }
@@ -600,7 +630,7 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
   assert.match(run(db, "show", "alpha-one", "beta", "1").err, /show takes a session reference and an optional message seq/)
   assert.match(run(db, "cuts", "alpha-one", "beta").err, /cuts takes at most one session reference/)
   assert.match(run(db, "state", "alpha-one", "beta").err, /state takes at most one session reference/)
-  assert.match(run(db, "state", "alpha-one", "--all").err, /--all and --limit apply to "state all" only/)
+  assert.match(run(db, "state", "cut-four", "--all", "--limit", "3").err, /--all and --limit are mutually exclusive/)
   assert.match(run(db, "calls", "alpha-one", "--name", ",").err, /--name expects a comma-separated list/)
   assert.match(run(db, "calls", "alpha-one", "--status", " ").err, /--status expects a comma-separated list/)
   assert.match(run(db, "calls", "alpha-one", "--seq", "1:2:3").err, /--seq expects A, A:B, :B or A:/)

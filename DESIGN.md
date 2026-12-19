@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.32**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.33**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -1024,6 +1024,21 @@ record (the stored shape already tells the two cases apart); anchoring a closed
 `A:B` at its start as well (it has an end of its own, and the end of a range is
 where its conclusions are); printing the stored author in place of the label
 (the JSON view has it, and the label is one `--author` value).
+
+A session's `state` opens the checkpoint chain behind the head: `--limit N`
+keeps the latest N records and `--all` the whole chain, oldest first, each
+block numbered `chain k of n` — the place a record has on the chain, not the
+seq of its compaction row — and the warnings print once. The default and the
+sweep (`state all`) keep one head per session and print no notice: the common
+read is where a session stands, and `chain n` already says how much lies
+behind it. The JSON view is one entry per session, `checkpoints` oldest first,
+each with its compaction row's seq (null once that row is gone) and its record
+as stored. The chain is what the plugin itself can inherit — parent links from
+the head — so a record behind a native cut, which left none to link from, is as
+unreachable here as in the session. This is the view for how lanes and rules
+come to be restated across a long session. Not taken: `--seq` for `state` (a
+record's place is its chain position, and a window of seqs would cut across the
+gap a native fallback leaves); a default depth of 30 like the other reads.
 
 Local activation uses content-addressed, never-overwritten release directories
 — `src/`, `bin/` and a generated manifest — not the development checkout.
