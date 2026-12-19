@@ -156,3 +156,8 @@ test("a quote locates in any script by what it says, not its typography, and pin
     for (const loose of [true, false]) assert.equal(matchSource(mixed, quote, undefined, loose), undefined, JSON.stringify(quote))
   }
 })
+
+test("a blob of millions of one character is no echo of any rule, never a throw", () => {
+  // An unbounded word regex overflows V8's regexp stack on a run past some four million two-byte characters.
+  assert.equal(echoesRule("ж".repeat(4_500_000), ["Never force-push the main branch."]), false)
+})

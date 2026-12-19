@@ -77,22 +77,37 @@ type Word = { readonly text: string; readonly index: number; readonly end: numbe
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 // CJK has no reliable whitespace word boundary. Unigrams and overlapping bigrams
 // support ordinary substrings without a dictionary or an unbounded substring scan.
-const words = (text: string): Word[] => Array.from(text.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)).flatMap((match) => {
-  if (!cjk.test(match[0])) return [{ text: match[0].normalize("NFKC").toLowerCase(), index: match.index, end: match.index + match[0].length }]
-  const found: Word[] = [], chars = Array.from(match[0])
-  let index = match.index, latin = "", start = index
-  for (let at = 0; at < chars.length; at++) {
-    const char = chars[at]
-    if (cjk.test(char)) {
-      if (latin) { found.push({ text: latin.normalize("NFKC").toLowerCase(), index: start, end: index }); latin = "" }
-      found.push({ text: char.normalize("NFKC"), index, end: index + char.length })
-      if (chars[at + 1] && cjk.test(chars[at + 1])) found.push({ text: (char + chars[at + 1]).normalize("NFKC"), index, end: index + char.length + chars[at + 1].length })
-    } else { if (!latin) start = index; latin += char }
-    index += char.length
+// A run is read in pieces of at most 1024 characters, and the pieces of one run stay one
+// word: the engine keeps a backtrack entry per character of a greedy run on its own stack,
+// so an unbounded run of some millions of one character would throw instead of search.
+const words = (text: string): Word[] => {
+  const found: Word[] = []
+  let start = -1, end = -1
+  const flush = () => {
+    if (start < 0) return
+    const run = text.slice(start, end)
+    if (!cjk.test(run)) { found.push({ text: run.normalize("NFKC").toLowerCase(), index: start, end }); return }
+    const chars = Array.from(run)
+    let index = start, latin = "", from = index
+    for (let at = 0; at < chars.length; at++) {
+      const char = chars[at]
+      if (cjk.test(char)) {
+        if (latin) { found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index }); latin = "" }
+        found.push({ text: char.normalize("NFKC"), index, end: index + char.length })
+        if (chars[at + 1] && cjk.test(chars[at + 1])) found.push({ text: (char + chars[at + 1]).normalize("NFKC"), index, end: index + char.length + chars[at + 1].length })
+      } else { if (!latin) from = index; latin += char }
+      index += char.length
+    }
+    if (latin) found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index })
   }
-  if (latin) found.push({ text: latin.normalize("NFKC").toLowerCase(), index: start, end: index })
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_]{1,1024}/gu)) {
+    // A greedy match leaves no character of the class behind: only the bound makes two matches adjacent.
+    if (match.index !== end) { flush(); start = match.index }
+    end = match.index + match[0].length
+  }
+  flush()
   return found
-})
+}
 const high = (unit: number) => unit >= 0xd800 && unit <= 0xdbff
 const low = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff
 const splitsPair = (text: string, index: number) => index > 0 && index < text.length && high(text.charCodeAt(index - 1)) && low(text.charCodeAt(index))
@@ -109,10 +124,26 @@ function tailStart(body: string): number {
 const normalized = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ")
 type Literal = { readonly text: string; readonly terms: readonly string[] }
 /** A query identifier: a path, symbol, version or number, also kept as typed for display. */
-type Identifier = Literal & { readonly raw: string }
+export type Identifier = Literal & { readonly raw: string }
 const literal = (text: string): Literal => {
   const parsed = words(text)
   return { text: parsed.length ? normalized(text.slice(parsed[0].index, parsed.at(-1)!.end)) : "", terms: parsed.map((word) => word.text) }
+}
+const TOKEN = /[\p{L}\p{M}\p{N}_]{1,1024}(?:[./\\:#-][\p{L}\p{M}\p{N}_]{1,1024})*/gu
+/** A query's identifiers: paths, symbols, versions, numbers and camelCase names, kept as typed. */
+export function identifiersOf(query: string): Identifier[] {
+  return [...new Set([...query.matchAll(TOKEN)].map((match) => match[0]).filter((word) => /[_./\\:#-]|\p{N}|[a-z][A-Z]/u.test(word)))].map((raw): Identifier => ({ raw, ...literal(raw) }))
+}
+/** Query terms that are digits alone inside a longer identifier — the "7" of "gamma-7". A page
+ *  matching them by itself has matched another identifier's digits, or any count, date or line
+ *  number: they add weight only on a page where a query identifier stands whole. A number the
+ *  query gives alone ("issue 7", "gamma-7 7") keeps its weight everywhere. */
+export function incidentalOf(query: string): ReadonlySet<string> {
+  const tokens = [...query.matchAll(TOKEN)].map((match) => match[0])
+  const digits = (token: string) => words(token).map((word) => word.text).filter((part) => /^\p{N}+$/u.test(part))
+  const inside = new Set(tokens.filter((token) => /[_./\\:#-]/u.test(token)).flatMap(digits))
+  for (const token of tokens) if (!/[_./\\:#-]/u.test(token)) for (const part of digits(token)) inside.delete(part)
+  return inside
 }
 /** Use original offsets after Unicode normalization; punctuation in an identifier
  *  must match too. Never assemble a phrase across an excluded recall echo. */
@@ -126,10 +157,10 @@ function literalMatch(needle: Literal, parsed: readonly Word[], starts: readonly
   return undefined
 }
 
-function snippet(text: string, index: number): string {
-  let start = Math.max(0, index - 160)
+function snippet(text: string, index: number, before = 160, span = 900): string {
+  let start = Math.max(0, index - before)
   if (splitsPair(text, start)) start--
-  let end = Math.min(text.length, start + 900)
+  let end = Math.min(text.length, start + span)
   if (splitsPair(text, end)) end++
   // Cut on word boundaries: a snippet never opens or closes on a word fragment.
   // Whitespace is never half a surrogate pair, so these adjustments cannot split one.
@@ -176,8 +207,10 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const terms = [...new Set(words(query).map((word) => word.text))]
   const quoted = [...query.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => match[1] ?? match[2])
   const phrases = (quoted.length ? quoted : [query]).map(literal).filter((needle) => needle.terms.length > 1)
-  const identifiers = [...new Set([...query.matchAll(/[\p{L}\p{M}\p{N}_]+(?:[./\\:#-][\p{L}\p{M}\p{N}_]+)*/gu)]
-    .map((match) => match[0]).filter((word) => /[_./\\:#-]|\p{N}|[a-z][A-Z]/u.test(word)))].map((raw): Identifier => ({ raw, ...literal(raw) }))
+  const identifiers = identifiersOf(query)
+  // Digits from inside a longer identifier (the "7" of "gamma-7") weigh nothing unless the
+  // page holds a query identifier whole: they are another identifier's digits, or a count.
+  const incidental = incidentalOf(query)
   const literalStarts = new Set([...phrases, ...identifiers].flatMap((needle) => needle.terms.slice(0, 1)))
   // Archive notes are the author's conclusions and thinking tails the model's settled
   // reasoning: both rank at every depth, labeled. A thinking-layer query ranks tails alone.
@@ -204,6 +237,7 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   // each identifier lives. One the corpus lacks altogether (a date, a typo) lifts nothing.
   const located = new Map<(typeof corpus)[number], { readonly starts: Map<string, number[]>; readonly found: (ReturnType<typeof literalMatch> | undefined)[] }>()
   const bearing = identifiers.map(() => 0)
+  const unlocated = { starts: new Map<string, number[]>(), found: identifiers.map(() => undefined) }
   for (const item of corpus) {
     if (!item.counts.size) continue
     const starts = new Map<string, number[]>()
@@ -228,15 +262,18 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   }
   const drafts = corpus.flatMap((item): Draft[] => {
     const { id, page, text, parsed, counts, note, thinking, boost, graduated, outsideChain, echoes } = item
+    const { starts, found } = located.get(item) ?? unlocated // pages bearing a query term alone were located
+    const identifierMatches = found.filter((match) => match !== undefined)
+    const weighed = incidental.size && !identifierMatches.length ? (term: string) => !incidental.has(term) : () => true
     let score = 0
     for (const term of terms) {
       const count = counts.get(term) ?? 0
-      if (!count) continue
+      if (!count || !weighed(term)) continue
       const idf = weights.get(term)!
       score += idf * (count * (k + 1)) / (count + k * (1 - b + b * parsed.length / average))
     }
     if (score === 0) return []
-    const matches = parsed.filter((word) => termSet.has(word.text))
+    const matches = parsed.filter((word) => termSet.has(word.text) && weighed(word.text))
     const window = new Map<string, number>()
     let left = 0, coverage = 0, best = -1, index = matches[0].index, end = index, span = Infinity
     for (let right = 0; right < matches.length; right++) {
@@ -260,9 +297,7 @@ export function search(query: string, documents: readonly SearchDocument[], limi
         best = coverage; index = matches[left].index; end = word.end; span = width
       }
     }
-    const { starts, found } = located.get(item)! // only pages bearing a query term were located
     const phraseMatches = phrases.flatMap((needle) => literalMatch(needle, parsed, starts.get(needle.terms[0]) ?? [], text, echoes) ?? [])
-    const identifierMatches = found.filter((match) => match !== undefined)
     // Keep lexical recall (no new hard filter), but repeated generic words must not
     // overwhelm complete, compact evidence or an exact path/symbol/error identifier.
     score *= 0.25 + 0.75 * (best / totalWeight) ** 2
@@ -311,6 +346,123 @@ export function search(query: string, documents: readonly SearchDocument[], limi
     }
   }
   return kept.map(({ hit, also }) => (also.length ? { ...hit, also } : hit)).slice(0, limit)
+}
+
+/** First literal offset of `needle` on one page of a document, on the cached lexicon:
+ *  echoes excluded, exactly as search sees the page. */
+function onPage(document: SearchDocument, page: number, needle: Literal): number | undefined {
+  const parsed = pagesOf(document)[page - 1]
+  if (!parsed) return undefined
+  return literalMatch(needle, parsed, parsed.flatMap((word, at) => word.text === needle.terms[0] ? [at] : []), document.text, document.echoes ?? [])?.index
+}
+
+/** Pointer lines one search page carries at most. */
+export const POINTER_LINES = 4
+export type Pointer = {
+  /** Query identifiers this page holds literally and the hits above do not. */
+  readonly identifiers: readonly string[]
+  /** The lean address a fetch takes: an original's page, a thinking page, or a catalog entry. */
+  readonly target: string
+  readonly home: "conversation" | "tools" | "thinking" | "note"
+  /** Already in this result, past the first page of hits. */
+  readonly below: boolean
+  readonly outsideChain: boolean
+  readonly excerpt: string
+}
+export type PointerFound = {
+  readonly places: readonly Pointer[]
+  /** On no page of any layer: a typo, or never archived. */
+  readonly absent: readonly string[]
+  /** Archived, but past the pointer lines: common identifiers are the easiest to find unaided. */
+  readonly rest: readonly string[]
+}
+
+/** Where the exact query identifiers a search page does not show are archived — in another
+ *  layer (tool output, model thinking), or lower in the same result — so a miss at one depth
+ *  never reads as a miss everywhere. `hits` are the caller's own ranked results: their tail
+ *  needs no fetch. One unbounded probe of every layer finds each identifier anywhere. A merged
+ *  hit stands for its copies and carries their identifiers in union, so a place is the concrete
+ *  page that literally holds the identifier, kept page first, and only a kept page that holds
+ *  one literally shows it; a note is a summary and comes last. */
+export function pointers(query: string, corpus: readonly SearchDocument[], layer: Layer, hits: readonly SearchHit[]): PointerFound {
+  const identifiers = identifiersOf(query)
+  // A thinking page and a conversation page of one episode share its id, and hold
+  // different bytes: a page is its layer and its id together.
+  const pageKey = (id: string, thinking?: boolean) => `${thinking ? "t" : "c"}${id}`
+  const documents = new Map(corpus.map((document) => [pageKey(document.id, document.thinking), document]))
+  // Shown is literal on each kept page: a merged hit carries its copies' identifiers in
+  // union, and its line shows the kept page's snippet alone.
+  const shown = new Set(hits.slice(0, SEARCH_PAGE_HITS).flatMap((hit) => identifiers.filter((needle) => {
+    const document = documents.get(pageKey(hit.id, hit.thinking))
+    return document !== undefined && onPage(document, hit.page, needle) !== undefined
+  }).map((needle) => needle.raw)))
+  // A bare number names nothing specific: counts, dates and line numbers all match one.
+  const missing = identifiers.filter((needle) => !shown.has(needle.raw) && !/^\p{N}+$/u.test(needle.raw))
+  if (!missing.length) return { places: [], absent: [], rest: [] }
+  const below = hits.slice(SEARCH_PAGE_HITS)
+  const belowPages = new Set(below.flatMap((hit) => [hit, ...(hit.also ?? [])].map((at) => `${pageKey(at.id, hit.thinking)}#${at.page}`)))
+  // An original comes first — the layer's own home, then tool output, then the conversation —
+  // ahead of reasoning, and a note is a summary, never an original: it comes after every
+  // home that holds one.
+  const priority: readonly Pointer["home"][] = layer === "full" ? ["tools", "conversation", "thinking", "note"] : [layer, "tools", "conversation", "thinking", "note"]
+  const ranked = [...below, ...search(query, corpus, Number.MAX_SAFE_INTEGER, "full")]
+  const located = missing.map((needle) => {
+    const candidates: (Omit<Pointer, "identifiers" | "target" | "outsideChain" | "excerpt"> & { readonly id: string; readonly page: number; readonly at: number; readonly document: SearchDocument })[] = []
+    const seen = new Set<string>()
+    for (const hit of ranked) {
+      if (!hit.identifiers?.includes(needle.raw)) continue
+      for (const at of [hit, ...(hit.also ?? [])]) {
+        // A copy listed under a hit is a page of the hit's own layer.
+        const document = documents.get(pageKey(at.id, hit.thinking)), key = `${pageKey(at.id, hit.thinking)}#${at.page}`
+        const offset = document ? onPage(document, at.page, needle) : undefined
+        if (!document || offset === undefined || seen.has(key)) continue
+        seen.add(key)
+        candidates.push({ id: at.id, page: at.page, home: document.thinking ? "thinking" : document.note || document.graduated ? "note" : document.layer ?? "conversation",
+          below: belowPages.has(key), at: offset, document })
+        break
+      }
+    }
+    // Homes keep their priority; within one, the query's own ranking orders the places.
+    return { needle, candidates: candidates.sort((a, b) => priority.indexOf(a.home) - priority.indexOf(b.home)) }
+  })
+  // The rarest identifier first: its page is the hardest to find unaided.
+  const found = located.filter((item) => item.candidates.length).sort((a, b) => a.candidates.length - b.candidates.length)
+  const best = new Map(located.map((item) => [item.needle.raw, item.candidates[0]]))
+  const places: Pointer[] = [], covered = new Set<string>(), pointed = new Set<string>()
+  // One line per identifier; lines left over add a second place in another home.
+  for (const second of [false, true]) for (const { needle, candidates } of found) {
+    if (places.length >= POINTER_LINES || (second ? !pointed.has(needle.raw) : covered.has(needle.raw))) continue
+    const chosen = second ? candidates.find((candidate) => candidate.home !== candidates[0].home) : candidates[0]
+    if (!chosen) continue
+    // The page also stands for an uncovered identifier it holds literally, as long as this
+    // home is that identifier's own best: a summary never absorbs what an original holds.
+    const held = missing.filter((other) => other === needle || (!covered.has(other.raw) && best.get(other.raw)?.home === chosen.home && onPage(chosen.document, chosen.page, other) !== undefined))
+    for (const other of held) covered.add(other.raw)
+    if (!second) pointed.add(needle.raw)
+    places.push({ identifiers: held.map((other) => other.raw), target: chosen.document.note ? `catalog ${chosen.id.split("#")[0]} page ${chosen.page}`
+      : address(chosen.id, chosen.page, chosen.home === "thinking" ? "thinking" : undefined), home: chosen.home, below: chosen.below,
+      outsideChain: !!chosen.document.outsideChain, excerpt: snippet(chosen.document.text, chosen.at, 80, 320) })
+  }
+  return { places, absent: located.filter((item) => !item.candidates.length).map((item) => item.needle.raw),
+    rest: found.filter((item) => !covered.has(item.needle.raw)).map((item) => item.needle.raw) }
+}
+
+const quoted = (list: readonly string[]): string => list.map((raw) => `"${raw}"`).join(", ")
+
+/** The pointer lines of a search page. */
+export function formatPointers(found: PointerFound, scope?: string): string {
+  const lines = found.places.map((place) => `- ${quoted(place.identifiers)} ${place.below ? "lower in this result"
+    : place.home === "tools" ? "in tool output" : place.home === "thinking" ? "in model thinking (unverified)" : place.home === "note" ? "in an archive note" : "in the conversation"}${place.outsideChain ? " (outside the active episode chain)" : ""} — recall id=${place.target}: ${place.excerpt}`)
+  if (found.rest.length) lines.push(`- ${quoted(found.rest)} ${found.rest.length === 1 ? "is" : "are"} archived too; narrow the query to ${found.rest.length === 1 ? "it" : "them"}.`)
+  if (found.absent.length) lines.push(`- ${quoted(found.absent)} ${found.absent.length === 1 ? "appears" : "appear"} on no archived page${scope ? ` in ${scope}` : ""}.`)
+  return lines.join("\n")
+}
+
+/** A first page without a single hit: say where the query's exact identifiers are archived. */
+export function formatMiss(found: PointerFound, scope?: string): string {
+  if (found.places.length) return `No matching snippets. Where exact query identifiers appear:\n${formatPointers(found, scope)}`
+  if (found.absent.length) return `No matching snippets. ${quoted(found.absent)} ${found.absent.length === 1 ? "appears" : "appear"} on no archived page${scope ? ` in ${scope}` : ""}; try broader keywords.`
+  return "No matching snippets. Try broader keywords or exact identifiers."
 }
 
 function pageBounds(text: string, pageChars: number): number[] {

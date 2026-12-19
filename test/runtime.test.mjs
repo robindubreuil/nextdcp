@@ -477,6 +477,121 @@ test("injected content homes in row originals and stays out of conversation sear
   assert.match(await h.controller.recall("s", { id: "x".repeat(2_500) }), /^Use an id of at most 2,000 characters/)
 })
 
+// One episode holding the query's words in three homes: the dialogue, one call's output, reasoning.
+async function threeHomes() {
+  const h = harness()
+  const first = await compactRows(h, [
+    user("u1", "we discussed alpha and delta-7 here"),
+    { id: "a1", type: "assistant", content: [
+      { type: "reasoning", text: "the epsilon-4 option was weighed and set aside" },
+      { type: "tool", id: "call-x", name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "the build printed beta-9 before it stopped" }] } },
+    ] },
+    running("c1"),
+  ])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  return h
+}
+
+test("a first search page says where the exact identifiers its hits do not hold are archived, and every place fetches", async () => {
+  const h = await threeHomes()
+  const query = "alpha beta-9 delta-7 epsilon-4"
+  // Thinking ranks at every depth, so epsilon-4 is a hit of its own; delta-7 is on the page shown.
+  const conversation = (await h.controller.recall("s", { query, layer: "conversation" })).split("\n")
+  assert.equal(conversation[0], "Historical evidence, page 1 of 1 (2 hits)")
+  assert.match(conversation[1], /^- recall id=E1 page 1: /)
+  assert.match(conversation[2], /^- recall id=E1 layer thinking page 1 \(model thinking, unverified; not evidence of results\): /)
+  assert.deepEqual(conversation.slice(3, 4), ["Exact query identifiers the hits above do not hold:"])
+  assert.match(conversation[4], /^- "beta-9" in tool output — recall id=call-x page 1: …call call-x Tool: read .*the build printed beta-9 before it stopped$/)
+  assert.equal(conversation.length, 5)
+  // The same evidence from the two other homes: each page points at what its layer cannot show.
+  const tools = (await h.controller.recall("s", { query, layer: "tools" })).split("\n")
+  assert.equal(tools[0], "Historical evidence, page 1 of 1 (2 hits)")
+  assert.match(tools[1], /^- recall id=call-x page 1: /)
+  assert.match(tools[2], /^- recall id=E1 layer thinking page 1 /)
+  assert.deepEqual(tools.slice(3, 4), ["Exact query identifiers the hits above do not hold:"])
+  assert.match(tools[4], /^- "delta-7" in the conversation — recall id=E1 page 1: Episode E1 — Continue work — conversation \[User\]: we discussed alpha and delta-7 here/)
+  assert.equal(tools.length, 5)
+  const thinking = (await h.controller.recall("s", { query, layer: "thinking" })).split("\n")
+  assert.equal(thinking[0], "Historical evidence, page 1 of 1 (1 hit)")
+  assert.match(thinking[1], /^- recall id=E1 layer thinking page 1 /)
+  assert.deepEqual(thinking.slice(2, 3), ["Exact query identifiers the hits above do not hold:"])
+  assert.match(thinking[3], /^- "beta-9" in tool output — recall id=call-x page 1: …call call-x Tool: read .*the build printed beta-9 before it stopped$/)
+  assert.match(thinking[4], /^- "delta-7" in the conversation — recall id=E1 page 1: Episode E1 — Continue work — conversation \[User\]: we discussed alpha and delta-7 here/)
+  assert.equal(thinking.length, 5)
+  // Every pointer is an address a fetch takes, to a page holding its identifier.
+  for (const [, identifier, target] of [...conversation, ...tools, ...thinking].map((line) => /^- "([^"]+)" .* — recall id=(.+?): /.exec(line) ?? [])) {
+    if (!identifier) continue
+    const fetched = await h.controller.recall("s", { id: target })
+    assert.ok(fetched.startsWith(`recall id=${target} `), `${target} is an address a fetch takes: ${fetched.slice(0, 60)}`)
+    assert.ok(fetched.includes(identifier), `${target} fetches a page holding ${identifier}`)
+  }
+  // At the full depth every page is a hit itself: nothing is left to point at.
+  const full = await h.controller.recall("s", { query, layer: "full" })
+  assert.equal(full.split("\n")[0], "Historical evidence, page 1 of 1 (3 hits)")
+  assert.doesNotMatch(full, /Exact query identifiers/)
+})
+
+test("a first page without a hit says where the exact identifiers are, or that no archived page holds them", async () => {
+  const h = await threeHomes()
+  assert.match(await h.controller.recall("s", { query: "beta-9", layer: "conversation" }),
+    /^No matching snippets\. Where exact query identifiers appear:\n- "beta-9" in tool output — recall id=call-x page 1: .*beta-9/)
+  const nowhere = 'No matching snippets. "gamma-7" appears on no archived page; try broader keywords.'
+  for (const layer of ["conversation", "tools", "thinking", "full"]) {
+    assert.equal(await h.controller.recall("s", { query: "gamma-7", layer }), nowhere, layer)
+  }
+  assert.equal(await h.controller.recall("s", { query: "gamma-7", layer: "conversation", episode: "E1" }),
+    'No matching snippets. "gamma-7" appears on no archived page in E1; try broader keywords.')
+  // A later page of nothing stays as it was.
+  assert.equal(await h.controller.recall("s", { query: "gamma-7", layer: "conversation", page: 2 }), "No more search results.")
+})
+
+test("an identifier no page of this session holds is pointed at its graduated note, which fetches", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "session wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  await createProjectStore(h.storage, "test").graduate([{ note: "Title: Earlier\nWork: delta-5 was settled in the earlier session.", end: Date.now() }], "origin")
+  for (const layer of ["conversation", "tools", "thinking"]) {
+    assert.match(await h.controller.recall("s", { query: "delta-5", layer }),
+      /^No matching snippets\. Where exact query identifiers appear:\n- "delta-5" in an archive note — recall id=P1 page 1: .*delta-5/, layer)
+  }
+  assert.match(await h.controller.recall("s", { id: "P1 page 1" }), /delta-5 was settled/, "the pointer's address fetches the note")
+  const page = (await h.controller.recall("s", { query: "session delta-5 zzz-typo", layer: "conversation" })).split("\n")
+  assert.match(page[1], /^- recall id=E1 page 1: /)
+  assert.deepEqual(page.slice(2, 3), ["Exact query identifiers the hits above do not hold:"])
+  assert.deepEqual(page.slice(3).map((line) => line.replace(/: .*$/, "")).sort(), [
+    '- "delta-5" in an archive note — recall id=P1 page 1',
+    '- "zzz-typo" appears on no archived page.',
+  ])
+  assert.equal(page.length, 5)
+})
+
+test("only a first page carries the trailer: a second page of the same query stays as it was", async () => {
+  const h = harness()
+  const call = { id: "a3", type: "assistant", content: [
+    { type: "tool", id: "call-x", name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "the build printed beta-9" }] } },
+  ] }
+  // Five episodes hold alpha: four fill the first page, the fifth is a second page.
+  const words = ["first", "second", "third", "fourth", "fifth"]
+  const rows = []
+  let result
+  for (const [at, word] of words.entries()) {
+    if (at) rows.push(completed(`c${at}`, result))
+    if (at === 2) rows.push(call)
+    rows.push(user(`u${at + 1}`, `${word} wording about alpha`), running(`c${at + 1}`))
+    result = await compactRows(h, rows)
+    rows.length = 0
+  }
+  // A live context holds every completed compaction, then the work after the last cut.
+  h.state.rows = [completed("c5", result), user("live", "x")]
+  const query = { query: "alpha beta-9", layer: "conversation" }
+  const first = (await h.controller.recall("s", { ...query, page: 1 })).split("\n")
+  assert.equal(first[0], "Historical evidence, page 1 of 2 (5 hits)")
+  assert.equal(first.length, 7, "header, four hits, the trailer's heading and its one line")
+  assert.deepEqual(first.slice(5, 6), ["Exact query identifiers the hits above do not hold:"])
+  assert.match(first[6], /^- "beta-9" in tool output — recall id=call-x page 1: ….*the build printed beta-9$/)
+  assert.equal((await h.controller.recall("s", { ...query, page: 2 })).split("\n").length, 2, "the fifth hit alone")
+})
+
 test("a corrupt archived row and an out-of-range page return plain content, never a tool failure", async () => {
   const h = harness()
   const first = await compactRows(h, [user("u1", "episode wording"), running("c1")])

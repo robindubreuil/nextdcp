@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, paginate, parseTarget, recallPage, resolveHandle, search, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, incidentalOf, LAYERS, MAX_SEARCH_HITS, paginate, parseTarget, POINTER_LINES, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatCatalog } from "../src/catalog.ts"
 import { recencyBoost } from "../src/time.ts"
 
@@ -786,4 +786,137 @@ test("phrase preference never bridges a recall echo and centers a genuine later 
   assert.match(hit.snippet, /genuine conclusion/)
   assert.doesNotMatch(hit.snippet, /budget gate reserve budget gate reserve/)
   assert.deepEqual(search('"budget gate reserve"', [{ id: "echo", text: echoed, echoes: [[0, echoed.length]] }]), [])
+})
+
+const none = { places: [], absent: [], rest: [] }
+
+test("a search page says where the exact identifiers its hits do not hold are archived, and nothing when it holds them", () => {
+  const corpus = [{ id: "E1", text: "we discussed alpha at length", layer: "conversation" }, { id: "call-1", text: "alpha ran with beta-2 installed", layer: "tools", outsideChain: true }]
+  const found = pointers("alpha beta-2", corpus, "conversation", search("alpha beta-2", corpus, MAX_SEARCH_HITS, "conversation"))
+  assert.deepEqual(found, { ...none, places: [{ identifiers: ["beta-2"], target: "call-1 page 1", home: "tools", below: false, outsideChain: true, excerpt: "alpha ran with beta-2 installed" }] })
+  assert.equal(formatPointers(found), `- "beta-2" in tool output (outside the active episode chain) — recall id=call-1 page 1: alpha ran with beta-2 installed`)
+  const held = [{ id: "E1", text: "alpha ran with beta-2", layer: "conversation" }]
+  assert.deepEqual(pointers("alpha beta-2", held, "conversation", search("alpha beta-2", held, MAX_SEARCH_HITS, "conversation")), none)
+})
+
+test("a merged hit shows its kept page alone: an identifier only a copy holds still gets its pointer, to that copy", () => {
+  const corpus = [{ id: "E9", text: "alpha alpha alpha", layer: "conversation" }, { id: "E8", text: "alpha and beta-2", layer: "conversation" }, { id: "call-1", text: "beta-2 output", layer: "tools" }]
+  const merged = [{ id: "E9", page: 1, score: 2, snippet: "alpha alpha alpha", identifiers: ["beta-2"], also: [{ id: "E8", page: 1 }] }]
+  // The copy first; a line left over adds the tool page, a second home.
+  assert.deepEqual(pointers("alpha beta-2", corpus, "conversation", merged).places.map((place) => [place.identifiers, place.target]), [[["beta-2"], "E8 page 1"], [["beta-2"], "call-1 page 1"]])
+  const tools = [corpus[0], corpus[2]]
+  assert.deepEqual(pointers("alpha beta-2", tools, "conversation", merged).places.map((place) => place.target), ["call-1 page 1"])
+})
+
+test("a place already past the first page of hits is named lower in this result, on one line", () => {
+  const corpus = ["E1", "E2", "E3", "E4", "E5"].map((id) => ({ id, text: id === "E5" ? "alpha beta-2" : "alpha", layer: "conversation" }))
+  const hits = corpus.map((document, at) => ({ id: document.id, page: 1, score: 1 - at / 10, snippet: document.text }))
+  const found = pointers("alpha beta-2", corpus, "conversation", hits)
+  assert.equal(hits.length, SEARCH_PAGE_HITS + 1)
+  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "E5 page 1", true]])
+  assert.equal(formatPointers(found), `- "beta-2" lower in this result — recall id=E5 page 1: alpha beta-2`)
+})
+
+test("an original comes before reasoning and a note is last: tool output, the conversation, thinking, then an archive note", () => {
+  const tool = { id: "call-1", text: "alpha beta-2 output", layer: "tools" }, talk = { id: "E2", text: "alpha beta-2 said", layer: "conversation" }
+  const think = { id: "E3", text: "alpha beta-2 reasoned", thinking: true }, note = { id: "E4#note", note: true, text: "alpha beta-2 concluded" }
+  const query = "alpha beta-2", at = (corpus) => pointers(query, corpus, "thinking", search(query, corpus, MAX_SEARCH_HITS, "thinking"))
+  const homes = [{ id: "E1", text: "alpha", thinking: true }, tool, talk, note]
+  assert.deepEqual(at(homes).places.map((place) => [place.home, place.target]), [["tools", "call-1 page 1"], ["conversation", "E2 page 1"]])
+  assert.deepEqual(at([{ id: "E1", text: "alpha", thinking: true }, note]).places.map((place) => place.target), ["catalog E4 page 1"])
+  // Thinking ranks at every depth like a note: past the hit budget it is still found.
+  const spoken = [{ id: "E1", text: "alpha", layer: "conversation" }, think]
+  const found = pointers(query, spoken, "conversation", [{ id: "E1", page: 1, score: 1, snippet: "alpha" }])
+  assert.equal(formatPointers(found), `- "beta-2" in model thinking (unverified) — recall id=E3 layer thinking page 1: alpha beta-2 reasoned`)
+})
+
+test("a page stands for every uncovered identifier it holds literally, only in that identifier's own best home", () => {
+  const query = "alpha beta-2 gamma-3"
+  const one = [{ id: "E1", text: "alpha", layer: "conversation" }, { id: "call-1", text: "alpha beta-2 and gamma-3 in one output", layer: "tools" }]
+  assert.deepEqual(pointers(query, one, "conversation", search(query, one, MAX_SEARCH_HITS, "conversation")).places.map((place) => place.identifiers), [["beta-2", "gamma-3"]])
+  // gamma-3's own best place is lower in this result: it keeps its line, and is not absorbed by the tool page.
+  const corpus = [...one, { id: "E5", text: "alpha gamma-3 said", layer: "conversation" }]
+  const hits = [1, 2, 3, 4].map((page) => ({ id: "E1", page, score: 1, snippet: "alpha" })).concat([{ id: "E5", page: 1, score: 0.5, snippet: "alpha gamma-3 said" }])
+  const found = pointers(query, corpus, "conversation", hits)
+  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "call-1 page 1", false], [["gamma-3"], "E5 page 1", true], [["gamma-3"], "call-1 page 1", false]])
+})
+
+test("the rarest identifier gets its line first, at the page the query itself ranks best", () => {
+  const corpus = [{ id: "E1", text: "alpha", layer: "conversation" }, { id: "c0", text: "alpha common-1 common-1 common-1", layer: "tools" }, { id: "c1", text: "alpha common-1", layer: "tools" }, { id: "c2", text: "alpha common-1", layer: "tools" }, { id: "r0", text: "alpha rare-1", layer: "tools" }]
+  const found = pointers("alpha common-1 rare-1", corpus, "conversation", search("alpha common-1 rare-1", corpus, MAX_SEARCH_HITS, "conversation"))
+  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target]), [[["rare-1"], "r0 page 1"], [["common-1"], "c0 page 1"]])
+})
+
+test("four pointer lines at most: the identifiers past them are named, never dropped", () => {
+  const names = ["one-1", "two-2", "three-3", "four-4", "five-5", "six-6"]
+  const corpus = [{ id: "E1", text: "we discussed alpha at length", layer: "conversation" }, ...names.map((name, at) => ({ id: `c${at}`, text: `alpha ${name} detail`, layer: "tools" }))]
+  const query = `alpha ${names.join(" ")}`
+  const found = pointers(query, corpus, "conversation", search(query, corpus, MAX_SEARCH_HITS, "conversation"))
+  assert.equal(found.places.length, POINTER_LINES)
+  assert.deepEqual(found.rest, ["five-5", "six-6"])
+  const lines = formatPointers(found).split("\n")
+  assert.equal(lines.length, POINTER_LINES + 1)
+  assert.equal(lines.at(-1), `- "five-5", "six-6" are archived too; narrow the query to them.`)
+})
+
+test("a bare number is no identifier for a pointer: counts, dates and line numbers all match one", () => {
+  const corpus = [{ id: "E1", text: "alpha", layer: "conversation" }]
+  assert.deepEqual(pointers("alpha 150816", corpus, "conversation", search("alpha 150816", corpus, MAX_SEARCH_HITS, "conversation")), none)
+  assert.deepEqual(pointers("alpha 150816 zzz-typo", corpus, "conversation", []).absent, ["zzz-typo"])
+})
+
+test("a first page without a hit says where the exact identifiers are archived, or that none is", () => {
+  const tool = [{ id: "call-1", text: "alpha beta-2 output", layer: "tools" }]
+  const elsewhere = pointers("alpha beta-2", tool, "conversation", [])
+  assert.equal(formatMiss(elsewhere), "No matching snippets. Where exact query identifiers appear:\n- \"beta-2\" in tool output — recall id=call-1 page 1: alpha beta-2 output")
+  const corpus = [{ id: "E1", text: "alpha beta-2", layer: "conversation" }]
+  const miss = pointers("gamma zzz-typo", corpus, "conversation", [])
+  assert.deepEqual(miss, { ...none, absent: ["zzz-typo"] })
+  assert.equal(formatMiss(miss), 'No matching snippets. "zzz-typo" appears on no archived page; try broader keywords.')
+  assert.equal(formatMiss(miss, "E12"), 'No matching snippets. "zzz-typo" appears on no archived page in E12; try broader keywords.')
+  assert.equal(formatMiss({ ...none, absent: ["zzz-typo", "yyy-typo"] }), 'No matching snippets. "zzz-typo", "yyy-typo" appear on no archived page; try broader keywords.')
+  assert.equal(formatMiss(none), "No matching snippets. Try broader keywords or exact identifiers.")
+})
+
+test("a thinking page and a conversation page of one episode share its id: each is read for what it holds alone", () => {
+  // The runtime names both documents after the episode, conversation first: only the layer tells them apart.
+  const spoken = { id: "E1", text: "alpha beta-2", layer: "conversation" }, think = { id: "E1", text: "alpha gamma-3 reasoned", thinking: true }
+  const shown = [{ id: "E1", page: 1, score: 1, snippet: "alpha beta-2" }]
+  assert.deepEqual(pointers("alpha beta-2", [spoken, think], "conversation", shown), none, "an identifier the shown conversation page holds is shown, whatever its thinking page holds")
+  const found = pointers("alpha beta-2 gamma-3", [spoken, think], "conversation", shown)
+  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.home, place.below]), [[["gamma-3"], "E1 layer thinking page 1", "thinking", false]])
+  // The same identifier on both pages: the layer asked for names its place first; a line
+  // left over adds the other page, never the same page twice.
+  const both = [spoken, { ...think, text: "alpha beta-2 reasoned" }, { id: "call-1", text: "alpha output", layer: "tools" }]
+  const tool = [{ id: "call-1", page: 1, score: 1, snippet: "alpha output" }]
+  const targets = (asked) => pointers("alpha beta-2", both, asked, tool).places.map((place) => [place.target, place.home])
+  assert.deepEqual(targets("conversation"), [["E1 page 1", "conversation"], ["E1 layer thinking page 1", "thinking"]])
+  assert.deepEqual(targets("thinking"), [["E1 layer thinking page 1", "thinking"], ["E1 page 1", "conversation"]])
+})
+
+test("digits alone inside a longer identifier weigh nothing by themselves: a typo'd identifier is a clean miss", () => {
+  const other = [{ id: "E1", text: "delta-7 was chosen, and 7 tests failed", layer: "conversation" }]
+  const ids = (corpus) => search("gamma-7", corpus).map((hit) => hit.id)
+  assert.deepEqual(ids(other), [], "another identifier's digits, or a bare count, are no evidence of gamma-7")
+  assert.deepEqual(ids([{ ...other[0], text: "gamma needs a look" }]), ["E1"], "the word beside the digits is still a word")
+  assert.deepEqual(ids([{ ...other[0], text: "delta-7 was set aside for gamma-7" }]), ["E1"], "the identifier whole carries its digits")
+  assert.deepEqual(search("v0.35.0", [{ id: "E1", text: "bumped to 0.35", layer: "conversation" }]), [], "a version is exact: its digits alone match no other version")
+  // A number the query gives alone names evidence like any word, beside an identifier or by itself.
+  const bare = (query) => search(query, other).map((hit) => hit.id)
+  assert.deepEqual(bare("issue 7"), ["E1"])
+  assert.deepEqual(bare("gamma-7 7"), ["E1"])
+  assert.deepEqual(incidentalOf("issue 7 gamma-7 v0.35.0 E7 ses_a1"), new Set(["0", "35"]), "a number the query gives alone is no incidental digit, wherever else it appears")
+})
+
+test("a word run is bounded: a blob of millions of one character is searched, never thrown on", () => {
+  // V8's engine keeps a backtrack entry per character of a greedy run on its own stack: an
+  // unbounded word regex throws past some four million two-byte characters. A run is read
+  // in pieces, and the pieces of one run stay one word.
+  const blob = "ж".repeat(4_500_000), documents = [{ id: "E1", text: `${blob} zebra` }, { id: "E2", text: "zebra zebra" }]
+  assert.deepEqual(search("zebra", documents).map((hit) => hit.id), ["E2", "E1"], "the blob is a word to rank past, not a crash")
+  assert.deepEqual(identifiersOf(`${blob}-v2`).map((needle) => needle.terms.at(-1)), ["v2"], "a query that is one still yields its identifier")
+  // A CJK bigram across a piece boundary is a word of its page like any other: the long
+  // page holds 字母, the short one its two characters apart, which alone would rank first.
+  const head = "漢".repeat(1023)
+  assert.deepEqual(search("字母", [{ id: "A", text: `${head}字母` }, { id: "B", text: "字。母" }]).map((hit) => hit.id), ["A", "B"], "the page holding the bigram ranks first")
 })

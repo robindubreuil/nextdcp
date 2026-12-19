@@ -164,7 +164,7 @@ export function echoesRule(quote: string, rules: readonly string[]): boolean {
 type Words = { readonly text: readonly string[]; readonly spans: readonly (readonly [number, number])[] }
 /** A word keeps its marks — a vowel sign or tone mark is part of it — and folds
  *  width and case: an unspaced run is one word. */
-const WORD = /[\p{L}\p{N}\p{M}_']+/gu
+const WORD = /[\p{L}\p{N}\p{M}_']{1,1024}/gu
 /** Lowercased words with their [start, end) spans in the source text. */
 const wordsOf = (text: string): Words => {
   const list: string[] = [], spans: [number, number][] = []

@@ -7,7 +7,7 @@ import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DES
 import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
-import { address, ALSO_SHOWN, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1365,12 +1365,19 @@ export function createController(context: Plugin.Context) {
       // Graduated notes join only unfiltered queries: they have no layer home, and at
       // the full layer the note itself is the fetchable original. The cached documents
       // array is never mutated — the corpus is per-call.
-      const graduated = !scope && layer === "full" ? await projectNotes() : []
-      const corpus: readonly SearchDocument[] = scope ? documents.filter((document) => document.episodes?.includes(scope)) : graduated.length ? [...documents, ...graduated.map((note): SearchDocument =>
-        ({ id: note.id, text: formatGraduated(note), boost: recencyBoost(note.end), graduated: { session: note.session, end: note.end } }))] : documents
+      const graduatedDocuments = async (): Promise<readonly SearchDocument[]> => (await projectNotes()).map((note): SearchDocument =>
+        ({ id: note.id, text: formatGraduated(note), boost: recencyBoost(note.end), graduated: { session: note.session, end: note.end } }))
+      const graduated = !scope && layer === "full" ? await graduatedDocuments() : []
+      const corpus: readonly SearchDocument[] = scope ? documents.filter((document) => document.episodes?.includes(scope)) : graduated.length ? [...documents, ...graduated] : documents
       if (!corpus.length) return "Nothing is archived to search yet."
       const hits = search(query, corpus, MAX_SEARCH_HITS, layer), at = page ?? 1, start = (at - 1) * SEARCH_PAGE_HITS
-      if (start >= hits.length) return at === 1 ? "No matching snippets. Try broader keywords or exact identifiers." : "No more search results."
+      // An identifier on no page of this session may live in a graduated note, which has no
+      // layer home and ranks at the full depth alone: only then does a narrower probe widen.
+      const locate = async (): Promise<PointerFound> => {
+        const found = pointers(query, corpus, layer, hits)
+        return found.absent.length && !scope && layer !== "full" ? pointers(query, [...documents, ...await graduatedDocuments()], layer, hits) : found
+      }
+      if (start >= hits.length) return at === 1 ? formatMiss(await locate(), scope) : "No more search results."
       const lines = hits.slice(start, start + SEARCH_PAGE_HITS).map((hit) => {
         // A thinking hit addresses the thinking layer, the fetch that returns its page.
         const depth: Layer | undefined = hit.thinking ? "thinking" : undefined
@@ -1386,7 +1393,11 @@ export function createController(context: Plugin.Context) {
           : ""
         return `- ${target}${also}${label}: ${hit.snippet}`
       })
-      return `Historical evidence${scope ? ` in ${scope}` : ""}, page ${at} of ${Math.ceil(hits.length / SEARCH_PAGE_HITS)} (${hits.length} hit${hits.length === 1 ? "" : "s"})${hits.length === MAX_SEARCH_HITS ? `; top ${MAX_SEARCH_HITS} matches only—narrow the query for other evidence` : ""}\n${lines.join("\n")}`
+      // A first page also says where the exact identifiers its hits do not hold are archived
+      // — another layer, lower in this result, or nowhere. Later pages stay as they are.
+      const found = at === 1 ? await locate() : undefined
+      const trailer = found && (found.places.length || found.absent.length) ? `\nExact query identifiers the hits above do not hold:\n${formatPointers(found, scope)}` : ""
+      return `Historical evidence${scope ? ` in ${scope}` : ""}, page ${at} of ${Math.ceil(hits.length / SEARCH_PAGE_HITS)} (${hits.length} hit${hits.length === 1 ? "" : "s"})${hits.length === MAX_SEARCH_HITS ? `; top ${MAX_SEARCH_HITS} matches only—narrow the query for other evidence` : ""}\n${lines.join("\n")}${trailer}`
     } catch (error) { log("recall", error); return `Recall unavailable: ${error instanceof Error ? error.message : "unexpected error"}` }
   }
   // Main-authored edits replace the canonical working state, never append a notes

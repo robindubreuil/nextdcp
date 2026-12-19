@@ -991,7 +991,10 @@ latest note riding with the summary, and recall-output echoes, which are exclude
 from ranking while retaining fetchable text/page alignment.
 
 BM25 ranks bounded passages, with Unicode-normalized terms and CJK unigrams and
-overlapping bigrams. Prefer compact weighted query coverage, whole/quoted phrases
+overlapping bigrams. A word run is read in pieces of at most 1024 characters and
+re-joined into one word: the engine keeps a backtrack entry per character of a
+greedy run on its own stack, so an unbounded run of some millions of one
+character would throw instead of search. Prefer compact weighted query coverage, whole/quoted phrases
 and exact structured identifiers, including their internal punctuation. Keep
 original offsets through normalization and do not form matches across recall
 echoes. These are bounded ranking preferences, not new mandatory-match filters:
@@ -1000,6 +1003,21 @@ by how rarely the corpus holds it: a page carrying the rare one of two query
 identifiers ranks near a page carrying both, a version string on hundreds of pages
 lifts little, and one the corpus lacks altogether (a date, a typo) lifts nothing.
 A hit records the query identifiers its page holds literally.
+Digits a query gives only inside a longer identifier weigh nothing on a page
+holding no query identifier whole; a number the query gives alone keeps its
+weight everywhere.
+A first results page carries at most `POINTER_LINES` pointer lines for the
+query identifiers its hits hold on no page literally (a bare number is never
+pointed at): where each is archived — the layer's own home first, then tool
+output, the conversation, model thinking, an archive note last — as the
+fetchable address of a page holding it whole with a short excerpt
+(`snippet(text, offset, 80, 320)`), or lower in this same result, whose tail
+needs no fetch. The rarest identifier comes first; a merged hit stands for its
+copies. Identifiers past the lines are counted, and one on no archived page is
+said to be absent, so a miss at one depth never reads as a miss everywhere.
+One unbounded full-depth probe of the corpus finds them; only an identifier
+absent from every page of the session may live in a graduated note, so only
+then does a narrower-layer probe widen to the notes.
 
 An optional query-only `episode: "E57"` filters by active episode provenance before
 ranking. Dialogue and archive notes belong to their episode; row/call originals

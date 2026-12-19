@@ -783,8 +783,16 @@ error codes), without silently dropping broader lexical matches. Quoting is a
 ranking preference, not a mandatory-match filter, and an identifier counts for
 more the fewer archived pages hold it. Copies of one near-identical output (a
 status line returned by hundreds of calls) are one hit whose `also` addresses
-fetch every copy. If the relevant episode is
-known, add a query-only scope, for example
+fetch every copy. A first results page also says where the exact query
+identifiers its hits do not hold are archived — in tool output, in the
+conversation, in model thinking, in an archive note, or lower in this same
+result — each as a
+fetchable address with a short excerpt, and names one that is on no archived
+page; a bare number names nothing specific and is never pointed at. Digits a
+query gives only inside a longer identifier (the `7` of `gamma-7`) weigh
+nothing on a page holding no query identifier whole: matched alone, they are
+another identifier's digits, a count or a date.
+If the relevant episode is known, add a query-only scope, for example
 `recall({ query: "requestCompact", episode: "E16", layer: "tools" })`.
 This searches only that active episode's evidence; it never silently widens a
 miss to other episodes, off-chain originals or project graduated notes.
