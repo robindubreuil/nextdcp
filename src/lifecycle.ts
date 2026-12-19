@@ -75,8 +75,10 @@ export function createLifecycle(raw: Storage) {
         if (await raw.get(deletedKey(id)) === undefined) await raw.set(deletedKey(id), true)
       })
       await drain(tasks.pending)
-      // Everything admitted before the tombstone has settled; subsequent mutations
-      // from another instance must check the same tombstone under this write lock.
+      // Everything admitted before the tombstone has settled; a mutation from another
+      // plugin instance in this process reads the same tombstone under this write lock.
+      // The lock is per process: a write another process admitted before the tombstone
+      // is fenced by the tombstone it reads before it lands, and by nothing after.
       await exclusive(writeKey(id), async () => {})
     },
     /** A tombstone is also a durable cleanup journal. Legacy `true` records are
@@ -89,7 +91,11 @@ export function createLifecycle(raw: Storage) {
         const page = await raw.scan({ prefix, after, limit: 500 })
         for (const entry of page.entries) {
           if (!entry.key.startsWith(prefix)) throw new Error("Invalid deletion journal entry")
-          if (entry.value !== CLEARED) yield decodeURIComponent(entry.key.slice(prefix.length))
+          if (entry.value === CLEARED) continue
+          // A key this plugin never wrote (hand-edited storage) names no session: it is
+          // skipped and named, never left to strand every tombstone behind it.
+          try { yield decodeURIComponent(entry.key.slice(prefix.length)) }
+          catch { console.warn(`[nextdcp] skipped malformed deletion journal entry ${entry.key}`) }
         }
         if (page.next !== undefined && page.next === after) throw new Error("Deletion journal scan did not advance")
         after = page.next

@@ -94,3 +94,14 @@ test("the deletion journal pages legacy pending tombstones and keeps completed n
   await assert.rejects(createLifecycle(raw).storage.set("sessions/a/rows/late", "must not land"), /archive is closed/)
   assert.equal(raw.values.get("sessions/live/rows/r"), "untouched")
 })
+
+test("a malformed deletion journal key names no session and strands no tombstone behind it", async () => {
+  const raw = storage(), lifecycle = createLifecycle(raw), warnings = []
+  for (const [key, value] of [["deleted/bad%", true], ["deleted/after", true]]) raw.values.set(key, value)
+  const warn = console.warn
+  console.warn = (message) => warnings.push(message)
+  const pending = []
+  try { for await (const id of lifecycle.pendingDeletions()) pending.push(id) } finally { console.warn = warn }
+  assert.deepEqual(pending, ["after"])
+  assert.deepEqual(warnings, ["[nextdcp] skipped malformed deletion journal entry deleted/bad%"])
+})
