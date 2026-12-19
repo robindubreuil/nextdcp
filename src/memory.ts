@@ -33,6 +33,10 @@ export type Checkpoint = {
    *  summary, where a warning row never reaches the model. */
   readonly note?: string
 }
+/** Every key a record's top level can hold: what a reader may find stored, bound to the type. */
+export const RECORD_FIELDS: Record<keyof Checkpoint, true> = {
+  id: true, parent: true, episode: true, author: true, working: true, constraints: true, retiredConstraints: true, users: true, generator: true, note: true,
+}
 export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string }
 
 /** The episode ends at the selected checkpoint (default: running), not at native compaction's retained-tail cut. */

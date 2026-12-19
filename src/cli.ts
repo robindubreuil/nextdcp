@@ -5,7 +5,7 @@
 //   ocq messages [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
 //   ocq calls    [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 //   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
-//   ocq cuts     [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
+//   ocq cuts     [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 //   ocq state    [session|all] [--limit N | --all] [--json]
 //
 // Complements nextdcp's curated recall archive with raw facts straight from
@@ -28,14 +28,18 @@
 // chain, the latest working state and every stored fallback warning. The
 // plugin's console output never reaches the server log, so these two views
 // are where a fallback can be seen at all.
+//
+// Every listing is bounded to the rows nearest the present, and `state`
+// names each stored field and entry this build cannot read: an older ocq
+// must not hide what a newer nextdcp wrote, nor call it nothing.
 
 import { existsSync } from "node:fs"
 import { object } from "./guards.ts"
-import { laneLine } from "./working.ts"
+import { WORKING_FIELDS, laneLine } from "./working.ts"
 import { durableTokens } from "./estimate.ts"
 import { partTokens, tokens, type Part } from "./tokens.ts"
 import { defaultDatabase } from "./host.ts"
-import type { Row } from "./memory.ts"
+import { RECORD_FIELDS, type Row } from "./memory.ts"
 import { rowCalls } from "./store.ts"
 
 const PROGRAM = "ocq"
@@ -47,7 +51,7 @@ usage:
   ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
   ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
-  ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
+  ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
 
   <session>  a full or shortened ses_ id, or a slug prefix; omitted, the
@@ -63,17 +67,25 @@ shown the same way. 'ocq calls' lists tool calls — filter by --name to
 follow one tool across a session, then 'ocq show <session> <seq> --part N'
 for a call's full input and output.
 
+--limit (default 30) keeps the rows nearest the present: the first N of a
+listing ranked newest or largest first (sessions, cuts all, state all), and
+the latest N of one read oldest first (messages, calls, a session's cuts), up
+to the end --seq names (:B, A:B); a start with no end (A, A:) takes the first
+N from there.
+
 'ocq cuts' lists compaction rows with their author: main (the session
 model wrote the state), compactor (a selected compaction model), legacy
-(an older nextdcp build) or native (the host compacted on its own — the
-fallback nextdcp reports as a warning). FLAGS marks a cut made in a
+(an older nextdcp build, which recorded none), native (the host compacted
+on its own — the fallback nextdcp reports as a warning) or unknown (one
+this ocq does not know: a newer nextdcp build's — update nextdcp). FLAGS
+marks a cut made in a
 subagent's session (sub) and one that no later row read (unread: no user
 message and no tool-calling turn came after it before a later cut
 replaced it; --unread lists only those). BEFORE is what a cut
 replaced: its four nearest earlier rows, with the tools they called,
 nearest last. 'ocq state' reads nextdcp's saved records: the checkpoint
 chain with the latest working state, and the fallback warnings kept per
-session.`
+session; a stored field or entry its own build cannot read is named, not skipped.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -122,16 +134,32 @@ function count(options: Options, name: string): number | undefined {
   return parsed
 }
 
-/** Applies --limit (default 30) unless --all; reports truncation on stderr. */
-function bounded<T>(rows: readonly T[], total: number, options: Options): readonly T[] {
+/** Applies --limit (default 30) unless --all; reports truncation on stderr.
+ *  A listing ranked newest or largest first keeps its first N rows. One read
+ *  oldest first keeps its latest N — the rows nearest the present, up to the
+ *  end --seq names — except that a start with no end takes the first N from
+ *  there: its latest rows would be the listing's own, and --seq would select
+ *  nothing. Each notice names the end it kept and how many rows lie past it. */
+function bounded<T>(rows: readonly T[], options: Options, keep: "first" | "last"): readonly T[] {
   if (options.all === true) {
     if (options.limit !== undefined) fail("--all and --limit are mutually exclusive")
     return rows
   }
   const limit = count(options, "limit") ?? 30
   if (limit < 1) fail("--limit expects a positive integer")
-  if (rows.length > limit) console.error(`${PROGRAM}: showing ${limit} of ${total} — pass --all or --limit N`)
-  return rows.slice(0, limit)
+  if (rows.length <= limit) return rows
+  const hidden = rows.length - limit, repair = "pass --all or --limit N"
+  const { from, to } = seqRange(options)
+  if (keep === "last" && from !== undefined && to === undefined) {
+    console.error(`${PROGRAM}: showing the first ${limit} of ${rows.length} — ${hidden} later hidden; ${repair}`)
+    return rows.slice(0, limit)
+  }
+  if (keep === "first") {
+    console.error(`${PROGRAM}: showing ${limit} of ${rows.length} — ${repair}`)
+    return rows.slice(0, limit)
+  }
+  console.error(`${PROGRAM}: showing the latest ${limit} of ${rows.length} — ${hidden} earlier hidden; ${repair}`)
+  return rows.slice(-limit)
 }
 
 /** A comma-separated list option; empty entries are ignored, an empty list fails. */
@@ -153,11 +181,17 @@ function binder(params: SQLInputValue[]): Bind {
   return (entry) => { params.push(entry); return "?" }
 }
 
-/** --seq A, A:B, :B or A: → SQL conditions and their parameters. */
-function seqFilter(options: Options, where: string[], bind: Bind) {
+/** --seq A, A:B, :B or A: as its bounds; one the option leaves open is undefined. */
+function seqRange(options: Options): { from: number | undefined; to: number | undefined } {
   const range = value(options, "seq")
   if (range !== undefined && !/^\d*(?::\d*)?$/.test(range)) fail(`--seq expects A, A:B, :B or A:, got "${range}"`)
   const [from, to] = (range?.split(":") ?? []).map((part) => (part === "" || part === undefined ? undefined : Number(part)))
+  return { from, to }
+}
+
+/** --seq A, A:B, :B or A: → SQL conditions and their parameters. */
+function seqFilter(options: Options, where: string[], bind: Bind) {
+  const { from, to } = seqRange(options)
   if (from !== undefined) where.push(`seq >= ${bind(from)}`)
   if (to !== undefined) where.push(`seq <= ${bind(to)}`)
 }
@@ -305,8 +339,7 @@ function sessionsCommand(args: readonly string[], options: Options, database: Da
                      ${callCount}
               FROM session_v2 s ${where} ORDER BY ${ORDERS[sort as keyof typeof ORDERS]}`)
     .all(...params) as unknown as (SessionRow & { calls?: number })[]
-  const total = rows.length
-  const limited = bounded(rows, total, options)
+  const limited = bounded(rows, options, "first")
   const now = Date.now()
   if (options.json === true) {
     console.log(JSON.stringify(limited.map((row) => ({
@@ -435,7 +468,7 @@ function messagesCommand(args: readonly string[], options: Options, database: Da
   const stored = database
     .prepare(`SELECT id, seq, type, time_created, data FROM session_message WHERE ${where.join(" AND ")} ORDER BY seq`)
     .all(...params) as unknown as StoredMessage[]
-  const limited = bounded(stored, stored.length, options)
+  const limited = bounded(stored, options, "last")
   const read = reader(database)
   const view = limited.map((row) => {
     const message = read(row), data = messageData(message)
@@ -520,7 +553,7 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
   const rows = database
     .prepare(`SELECT * FROM (${CALLS}) ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq, ordinal`)
     .all(...params) as unknown as CallRow[]
-  const calls = bounded(rows, rows.length, options).map(toCall)
+  const calls = bounded(rows, options, "last").map(toCall)
   if (options.json === true) {
     console.log(JSON.stringify(calls, null, 2))
     return
@@ -624,7 +657,7 @@ function showCommand(args: readonly string[], options: Options, database: Databa
 
 // --- cuts -----------------------------------------------------------------------
 
-const AUTHORS = ["main", "compactor", "legacy", "native"] as const
+const AUTHORS = ["main", "compactor", "legacy", "native", "unknown"] as const
 type Author = (typeof AUTHORS)[number]
 type CutRow = StoredMessage & { session_id: string; sub: number; unread: number }
 type Cut = {
@@ -694,7 +727,10 @@ function cutAuthor(data: Record<string, unknown>): { author: Author; generator: 
   const metadata = object(data.metadata) ? data.metadata : undefined
   const next = metadata !== undefined && object(metadata.nextdcp) ? metadata.nextdcp : undefined
   if (!next) return { author: "native", generator: null }
-  return { author: next.author === "main" || next.author === "compactor" ? next.author : "legacy", generator: typeof next.model === "string" ? next.model : null }
+  // No build before this one recorded an author beyond main and compactor, and an older one recorded none:
+  // an author this ocq does not know is a newer nextdcp build's, never a legacy one's.
+  const author = next.author === "main" || next.author === "compactor" ? next.author : next.author === undefined ? "legacy" : "unknown"
+  return { author, generator: typeof next.model === "string" ? next.model : null }
 }
 
 function toCut(row: CutRow, read: (row: StoredMessage) => Message): Omit<Cut, "before" | "after"> {
@@ -713,7 +749,7 @@ function cutsCommand(args: readonly string[], options: Options, database: Databa
   const every = args[0] === "all"
   const id = every ? undefined : ownSession(args, "cuts", database)
   const authors = list(options, "author")
-  for (const author of authors ?? []) if (!(AUTHORS as readonly string[]).includes(author)) fail(`--author expects main, compactor, legacy or native, got "${author}"`)
+  for (const author of authors ?? []) if (!(AUTHORS as readonly string[]).includes(author)) fail(`--author expects main, compactor, legacy, native or unknown, got "${author}"`)
   const where: string[] = ["m.type = 'compaction'"], params: SQLInputValue[] = [], bind = binder(params)
   if (id !== undefined) where.push(`m.session_id = ${bind(id)}`)
   seqFilter(options, where, bind)
@@ -725,8 +761,8 @@ function cutsCommand(args: readonly string[], options: Options, database: Databa
     .all(...params) as unknown as CutRow[]
   const read = reader(database), around = neighbourhood(database)
   const matched = rows.map((row) => toCut(row, read)).filter((cut) => authors === undefined || authors.includes(cut.author))
-  // The rows around a cut are read for the cuts shown only.
-  const cuts = bounded(matched, matched.length, options).map((cut) => ({ ...cut, ...around(cut.session, cut.seq) })), now = Date.now()
+  // The rows around a cut are read for the cuts shown only. Across every session the cuts are newest first, so --seq anchors nothing there.
+  const cuts = bounded(matched, options, every ? "first" : "last").map((cut) => ({ ...cut, ...around(cut.session, cut.seq) })), now = Date.now()
   if (options.json === true) {
     console.log(JSON.stringify(cuts.map((cut) => ({
       session: cut.session, seq: cut.seq, status: cut.status, author: cut.author, model: cut.model, generator: cut.generator,
@@ -821,6 +857,15 @@ function printState({ session, head, chain, record, warnings }: StateEntry) {
   console.log(`${session}  ${label}`)
   const working = record && object(record.working) ? record.working : undefined
   const items = (name: string, list: readonly string[]) => { if (list.length) console.log(`${name} (${list.length}):\n${list.map((item) => `  - ${item}`).join("\n")}`) }
+  // What this build cannot read, it names. The writer admits a field or an entry
+  // only in the shape of its own build, so one stored beyond that shape came from
+  // another nextdcp version, newer or older: an older ocq must not print a state
+  // shorter than the one stored without saying so.
+  const unread = new Map<string, number>()
+  const count = (name: string, stored: unknown, shown: number) => {
+    const total = Array.isArray(stored) ? stored.length : stored === undefined ? 0 : 1
+    if (total > shown) unread.set(name, total - shown)
+  }
   /** Rules as the next context reads them, each with the user's words that prove
    *  it: a bare string is an older record's rule, the user's own words. */
   const rules = (list: unknown): readonly (readonly [string, string | undefined])[] => (Array.isArray(list) ? list : []).flatMap((item: unknown): readonly (readonly [string, string | undefined])[] => {
@@ -833,27 +878,43 @@ function printState({ session, head, chain, record, warnings }: StateEntry) {
   // user's words already: neither has a line beneath it.
   const constraints = (list: unknown) => {
     const entries = rules(list)
+    count("constraints", list, entries.length)
     if (entries.length) console.log(`constraints (${entries.length}):\n${entries.map(([rule, proof]) => `  - ${rule}${proof ? `\n      user: ${proof}` : ""}`).join("\n")}`)
   }
   if (working) {
+    count("objective", working.objective, typeof working.objective === "string" ? 1 : 0)
     if (typeof working.objective === "string") console.log(`objective: ${working.objective}`)
-    // Lanes as the next context reads them; an unreadable entry is skipped, as every other list skips one.
-    items("lanes", (Array.isArray(working.lanes) ? working.lanes : []).flatMap((lane: unknown) => {
+    // Lanes as the next context reads them; an unreadable entry is skipped, as in every other list, and counted.
+    const lanes = Array.isArray(working.lanes) ? working.lanes.flatMap((lane: unknown) => {
       if (!object(lane) || typeof lane.lane !== "string" || !lane.lane) return []
       const status = lane.status === "active" || lane.status === "done" ? lane.status : "pending"
       return [laneLine({ lane: lane.lane, status, ...(typeof lane.doneWhen === "string" ? { doneWhen: lane.doneWhen } : {}), ...(typeof lane.evidence === "string" ? { evidence: lane.evidence } : {}) })]
-    }))
+    }) : []
+    items("lanes", lanes)
+    count("lanes", working.lanes, lanes.length)
     constraints(working.constraints)
-    items("state", strings(working.state))
-    items("next", strings(working.next))
+    const state = strings(working.state), next = strings(working.next)
+    items("state", state)
+    count("state", working.state, state.length)
+    items("next", next)
+    count("next", working.next, next.length)
     const references = Array.isArray(working.references)
       ? working.references.flatMap((ref) => (object(ref) && typeof ref.id === "string" && typeof ref.why === "string" ? [`${ref.id}: ${ref.why}`] : [])) : []
+    count("references", working.references, references.length)
     if (references.length) console.log(`references (${references.length}): ${references.join("; ")}`)
   } else {
     constraints(record?.constraints)
     const summary = typeof episode?.summary === "string" ? oneline(episode.summary) : ""
     if (summary) console.log(`summary: ${clip(summary, 120).body}`)
   }
+  // A stored field outside the lists this build reads was written by another nextdcp version, as was an
+  // entry left unread above: named, with the way back, instead of skipped in silence.
+  const unknown = record === null ? [] : [
+    ...Object.keys(record).filter((key) => !Object.hasOwn(RECORD_FIELDS, key)).map((key) => `record.${key}`),
+    ...Object.keys(working ?? {}).filter((key) => !WORKING_FIELDS.includes(key)),
+  ]
+  if (unknown.length) console.log(`unknown fields (${unknown.length}): ${unknown.join(", ")} — another nextdcp version stored them and this build does not show them; update nextdcp`)
+  if (unread.size) console.log(`not shown (${[...unread.values()].reduce((total, n) => total + n, 0)}), of a shape this build does not read: ${[...unread].map(([name, n]) => `${name} ${n}`).join(", ")} — update nextdcp`)
   if (record && typeof record.note === "string") console.log(`note: ${record.note}`)
   if (!warnings.length) console.log("warnings: none")
   else {
@@ -871,7 +932,7 @@ function stateCommand(args: readonly string[], options: Options, database: Datab
   const entries: StateEntry[] = [...storedRecords(database, id)].map(([session, { records, warnings, updated }]) =>
     ({ session, head: latest.get(session) ?? null, ...chainOf(records, latest.get(session) ?? null), warnings, updated }))
     .sort((a, b) => b.updated - a.updated)
-  const shown = every ? bounded(entries, entries.length, options) : entries
+  const shown = every ? bounded(entries, options, "first") : entries
   if (options.json === true) {
     console.log(JSON.stringify(shown.map(({ updated: _updated, ...entry }) => entry), null, 2))
     return

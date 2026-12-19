@@ -122,7 +122,7 @@ ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N |
 ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
 ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
-ocq cuts      [session|all] [--author main,compactor,legacy,native] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
+ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
 ```
 
@@ -154,9 +154,11 @@ count, its estimate and its calls come out the same whichever era wrote it.
 
 `ocq cuts` lists every compaction row with its author — `main` (the session
 model wrote the state), `compactor` (a selected compaction model, named in
-`MODEL`), `legacy` (an older nextdcp build) or `native` (the host compacted
-on its own: the fallback nextdcp reports as a warning, and the one to look
-for first) — with the row's status, estimated size and summary; `--author`
+`MODEL`), `legacy` (an older nextdcp build, which recorded none), `native`
+(the host compacted on its own: the fallback nextdcp reports as a warning,
+and the one to look for first) or `unknown` (one this ocq does not know: a
+newer nextdcp build's — update nextdcp) — with the row's status, estimated
+size and summary; `--author`
 and `--seq` narrow the list. `FLAGS` marks a cut made in a subagent's
 session (`sub`) and one that `--unread` keeps: a cut no later row read — no
 user message and no tool-calling turn came after it before a later cut
@@ -169,7 +171,19 @@ checkpoint chain with the latest working state (objective, lanes, constraints �
 each rule with the user's words that prove it beneath — state, next, references,
 and the note the last cut left), and the fallback
 warnings kept per session. `cuts all` and `state all` sweep every session,
-`--limit` bounding `state all`.
+`--limit` bounding both.
+
+`--limit` (default 30) keeps the rows nearest the present: the first N of a
+listing ranked newest or largest first (`sessions`, `cuts all`, `state all`),
+and the latest N of one read oldest first (`messages`, `calls`, a session's
+cuts), up to the end `--seq` names (`:B`, `A:B`). A `--seq` that names a
+start and no end (`A`, `A:`) anchors there instead — the first N from that
+row, where the reading goes forward — since its latest rows would be the
+listing's own. `ocq state` names every stored field another
+nextdcp version wrote that its own build does not know (`unknown fields
+(N): …`) and every entry of a shape it cannot read (`not shown (N): state
+2, …`), each with `— update nextdcp`, instead of printing a state that
+silently lacks them.
 
 ## Compaction model
 

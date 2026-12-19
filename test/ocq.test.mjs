@@ -272,6 +272,38 @@ test("messages filter, meter and time exactly as the plugin would", async (t) =>
   assert.deepEqual(beta.map((row) => row.preview), ["legacy question", "legacy body [read,edit]", "done [read]"])
 })
 
+test("--limit keeps the rows nearest the present, or the first N from a start --seq names without an end", async (t) => {
+  const { db } = await fixture(t)
+  // ses_sub0005 holds seq 0..22, read oldest first: the limit keeps the latest rows, oldest first still.
+  const seqs = (out) => lines(out).slice(1).map((line) => Number(cells(line)[0]))
+  const latest = run(db, "messages", "sub-five", "--limit", "3")
+  assert.deepEqual(seqs(latest.out), [20, 21, 22])
+  assert.match(latest.err, /showing the latest 3 of 23 — 20 earlier hidden/)
+  // A start without an end is the one selection whose latest rows would be the listing's own: it anchors there.
+  const forward = run(db, "messages", "sub-five", "--seq", "5:", "--limit", "3")
+  assert.deepEqual(seqs(forward.out), [5, 6, 7])
+  assert.match(forward.err, /showing the first 3 of 18 — 15 later hidden/)
+  assert.deepEqual(seqs(run(db, "messages", "sub-five", "--seq", "5", "--limit", "3").out), [5, 6, 7], "a bare start anchors the same")
+  // A range with both bounds has an end of its own: like journalctl -n, the limit keeps the rows ending at B.
+  const closed = run(db, "messages", "sub-five", "--seq", "5:10", "--limit", "2")
+  assert.deepEqual(seqs(closed.out), [9, 10], "inside a closed range")
+  assert.match(closed.err, /showing the latest 2 of 6 — 4 earlier hidden/)
+  const ending = run(db, "messages", "sub-five", "--seq", ":10", "--limit", "3")
+  assert.deepEqual(seqs(ending.out), [8, 9, 10], "an end without a start keeps the latest rows: those ending at B")
+  assert.match(ending.err, /showing the latest 3 of 11 — 8 earlier hidden/)
+  // The calls and cuts of a session follow the same rule.
+  const calls = (...args) => JSON.parse(run(db, "calls", "sub-five", "--json", ...args).out).map((call) => `${call.seq}.${call.ordinal}`)
+  assert.deepEqual(calls("--limit", "2"), ["20.0", "21.0"])
+  assert.deepEqual(calls("--seq", "3:", "--limit", "2"), ["3.0", "3.1"])
+  assert.deepEqual(calls("--seq", ":3", "--limit", "2"), ["3.1", "3.2"])
+  const cuts = run(db, "cuts", "sub-five", "--json", "--limit", "2")
+  assert.deepEqual(JSON.parse(cuts.out).map((cut) => cut.seq), [19, 22])
+  assert.match(cuts.err, /showing the latest 2 of 7 — 5 earlier hidden/)
+  assert.deepEqual(JSON.parse(run(db, "cuts", "sub-five", "--json", "--seq", "4:", "--limit", "2").out).map((cut) => cut.seq), [4, 6])
+  // A listing ranked newest first keeps its first rows; --seq adds no anchor to cuts all.
+  assert.deepEqual(JSON.parse(run(db, "cuts", "all", "--json", "--limit", "3").out).map((cut) => cut.seq), [30, 20, 15])
+})
+
 test("show renders re-attached parts, clips, and prints raw JSON on demand", async (t) => {
   const { db } = await fixture(t)
   const last = run(db, "show", "alpha-one")
@@ -369,8 +401,9 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   assert.deepEqual(names("--seq", "1"), ["read@1.2", "read@1.3", "shell@1.4"])
   assert.deepEqual(names("--seq", ":0"), [])
   const truncated = run(db, "calls", "alpha-one", "--limit", "1")
-  assert.match(truncated.err, /showing 1 of 3/)
+  assert.match(truncated.err, /showing the latest 1 of 3 — 2 earlier hidden/)
   assert.equal(lines(truncated.out).length, 2, "header plus one row")
+  assert.equal(cells(lines(truncated.out)[1])[2], "shell", "the call nearest the present, not the first one")
   assert.deepEqual(json(db, "calls", "empty"), [])
 })
 
@@ -403,8 +436,8 @@ test("cuts name who authored every compaction row", async (t) => {
   assert.deepEqual(cuts().map((cut) => [cut.seq, cut.estTokens > 0, cut.created]), [[10, true, 10_000], [15, true, 15_000], [20, true, 20_000], [30, true, 30_000]])
   assert.deepEqual(cuts("--author", "main,legacy").map((cut) => cut.author), ["legacy", "main"])
   assert.deepEqual(cuts("--seq", "15:20").map((cut) => cut.seq), [15, 20])
-  assert.deepEqual(JSON.parse(run(db, "cuts", "cut-four", "--json", "--limit", "1").out).map((cut) => cut.seq), [10], "a session's cuts read oldest first")
-  assert.match(run(db, "cuts", "cut-four", "--author", "model").err, /--author expects main, compactor, legacy or native/)
+  assert.deepEqual(JSON.parse(run(db, "cuts", "cut-four", "--json", "--limit", "1").out).map((cut) => cut.seq), [30], "a session's cuts read oldest first, so the limit keeps the latest")
+  assert.match(run(db, "cuts", "cut-four", "--author", "model").err, /--author expects main, compactor, legacy, native or unknown/)
   assert.match(run(db, "cuts", "cut-four", "--type", "user").err, /--type is not valid for cuts/)
   assert.deepEqual(json(db, "cuts", "empty"), [])
   // Every session, newest first; a row from before the plugin is native too.
@@ -415,6 +448,22 @@ test("cuts name who authored every compaction row", async (t) => {
   ])
   assert.match(lines(run(db, "cuts", "all", "--all").out)[0], /^SESSION\s+SEQ\s+AUTHOR\s+STATUS\s+MODEL\s+EST\s+FLAGS\s+SUMMARY\s+BEFORE\s+TIME$/)
   assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "cuts", "--json", "--all").out).map((cut) => cut.seq), [1], "the own session, when no reference is given")
+})
+
+test("cuts name an author this ocq does not know unknown, never an older build's", async (t) => {
+  const { db } = await fixture(t)
+  // No build before this one recorded an author beyond main and compactor, and an older one recorded none:
+  // an author beyond both is a newer nextdcp build's.
+  const { DatabaseSync } = await import("node:sqlite")
+  const writer = new DatabaseSync(db)
+  writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_n8", "ses_cut0004", "compaction", 40, 40_000, 40_000,
+    JSON.stringify({ status: "completed", summary: "newer summary", model: { id: "m", providerID: "p" }, time: { created: 40_000 },
+      metadata: { nextdcp: { version: 2, author: "planner" } } }))
+  writer.close()
+  const authors = (...args) => json(db, "cuts", "cut-four", ...args).map((cut) => [cut.seq, cut.author])
+  assert.deepEqual(authors(), [[10, "legacy"], [15, "native"], [20, "compactor"], [30, "main"], [40, "unknown"]])
+  assert.deepEqual(authors("--author", "unknown"), [[40, "unknown"]], "listed on its own")
+  assert.deepEqual(authors("--author", "legacy"), [[10, "legacy"]], "an older build's row, which recorded no author, alone")
 })
 
 test("cuts flag a subagent's cuts and those no later row read, with the rows around them", async (t) => {
@@ -489,6 +538,37 @@ test("state reads the checkpoint chain, the latest working state and every warni
   assert.match(run(db, "state", "cut-four", "--limit", "1").err, /--all and --limit apply to "state all" only/)
   assert.match(run(db, "state", "cut-four", "--seq", "1").err, /--seq is not valid for state/)
   assert.deepEqual(JSON.parse(own(db, "ses_beta0002", "state", "--json").out).map((entry) => entry.head), [null], "the own session, when no reference is given")
+})
+
+test("state names what its own build cannot show — a stored field it does not know, an entry of a shape it does not read — instead of printing a state that silently lacks it", async (t) => {
+  const { db } = await fixture(t)
+  // A record as another nextdcp version stored it: a top-level key this build
+  // dropped long ago, a working field it has never known, and entries reshaped.
+  const { DatabaseSync } = await import("node:sqlite")
+  const writer = new DatabaseSync(db)
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_new0006", null, "new-six", "New six", "/w", 0, 0, 0, 0, 0, 0, 1000, 7000)
+  writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_n7", "ses_new0006", "compaction", 7, 7000, 7000,
+    JSON.stringify({ status: "completed", summary: "new summary", time: { created: 7000 }, metadata: { nextdcp: { version: 2, author: "main" } } }))
+  writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run("plugin:006e006500780074006400630070:sessions/ses_new0006/checkpoints/msg_n7", JSON.stringify(JSON.stringify({
+    id: "msg_n7", parent: null, episode: { id: "E9", summary: "Title: New", rowIDs: [] }, author: "main", merges: [],
+    working: { objective: "Ship", risks: ["a field this build has never known"],
+      lanes: [{ lane: "Ship", status: "done", evidence: "tagged" }, { title: "a lane without a name this build reads" }],
+      state: ["src/a.ts: done", { step: "an entry of a shape this build does not read" }], next: [], references: [] },
+  })), 7000, 7000)
+  writer.close()
+  const state = run(db, "state", "new-six")
+  assert.equal(state.status, 0, "a record from another version is a fact to report, not a failure")
+  assert.deepEqual(state.out.trimEnd().split("\n"), [
+    "ses_new0006  checkpoint msg_n7 (#7)  episode E9 main  chain 1",
+    "objective: Ship",
+    "lanes (1):", "  - done: Ship — evidence: tagged",
+    "state (1):", "  - src/a.ts: done",
+    "unknown fields (2): record.merges, risks — another nextdcp version stored them and this build does not show them; update nextdcp",
+    "not shown (2), of a shape this build does not read: lanes 1, state 1 — update nextdcp",
+    "warnings: none",
+  ])
+  assert.deepEqual(JSON.parse(run(db, "state", "new-six", "--json").out).map((entry) => [entry.record.merges, entry.record.working.risks, entry.record.working.state]),
+    [[[], ["a field this build has never known"], ["src/a.ts: done", { step: "an entry of a shape this build does not read" }]]], "the JSON keeps what was stored")
 })
 
 test("the database is only ever read, and bad invocations fail loudly", async (t) => {

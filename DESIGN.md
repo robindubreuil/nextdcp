@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.31**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.32**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -1004,6 +1004,26 @@ launcher's `registerHooks` and `node:sqlite` all need it.
 `ocq` binds anonymous `?` placeholders in SQL-text order. Node 22.18's
 `node:sqlite` treats a numbered `?1` as a named parameter and throws
 `column index out of range` for positional values, where 24 and 26 accept them.
+
+`ocq` reads a store its own build need not have written, so it says what it
+cannot show rather than print a shorter truth. Every listing is bounded (default
+30) to the rows nearest the present: the first N of one ranked newest or largest
+first, and the latest N of one read oldest first — up to the end `--seq` names,
+as `journalctl --since --until -n` and `kubectl logs --tail` keep a closed
+range — except that a start with no end (`A`, `A:`) takes the first N from
+there: with a default limit its latest rows would be the listing's own, and
+`--seq` would select nothing. Each notice names the end it kept and how many
+rows lie past it. `state` names each stored field and each entry of a shape
+this build does not read, with the repair (`update nextdcp`) — in the human
+view, the JSON view returning the record as stored — and its exit status is
+unchanged: a reader behind a newer build is not a failure. `cuts` labels an
+author it does not know `unknown`, never `legacy`: no build before 0.32
+recorded more than `main` and `compactor`. Not taken: a `--last` flag (one rule
+for every listing is the smaller contract); a writer version stored in each
+record (the stored shape already tells the two cases apart); anchoring a closed
+`A:B` at its start as well (it has an end of its own, and the end of a range is
+where its conclusions are); printing the stored author in place of the label
+(the JSON view has it, and the label is one `--author` value).
 
 Local activation uses content-addressed, never-overwritten release directories
 — `src/`, `bin/` and a generated manifest — not the development checkout.

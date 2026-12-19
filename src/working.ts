@@ -151,13 +151,18 @@ const validField = {
     Array.isArray(value) && value.every((ref) => object(ref) && keys(ref, ["id", "why"]) && text(ref.id) && text(ref.why)),
 } as const
 
+/** Every field a working state can hold. A reader shows these and no others:
+ *  one stored beyond them was written by another build, and is named, not skipped silently. */
+export const WORKING_FIELDS: readonly string[] = Object.keys(validField)
+
 /** Per-field shape failures, named: the offending key and its accepted shape. */
 const fieldProblems = (fields: Record<string, unknown>): string[] => {
-  const shape: Record<string, string> = { objective: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
+  // Keyed by the shared list: a field admitted without a message here fails the typecheck, not a handoff as "unknown".
+  const shape: Record<keyof typeof validField, string> = { objective: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
     constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs" }
   return Object.keys(fields).map((key) => key in shape
-    ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key]}`
+    ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key as keyof typeof validField]}`
     : `unknown field ${key}`).filter((problem): problem is string => problem !== undefined)
 }
 
