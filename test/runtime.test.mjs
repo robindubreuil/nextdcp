@@ -649,7 +649,7 @@ test("corrupt calls do not poison exact, prefix, episode, query or graduated-not
   }
 })
 
-test("the search corpus is cached per checkpoint: warm queries rescan nothing, a new cut rebuilds it fresh", async () => {
+test("the search corpus is cached per checkpoint: warm queries rescan nothing, a new cut rebuilds it from the archive", async () => {
   const h = harness()
   let scans = 0
   const scan = h.storage.scan.bind(h.storage)
@@ -665,6 +665,46 @@ test("the search corpus is cached per checkpoint: warm queries rescan nothing, a
   h.state.rows = [completed("c1", first), user("u2", "secondcacheneedle wording"), completed("c2", second)]
   assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/, "the rebuilt corpus sees the new episode")
   assert.ok(scans > cold, "a new checkpoint invalidates the cache and rebuilds the corpus")
+})
+
+test("a cut carries the earlier episodes' documents over instead of rendering them again", async () => {
+  const h = harness(), big = "x ".repeat(4_250_000) // over TRANSCRIPT_CACHE_CHARS: the transcript cache cannot hide a re-render
+  const planning = (text) => ({ id: "a1", type: "assistant", content: [{ type: "reasoning", text }] })
+  const first = await compactRows(h, [user("u1", `${big} firstcacheneedle`), planning("planning firstcacheneedle"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "firstcacheneedle" }), /recall id=E1 page 1/)
+  // Archived rows are immutable, so this rewrite only marks episode 1's rows: a document
+  // rendered again after the cut would carry the marker where the needle was.
+  await h.store.archiveRows([user("u1", `${big} rewrittenmarker`), planning("planning rewrittenmarker")])
+  const second = await compactRows(h, [completed("c1", first), user("u2", "secondcacheneedle wording"), running("c2")])
+  h.state.rows = [completed("c1", first), user("u2", "secondcacheneedle wording"), completed("c2", second)]
+  assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/, "the rebuilt corpus sees the new episode")
+  assert.match(await h.controller.recall("s", { query: "firstcacheneedle" }), /recall id=E1 page 1/, "episode 1's documents are carried over, not rendered again")
+})
+
+test("concurrent cold queries on one session share one rebuild", async () => {
+  const h = harness()
+  let callsScans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { if (options.prefix.includes("/calls")) callsScans++; return scan(options) }
+  const first = await compactRows(h, [user("u1", "firstcacheneedle wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  const answers = await Promise.all(["firstcacheneedle", "wording"].map((query) => h.controller.recall("s", { query })))
+  for (const answer of answers) assert.match(answer, /Historical evidence, page 1 of 1 \(1 hit\)/)
+  assert.equal(callsScans, 1, "two queries that arrive before the corpus exists rebuild it once")
+})
+
+test("the index cache keeps a corpus larger than one transcript and does not evict another session for it", async () => {
+  const h = harness()
+  await h.store.archiveRows(Array.from({ length: 9 }, (_, i) => readStep(`s${i}`, 1_000_000, i)))
+  await createStore(h.storage, "t").archiveRows([readStep("t0", 100, 1)])
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  const query = async (sessionID) => { scans = 0; await h.controller.recall(sessionID, { query: "zzqqxxvv" }); return scans }
+  const out = []
+  for (const id of ["s", "s", "t", "t", "s", "t", "s", "t", "s"]) out.push(`${id}:${await query(id)}`)
+  assert.equal(out.join("  "), "s:2  s:0  t:2  t:0  s:0  t:0  s:0  t:0  s:0", "[2 = corpus built, 0 = served from the cache]")
 })
 
 test("deleted sessions graduate their episode notes into the project archive; a fresh session searches and fetches them", async () => {

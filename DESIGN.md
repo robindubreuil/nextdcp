@@ -1077,10 +1077,15 @@ Pagination preserves surrogate pairs and exact original reconstruction.
 Media returns as native file content on the page containing its label, including
 direct row/call fetches, not JSON/base64 expansion. The current model must support
 that media, and URI-only files must still exist. Archived inline text is decoded
-for search. Immutable transcript rendering uses a bounded 8-million-character LRU;
-the search corpus is cached by checkpoint, invalidated by local archive/chain
-changes, and LRU-capped under the same ceiling. Lexing a document is cached with
-it, so repeat queries never re-tokenize the corpus.
+for search. Immutable transcript rendering uses a bounded 8-million-character LRU.
+The search corpus is cached per session under the checkpoint and an archive serial
+(every local archive, chain, fork or cut bumps it), LRU-evicted whole corpora at a
+time under its own 160-million-character ceiling, which holds the largest real one
+(145 M). A mutation outdates an entry instead of dropping it: the next build carries
+its documents over by id and renders only what is new or has changed episode, so a cut
+costs one episode rather than the archive, and queries arriving during a build
+share it. Lexing a document is cached with it, so repeat queries never re-tokenize
+the corpus.
 Graduated-note caches additionally check the project's durable revision.
 
 ## Forks, lifecycle, and privacy

@@ -93,6 +93,8 @@ const handoffMetadata = (author?: Checkpoint["author"], keep?: string, model?: s
 // deletion — touches a single entry instead of a dozen maps keyed in parallel.
 type SessionState = {
   guard?: ReturnType<typeof setTimeout>
+  /** Counts the session's archive mutations: a search corpus built before the latest one is stale. */
+  archive?: number
   admission?: Promise<Admission>
   attempt?: { key: string; time: number; reason: string }
   cooldownUntil?: number
@@ -144,9 +146,13 @@ const nativeRow = (row: Row | undefined) => {
   const metadata = object(row?.metadata) ? row.metadata : {}
   return row !== undefined && !(object(metadata.nextdcp) && metadata.nextdcp.version === 2)
 }
+/** Equal provenance: the same episode ids in the same order, or both absent. */
+const sameIDs = (a?: readonly string[], b?: readonly string[]) => a === b || (!!a && !!b && a.length === b.length && b.every((id, at) => a[at] === id))
 const GUARD_TIMEOUT = 3 * 60_000
 const TRANSCRIPT_CACHE_CHARS = 8_000_000
-const INDEX_CACHE_CHARS = 8_000_000
+/** Eviction removes whole corpora, so the budget must hold the largest real one
+ *  (144,970,233 characters) with room to spare; a larger corpus is not kept. */
+const INDEX_CACHE_CHARS = 160_000_000
 /** The measurement window for the live growth rate: the most recent assistant
  *  turns whose durable tokens one backwards walk counts. */
 const RECENT_TURNS = 10
@@ -175,27 +181,35 @@ export function createController(context: Plugin.Context) {
   const windows = new Map<string, Promise<{ context: number; output: number; input?: number } | undefined>>()
   const transcripts = new Map<string, Transcript>()
   let transcriptChars = 0
-  // Search documents are immutable per id (rows and calls are write-once, transcripts
-  // never change), but the searchable set follows the archive and the active episode
-  // chain. The corpus is cached per session, keyed on the checkpoint, dropped at
-  // every archive mutation, and LRU-evicted under the same ceiling as transcripts;
-  // the next query rebuilds it from the cached transcripts.
-  const indexes = new Map<string, { checkpoint: string | null; documents: SearchDocument[]; chars: number }>()
+  // Search documents are immutable per id: rows and calls are write-once, and an
+  // episode keeps its transcript once its checkpoint exists. What follows the archive
+  // is the searchable set — the active chain and each original's episode membership —
+  // so the corpus is cached per session under the checkpoint and the session's archive
+  // serial. A mutation outdates an entry instead of dropping it: the next build carries
+  // its documents over by id and renders only what is new, so a cut costs one episode
+  // rather than the whole archive. Queries that arrive during a build share it. The
+  // cache is LRU-evicted under its own ceiling, one whole corpus at a time.
+  type IndexEntry = { checkpoint: string | null; seen: number; documents: SearchDocument[]; chars: number }
+  const indexes = new Map<string, IndexEntry>()
   let indexChars = 0
+  const inflight = new Map<string, { checkpoint: string | null; seen: number; promise: Promise<SearchDocument[]> }>()
   const dropIndex = (sessionID: string) => {
     const cached = indexes.get(sessionID)
     if (cached === undefined) return
     indexes.delete(sessionID)
     indexChars -= cached.chars
   }
+  /** An archive mutation: a corpus built before it is stale at any checkpoint. */
+  const touchArchive = (sessionID: string) => { state(sessionID).archive = (state(sessionID).archive ?? 0) + 1 }
   /** Record a session's corpus, evicting least-recently-used entries so the cache
-   *  stays bounded the way transcripts are. */
-  const keepIndex = (sessionID: string, entry: { checkpoint: string | null; documents: SearchDocument[]; chars: number }) => {
+   *  stays bounded the way transcripts are; one too large for the whole budget is not kept. */
+  const keepIndex = (sessionID: string, entry: IndexEntry) => {
     dropIndex(sessionID)
+    if (entry.chars > INDEX_CACHE_CHARS) return
     indexes.set(sessionID, entry)
     indexChars += entry.chars
     for (const [oldest, value] of indexes) {
-      if (indexChars <= INDEX_CACHE_CHARS || oldest === sessionID) break
+      if (indexChars <= INDEX_CACHE_CHARS) break
       indexes.delete(oldest)
       indexChars -= value.chars
     }
@@ -299,7 +313,7 @@ export function createController(context: Plugin.Context) {
       const ancestry = new Set(seen).add(sessionID)
       await inheritSession(info.fork.sessionID, snapshot, ancestry)
       // The import adds searchable rows, calls, and checkpoints to this archive.
-      dropIndex(sessionID)
+      touchArchive(sessionID)
       await storeFor(sessionID).inherit(info.fork.sessionID, rows, snapshot)
     })()
     const entry = state(sessionID)
@@ -604,7 +618,7 @@ export function createController(context: Plugin.Context) {
     const parent = boundary?.parent
     if (parent) await ensureCheckpoint(sessionID, parent, rows?.find((item) => item.id === parent), rows, seen, false)
     // The parent's stable half carries over; state and next start empty at the native summary.
-    dropIndex(sessionID)
+    touchArchive(sessionID)
     const inherited = parent ? await store.getCheckpoint(parent) : undefined
     // The span's user sources ride with the record: a native cut evicts its rows from
     // the live context, so they are read from the archive, or from the context while
@@ -697,7 +711,7 @@ export function createController(context: Plugin.Context) {
     const warnCycle = (message: string) => { warned = true; return models.warning(event.sessionID, message) }
     const store = storeFor(event.sessionID)
     // Archival mutates the searchable set: rows, calls, and possibly the chain.
-    dropIndex(event.sessionID)
+    touchArchive(event.sessionID)
     let rows: readonly Row[], boundary: Pending
     try {
       rows = await ctx.session.context({ sessionID: event.sessionID }, { signal: lifecycle.signal(event.sessionID) })
@@ -1186,7 +1200,8 @@ export function createController(context: Plugin.Context) {
     return calls
   }
   // Episode transcripts are immutable once their checkpoint exists, so searches can reuse them.
-  const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", calls?: ReadonlyMap<string, ArchivedCall>) => {
+  // A caller that has read the whole archive passes its rows by id and saves a read per row.
+  const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", calls?: ReadonlyMap<string, ArchivedCall>, rows?: ReadonlyMap<string, string>) => {
     const key = `${keyFor(sessionID, id)}\0${layer}`, cached = transcripts.get(key)
     if (cached !== undefined) {
       transcripts.delete(key)
@@ -1194,11 +1209,12 @@ export function createController(context: Plugin.Context) {
       return cached
     }
     const episode = episodeRows(id, catalog)
-    const rows = await Promise.all(episode.rowIDs.map(async (rowID) => ({ id: rowID, text: await store.getRow(rowID) })))
+    const read = (rowID: string) => rows?.get(rowID) ?? store.getRow(rowID)
+    const texts = await Promise.all(episode.rowIDs.map(read)), rendered = texts.map((text, at) => ({ id: episode.rowIDs[at], text }))
     // Thinking is reasoning alone: no call original is needed to render it.
-    const originals = calls ?? (layer === "conversation" || layer === "thinking" ? new Map<string, ArchivedCall>() : await callsForRows(store, rows))
+    const originals = calls ?? (layer === "conversation" || layer === "thinking" ? new Map<string, ArchivedCall>() : await callsForRows(store, rendered))
     const files: RecallFile[] = [], echoes: [number, number][] = []
-    const text = formatTranscript(id, rows, { layer, gap: episode.gap, title: episodeNote(catalog.get(id)?.summary ?? "").title, files, echoes, call: (callID) => originals.get(callID) })
+    const text = formatTranscript(id, rendered, { layer, gap: episode.gap, title: episodeNote(catalog.get(id)?.summary ?? "").title, files, echoes, call: (callID) => originals.get(callID) })
     const result = { text, files, echoes, size: text.length + files.reduce((sum, item) => sum + item.file.uri.length, 0) }
     if (result.size > TRANSCRIPT_CACHE_CHARS) return result
     transcripts.set(key, result)
@@ -1319,50 +1335,70 @@ export function createController(context: Plugin.Context) {
         indexes.delete(sessionID)
         indexes.set(sessionID, cached)
       }
-      let documents = cached?.checkpoint === checkpoint ? cached.documents : undefined
+      const seen = state(sessionID).archive ?? 0
+      // A build of the same checkpoint and serial saw what this query sees: share it.
+      const building = inflight.get(sessionID)
+      let documents = cached !== undefined && cached.checkpoint === checkpoint && cached.seen === seen ? cached.documents
+        : building?.checkpoint === checkpoint && building.seen === seen ? await building.promise : undefined
       if (documents === undefined) {
-        documents = []
-        const facts = await readFacts()
-        const rowEpisodes = new Map<string, string[]>(), callEpisodes = new Map<string, string[]>()
-        for (const episode of memory.catalog.values()) for (const id of episode.rowIDs) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
-        for (const row of facts.rows) {
-          const episodes = rowEpisodes.get(row.id)
-          if (!episodes) continue
-          try { for (const call of rowCalls(JSON.parse(row.text) as Row)) callEpisodes.set(call.id, [...new Set([...(callEpisodes.get(call.id) ?? []), ...episodes])]) }
-          catch { /* unreadable row */ }
-        }
-        for (const episode of memory.catalog.values()) {
-          const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", facts.byID)
-          documents.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id] })
-          // Thinking is its own home, ranked by each step's settled tail: the same bytes the
-          // thinking layer fetches, so a hit's page is the page the fetch returns.
-          const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID))
-          if (thinking) documents.push({ ...thinking, episodes: [episode.id] })
-          const { title, body } = episodeNote(episode.summary)
-          // The latest note already rides with the summary: a hit on it would only point back at context in view.
-          if ((title || body) && episode.id !== memory.through) documents.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
-            text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
-              ...(episode.start === undefined ? {} : { start: episode.start }), ...(episode.end === undefined ? {} : { end: episode.end }) }) })
-        }
-        for (const call of facts.calls) {
-          const callEchoes: [number, number][] = []
-          const text = formatCall(call, [], callEchoes)
-          documents.push({ id: call.id, text, layer: "tools", outsideChain: !callEpisodes.has(call.id), episodes: callEpisodes.get(call.id), ...(callEchoes.length ? { echoes: callEchoes } : {}) })
-        }
-        for (const row of facts.rows) {
-          try {
-            // Shell output and injected content (skill and attachment text) home in their
-            // row originals; a user row with neither renders empty and joins no corpus.
-            const type = JSON.parse(row.text).type
-            if (type === "shell" || type === "user" || type === "skill") {
-              const text = formatRow(row.text, (callID) => facts.byID.get(callID))
-              if (text) documents.push({ id: row.id, text, layer: "tools", outsideChain: !rowEpisodes.has(row.id), episodes: rowEpisodes.get(row.id) })
+        const build = (async (): Promise<SearchDocument[]> => {
+          const facts = await readFacts()
+          const built: SearchDocument[] = []
+          // An outdated entry's documents are final for their ids: reuse one wherever its
+          // episode membership did not move, and render only the rest.
+          const prior = new Map<string, SearchDocument>()
+          for (const document of cached?.documents ?? []) prior.set(`${document.id}\0${document.thinking ? "thinking" : "text"}`, document)
+          const rowsByID = new Map(facts.rows.map((row) => [row.id, row.text]))
+          const rowEpisodes = new Map<string, string[]>(), callEpisodes = new Map<string, string[]>(), originals: { id: string; text: string }[] = []
+          for (const episode of memory.catalog.values()) for (const id of episode.rowIDs) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
+          for (const row of facts.rows) {
+            try {
+              // Shell output and injected content (skill and attachment text) home in their row
+              // originals; a user row with neither renders empty and joins no corpus.
+              const value = JSON.parse(row.text) as Row, episodes = rowEpisodes.get(row.id)
+              for (const call of rowCalls(value)) if (episodes) callEpisodes.set(call.id, [...new Set([...(callEpisodes.get(call.id) ?? []), ...episodes])])
+              if (value.type === "shell" || value.type === "user" || value.type === "skill") originals.push(row)
+            } catch { /* unreadable row */ }
+          }
+          for (const episode of memory.catalog.values()) {
+            const old = prior.get(`${episode.id}\0text`)
+            if (old?.layer === "conversation" && sameIDs(old.episodes, [episode.id])) built.push(old)
+            else {
+              const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", facts.byID, rowsByID)
+              built.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id] })
             }
-          } catch { /* unreadable row */ }
-        }
-        keepIndex(sessionID, { checkpoint, documents, chars: documents.reduce((sum, document) => sum + document.text.length, 0) })
+            // Thinking is its own home, ranked by each step's settled tail: the same bytes the
+            // thinking layer fetches, so a hit's page is the page the fetch returns.
+            const oldThinking = prior.get(`${episode.id}\0thinking`)
+            if (oldThinking?.thinking && sameIDs(oldThinking.episodes, [episode.id])) built.push(oldThinking)
+            else {
+              const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID, rowsByID))
+              if (thinking) built.push({ ...thinking, episodes: [episode.id] })
+            }
+            const { title, body } = episodeNote(episode.summary)
+            // The latest note already rides with the summary: a hit on it would only point back at context in view.
+            if ((title || body) && episode.id !== memory.through) built.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
+              text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
+                ...(episode.start === undefined ? {} : { start: episode.start }), ...(episode.end === undefined ? {} : { end: episode.end }) }) })
+          }
+          for (const call of facts.calls) {
+            const outsideChain = !callEpisodes.has(call.id), episodes = callEpisodes.get(call.id), old = prior.get(`${call.id}\0text`)
+            if (old && old.outsideChain === outsideChain && sameIDs(old.episodes, episodes)) { built.push(old); continue }
+            const callEchoes: [number, number][] = []
+            built.push({ id: call.id, text: formatCall(call, [], callEchoes), layer: "tools", outsideChain, episodes, ...(callEchoes.length ? { echoes: callEchoes } : {}) })
+          }
+          for (const row of originals) {
+            const outsideChain = !rowEpisodes.has(row.id), episodes = rowEpisodes.get(row.id), old = prior.get(`${row.id}\0text`)
+            if (old && old.outsideChain === outsideChain && sameIDs(old.episodes, episodes)) { built.push(old); continue }
+            const text = formatRow(row.text, (callID) => facts.byID.get(callID))
+            if (text) built.push({ id: row.id, text, layer: "tools", outsideChain, episodes })
+          }
+          return built
+        })()
+        inflight.set(sessionID, { checkpoint, seen, promise: build })
+        try { documents = await build } finally { if (inflight.get(sessionID)?.promise === build) inflight.delete(sessionID) }
+        keepIndex(sessionID, { checkpoint, seen, documents, chars: documents.reduce((sum, document) => sum + document.text.length, 0) })
       }
-      // Graduated notes join only unfiltered queries: they have no layer home, and at
       // the full layer the note itself is the fetchable original. The cached documents
       // array is never mutated — the corpus is per-call.
       const graduatedDocuments = async (): Promise<readonly SearchDocument[]> => (await projectNotes()).map((note): SearchDocument =>
@@ -1588,7 +1624,7 @@ export function createController(context: Plugin.Context) {
       for (const id of sessions.keys()) clearGuard(id)
       await lifecycle.dispose()
       await Promise.allSettled([...deletions])
-      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0
+      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear()
     },
   }
 }
