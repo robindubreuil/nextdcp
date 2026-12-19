@@ -214,7 +214,7 @@ const laneOf = (item: unknown, refused: Refused[]): Lane | undefined => {
  *  wording; the shorter's words — two at least — all inside the longer's; or a
  *  run of three or more that ends both names, for an English task name puts its
  *  target last. A one-word name matches only exactly. */
-const sameLane = (one: string, other: string): boolean => {
+export const sameLane = (one: string, other: string): boolean => {
   if (wording(one) === wording(other)) return true
   const a = sig(one), b = sig(other), [short, long] = a.length <= b.length ? [a, b] : [b, a]
   if (short.length >= 2 && !minus(short, long).length) return true
@@ -264,7 +264,7 @@ const settleLanes = (sent: readonly unknown[] | undefined, prior: readonly Lane[
 
 /** The objective's wording, past what no rewording is: case, spacing and a
  *  closing mark. */
-const wording = (value: string) => value.trim().replace(/\s+/g, " ").replace(/[.!。！？?]+$/u, "").toLowerCase()
+export const wording = (value: string) => value.trim().replace(/\s+/g, " ").replace(/[.!。！？?]+$/u, "").toLowerCase()
 
 /** What a handoff did to the objective and the lanes — said once, in a main
  *  author's result and in the cut's note, as what was dropped is: the
@@ -514,6 +514,13 @@ const minus = (one: readonly string[], other: readonly string[]): string[] => {
 const digit = (word: string) => /\p{N}/u.test(word)
 /** Multiset Dice of two bags of words: twice what they share over their total. */
 const dice = (one: readonly string[], other: readonly string[]): number => one.length + other.length ? (2 * (one.length - minus(one, other).length)) / (one.length + other.length) : 0
+/** Two objectives near enough to be one goal's rewording: a third of their
+ *  significant words shared by Dice. An objective without significant words —
+ *  none, or only stopwords — is near nothing. */
+export const nearObjective = (one: string, other: string): boolean => {
+  const a = sig(one), b = sig(other)
+  return a.length > 0 && b.length > 0 && dice(a, b) >= 1 / 3
+}
 /** Where a standing rule is proven: its own message, then the proofs of the rules it gathered. */
 const proofs = (rule: Rule): UserSource[] => [...(rule.messageID ? [{ id: rule.messageID, text: rule.quote }] : []), ...(rule.sources ?? [])]
 const unique = (items: readonly UserSource[]): UserSource[] => items.filter((one, at) => items.findIndex((other) => other.id === one.id && other.text === one.text) === at)

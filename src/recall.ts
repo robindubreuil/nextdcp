@@ -1,6 +1,5 @@
 import { tokens, type ArchivedCall } from "./tokens.ts"
 import type { Result } from "@opencode/plugin/promise/tool"
-import { formatSpan } from "./time.ts"
 import { object } from "./guards.ts"
 
 /** The depth within a chapter (episode) to read or search. `conversation` is the default everywhere.
@@ -501,46 +500,6 @@ export function formatGraduated(note: { readonly id: string; readonly note: stri
   return `Graduated session note ${note.id} (from session ${shortId(note.session)})\n${note.note}`
 }
 
-export type CatalogEntry = { readonly id: string; readonly title?: string; readonly start?: number; readonly end?: number; readonly note: string }
-
-/** A handoff's Title line names an episode; a title-less entry is an adopted native
- *  (or pre-plugin) summary and says so, never a silent blank. */
-const catalogLine = (entry: CatalogEntry): string =>
-  `${entry.id} — ${entry.title ?? "(native summary)"}${entry.start !== undefined && entry.end !== undefined ? ` (${formatSpan(entry.start, entry.end)})` : ""}`
-
-/** One entry's label and whole note: the fetchable original behind a catalog line. */
-export function formatCatalogEntry(entry: CatalogEntry): string {
-  return `${catalogLine(entry)}\n${entry.note}`
-}
-
-/** Ids the counter allocated but no committed checkpoint carries — failed pre-reservation
- *  cycles or reverted branches — explain themselves instead of reading as corruption.
- *  Bounded by sanity: a range dwarfing the entry count says non-sequential ids, not gaps. */
-const gapLine = (entries: readonly CatalogEntry[]): string | undefined => {
-  const ids = entries.map((entry) => /^E\d+$/.test(entry.id) ? Number(entry.id.slice(1)) : NaN).filter((id) => Number.isSafeInteger(id) && id > 0)
-  if (ids.length < 2 || ids.length < entries.length) return undefined
-  const low = ids.reduce((min, id) => Math.min(min, id), Infinity), high = ids.reduce((max, id) => Math.max(max, id), 0)
-  const range = high - low + 1
-  if (!Number.isSafeInteger(range) || range > ids.length * 2 || range > 10_000) return undefined
-  const present = new Set(ids)
-  const missing = Array.from({ length: range }, (_, offset) => low + offset)
-    .filter((id) => !present.has(id))
-  if (!missing.length || missing.length > ids.length) return undefined
-  return `${missing.map((id) => `E${id}`).join(", ")} — allocated but never committed (failed cycles before reservations, or reverted branches)`
-}
-
-/** The sole summary surface: episode labels newest-first (numeric ID). Compact by default —
-    one line per entry — with `all` as the whole-note view. Both are plain text that
-    recallPage pages like any other target; nothing ever drops silently. */
-export function formatCatalog(entries: readonly CatalogEntry[], view: "compact" | "all" = "compact"): string {
-  const ordered = [...entries].sort((a, b) => Number(b.id.slice(1)) - Number(a.id.slice(1)) || (a.id < b.id ? -1 : 1))
-  const gaps = gapLine(entries)
-  const header = "Archive catalog (newest first) — one entry's note: recall id=catalog E<n>; every note: recall id=catalog all"
-  const lines = ordered.map((entry) => (view === "all" ? formatCatalogEntry(entry) : catalogLine(entry)))
-  return [header, ...(gaps ? [`Missing ids: ${gaps}`] : []), ...lines]
-    .join(view === "all" ? "\n\n" : "\n")
-}
-
 /** Full opaque IDs are always unambiguous. Prefixes remain accepted as user input. */
 export function shortId(id: string): string {
   return id
@@ -555,13 +514,14 @@ export function address(id: string, page?: number, layer?: Layer): string {
 }
 
 export type ParsedTarget =
-  | { readonly kind: "catalog"; readonly entry?: string; readonly all?: boolean; readonly page?: number }
+  | { readonly kind: "catalog"; readonly entry?: string; readonly objective?: string; readonly all?: boolean; readonly page?: number }
   | { readonly kind: "episode"; readonly handle: string; readonly layer?: Layer; readonly page?: number }
   | { readonly kind: "opaque"; readonly handle: string; readonly page?: number }
   | { readonly kind: "error"; readonly message: string }
 
 /** Parse a lean target address: a handle plus optional `layer <L>` and `page <n>` pairs.
-    `catalog` instead takes an optional view: `all` or one exact entry label (E<n>).
+    `catalog` instead takes one view: `all`, one exact entry label (E<n>), or the objective
+    era holding an episode (`objective E<n>`).
     A copied `recall id=…` suggestion may carry its own field marker or command word;
     no real handle starts with either, so both are tolerated and stripped. */
 export function parseTarget(input: string): ParsedTarget {
@@ -569,7 +529,7 @@ export function parseTarget(input: string): ParsedTarget {
   if (!tokens.length) return { kind: "error", message: "Provide a target: catalog, an episode (E57), a tool call, or an archived row." }
   const handle = tokens[0]
   if (handle === "catalog") {
-    let entry: string | undefined, all = false, page: number | undefined
+    let entry: string | undefined, objective: string | undefined, all = false, page: number | undefined
     for (let i = 1; i < tokens.length; i++) {
       const key = tokens[i], value = tokens[i + 1]
       if (key === "page" && value !== undefined && /^\d+$/.test(value)) {
@@ -578,11 +538,12 @@ export function parseTarget(input: string): ParsedTarget {
         i++
       }
       else if (key === "all") all = true
+      else if (key === "objective" && value !== undefined && /^E\d+$/.test(value) && objective === undefined) { objective = value; i++ }
       else if (/^E\d+$/.test(key) && entry === undefined) entry = key
-      else return { kind: "error", message: `Cannot parse catalog target near "${clip(key)}". Use: catalog [all | E<n>] [page N].` }
+      else return { kind: "error", message: `Cannot parse catalog target near "${clip(key)}". Use: catalog [all | E<n> | objective E<n>] [page N].` }
     }
-    if (all && entry !== undefined) return { kind: "error", message: "catalog takes one view: all, or one entry label (E<n>)." }
-    return { kind: "catalog", ...(all ? { all: true } : {}), ...(entry !== undefined ? { entry } : {}), ...(page !== undefined ? { page } : {}) }
+    if ([all, entry !== undefined, objective !== undefined].filter(Boolean).length > 1) return { kind: "error", message: "catalog takes one view: all, one entry label (E<n>), or one objective's episodes (objective E<n>)." }
+    return { kind: "catalog", ...(all ? { all: true } : {}), ...(entry !== undefined ? { entry } : {}), ...(objective !== undefined ? { objective } : {}), ...(page !== undefined ? { page } : {}) }
   }
   let layer: Layer | undefined, page: number | undefined
   for (let i = 1; i < tokens.length; i++) {

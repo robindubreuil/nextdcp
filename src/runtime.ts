@@ -6,7 +6,8 @@ import { adoptNative, episodeRows, noted, planCut, renderCarried, renderHandoff,
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
-import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
+import { address, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1269,9 +1270,11 @@ export function createController(context: Plugin.Context) {
       if (target?.kind === "catalog") {
         const entries = [...memory.catalog.values()].map((episode) => {
           const { title, body } = episodeNote(episode.summary)
+          const working = memory.atCut.get(episode.id)
           return {
             id: episode.id, ...(title ? { title } : {}), note: body,
-            ...(episode.start !== undefined && episode.end !== undefined ? { start: episode.start, end: episode.end } : {})
+            ...(episode.start !== undefined && episode.end !== undefined ? { start: episode.start, end: episode.end } : {}),
+            ...(working ? { working } : {})
           }
         })
         if (!entries.length) return "Nothing is archived yet."
@@ -1279,6 +1282,11 @@ export function createController(context: Plugin.Context) {
           const entry = entries.find((one) => one.id === target.entry)
           if (!entry) return `No catalog entry "${target.entry}"; recall the catalog for current labels.`
           return recallPage(`catalog ${entry.id}`, formatCatalogEntry(entry), target.page ?? page)
+        }
+        if (target.objective !== undefined) {
+          const era = eraAt(entries, target.objective)
+          if (!era) return `No episode "${target.objective}" in the archive; recall the catalog for current labels.`
+          return recallPage(`catalog objective ${target.objective}`, formatObjective(era), target.page ?? page)
         }
         // Listings page like search hits: one page per call, never a whole dump.
         return recallPage(`catalog${target.all ? " all" : ""}`, formatCatalog(entries, target.all ? "all" : "compact"), target.page ?? page ?? 1)

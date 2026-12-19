@@ -465,7 +465,12 @@ The summary carries the working state, then **`Conclusions of the last cut
 (<episode>):`** — the archive note's body, so the cut's written conclusions reach
 the next context without a fetch; a note that is all title carries none — then one
 pointer to everything older (`Older episodes and exact evidence: recall
-id=catalog; search: recall(query).`). A cut that found something ends its summary
+id=catalog; search: recall(query).`). The catalog is a hierarchy, not a flat
+list: one block per objective — a run of episodes toward one goal, newest first —
+with each lane on its own line and the episodes cut under it, so a long session
+reads as a few eras instead of hundreds of titles; `recall id=catalog objective
+E<n>` opens one objective's episodes, `catalog E<n>` one note, `catalog all` every
+note. A cut that found something ends its summary
 with **`Last cut: …`**: a compactor-written state past its target (a main-authored
 edit already heard its size at staging), entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did

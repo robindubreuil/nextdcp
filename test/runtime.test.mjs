@@ -322,22 +322,63 @@ test("catalog listings are compact and paged on demand; an entry note fetches wh
   h.state.rows = [completed("c1", first.result), user("u2", "second work"), completed("c2", second.result)]
 
   const compact = await h.controller.recall("s", { id: "catalog" })
-  assert.match(compact, /recall id=catalog page 1 \(page 1 of 1\)/, "listings return one page per call, never a whole dump")
-  assert.ok(compact.includes("\nE2 — Beta title") && compact.includes("\nE1 — Alpha title"), "one labeled line per entry")
-  assert.ok(compact.indexOf("\nE2") < compact.indexOf("\nE1"), "newest first")
+  assert.match(compact, /^recall id=catalog page 1 \(page 1 of 1\)/, "listings return one page per call, never a whole dump")
+  assert.match(compact, /\nObjective E1–E2 \(2 episodes[^)]*\): Continue current work\n  under no lane: 2 episodes\n  episodes: recall id=catalog objective E2$/m, "compact is the hierarchy: one era over both episodes — the goal as first stated, its episodes counted, the drill line")
   assert.doesNotMatch(compact, /archive note/, "compact lines carry no note bodies")
   const all = await h.controller.recall("s", { id: "catalog all" })
+  assert.match(all, /^recall id=catalog all page 1 \(page 1 of 1\)/, "the all view pages like any listing")
   assert.match(all, /alpha archive note/, "the all view carries every note")
   assert.match(all, /beta archive note/)
+  assert.ok(all.indexOf("\nE2 — Beta title") < all.indexOf("\nE1 — Alpha title"), "newest first")
+  const era = await h.controller.recall("s", { id: "catalog objective E2" })
+  assert.match(era, /^recall id=catalog objective E2 \(whole output\)/, "any episode of an era names it")
+  assert.match(era, /\n {4}E2 — Beta title[^\n]*\n {4}E1 — Alpha title/, "an objective's episodes newest first, each with its title")
   const entry = await h.controller.recall("s", { id: "catalog E1" })
-  assert.match(entry, /recall id=catalog E1 \(whole output\)/)
+  assert.match(entry, /^recall id=catalog E1 \(whole output\)/)
   assert.match(entry, /alpha archive note/)
   assert.doesNotMatch(entry, /beta archive note/, "an entry label is exact")
   assert.match(await h.controller.recall("s", { id: "catalog E9" }), /No catalog entry "E9"/)
+  assert.match(await h.controller.recall("s", { id: "catalog objective E9" }), /No episode "E9" in the archive/)
 
   const empty = harness()
   assert.match(await empty.controller.recall("s", { id: "catalog" }), /Nothing is archived yet/)
 })
+
+test("a long session reads as objectives over lanes over episodes; a drill line names an era by any of its episodes", async () => {
+  const h = harness()
+  const lane = (name, status = "active") => ({ lane: name, status })
+  const cut = (title, note, lanes) => ({ archive: `Title: ${title}\n${note}`, working: { objective: "Ship the catalog hierarchy", constraints: [], state: [], next: [], references: [], lanes }, retiredConstraints: [] })
+  h.state.queue = [
+    cut("Notes", "release notes drafted", [lane("Write the release notes")]),
+    cut("Notes done", "notes shipped", [lane("Write the release notes", "done"), lane("Report to the user", "pending")]),
+    cut("Report", "still reporting", [lane("Report to the user")]),
+  ]
+  const done = []
+  const cutUnder = async (at, rows) => {
+    h.state.rows = [...done, ...rows, running(`c${at}`)]
+    const item = event()
+    await h.controller.onCompaction(item)
+    assert.ok(item.result, `cut ${at} produces a checkpoint`)
+    done.push(completed(`c${at}`, item.result))
+  }
+  for (let at = 1; at <= 3; at++) await cutUnder(at, [user(`u${at}`, `work ${at}`)])
+  // A generated handoff never rewrites a standing objective; a staged edit opens the next era.
+  h.state.rows = [...done, user("u4", "now the installer")]
+  await publishCheckpoint(h, { archive: "Title: Installer\nA new goal: package the installer.", working: { objective: "Ship the Debian installer to the board", constraints: [], state: [], next: [], references: [], lanes: [lane("Package the installer", "pending")] } })
+  await cutUnder(4, h.state.rows.slice(done.length))
+  h.state.rows = [...done, user("u5", "still working"), running("c5")]
+
+  const compact = await h.controller.recall("s", { id: "catalog" })
+  assert.match(compact, /\nObjective E4 \(1 episode[^)]*\): Ship the Debian installer to the board\n  pending  Package the installer  \(no episode yet\)\n  under no lane: 1 episode\n  episodes: recall id=catalog objective E4\n\nObjective E1–E3 \(3 episodes[^)]*\): Ship the catalog hierarchy\n  active  Report to the user  \(E3 \| 1 episode\)\n  done  Write the release notes  \(E1–E2 \| 2 episodes\)\n  episodes: recall id=catalog objective E3$/m,
+    "newest era first over a blank line: the goal as first stated, one line per lane with its latest status and the episodes it took")
+  for (const id of ["E1", "E2", "E3"]) {
+    const era = await h.controller.recall("s", { id: `catalog objective ${id}` })
+    assert.match(era, new RegExp(`^recall id=catalog objective ${id} \\(whole output\\)`))
+    assert.match(era, /\n {4}E3 — Report[^\n]*\n  done  Write the release notes[^\n]*\n {4}E2 — Notes done[^\n]*\n {4}E1 — Notes/, `${id} names the whole era, its episodes under the lane that took them`)
+  }
+  assert.match(await h.controller.recall("s", { id: "catalog objective E9" }), /No episode "E9" in the archive/)
+})
+
 
 test("the checkpoint summary carries the last cut's conclusions; the Title line only names the episode", async () => {
   const h = harness()
@@ -346,7 +387,7 @@ test("the checkpoint summary carries the last cut's conclusions; the Title line 
   assert.match(result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\./)
   assert.doesNotMatch(result.summary, /Recall fixes/, "a title labels the catalog entry; it is not a conclusion")
   h.state.rows = [completed("c1", result)]
-  assert.match(await h.controller.recall("s", { id: "catalog" }), /\nE1 — Recall fixes/)
+  assert.match(await h.controller.recall("s", { id: "catalog objective E1" }), /\n {4}E1 — Recall fixes/, "the title labels the episode where the catalog lists episodes")
 })
 
 test("repeated evidence across episodes collapses in search with fetchable locations", async () => {

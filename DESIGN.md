@@ -923,6 +923,7 @@ call_<full opaque ID>
 msg_<full opaque ID>
 P12
 catalog
+catalog objective E7
 catalog all
 catalog E7
 ```
@@ -981,9 +982,21 @@ as such, including potentially reverted work; it remains directly fetchable.
 
 A default fetch returns up to 30,000 characters; larger originals disclose the
 remaining pages, each at most 6,000 characters. Explicit pages fetch one page;
-catalog listings also return one page per call. Compact catalog entries give
-title/time, `catalog E<n>` gives one whole note, and `catalog all` gives the note
-view. Pagination preserves surrogate pairs and exact original reconstruction.
+catalog listings also return one page per call. The default catalog is a
+hierarchy, derived at read time and never stored: one block per **objective era**,
+newest first — `Objective E612–E714 (103 episodes, 12-18 → 12-19): <the goal as
+first stated>` — then one line per lane with its latest status and the span and
+count of the episodes cut under it, the count of episodes no lane took, and the
+address of the era's episode list. An era is a run of consecutive records whose
+objective is near its predecessor's or the era's first one (Dice ≥ 1/3 over
+significant words); in doubt it splits, because a false split keeps every goal
+findable under its own line while a false merge hides one. A lane joins across
+records as the plan joins them (`sameLane`) and never within one record, where
+the plan itself keeps two apart; an episode sits under the lane that was active
+at its cut, or that it closed. A native cut keeps the era it was cut in.
+`catalog objective E<n>` lists one era's episodes newest first under their lanes,
+`catalog E<n>` gives one whole note, and `catalog all` gives the note view.
+Pagination preserves surrogate pairs and exact original reconstruction.
 
 Media returns as native file content on the page containing its label, including
 direct row/call fetches, not JSON/base64 expansion. The current model must support

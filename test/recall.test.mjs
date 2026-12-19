@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, paginate, parseTarget, recallPage, resolveHandle, search, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
-import { formatSpan, recencyBoost } from "../src/time.ts"
+import { address, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, paginate, parseTarget, recallPage, resolveHandle, search, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { formatCatalog } from "../src/catalog.ts"
+import { recencyBoost } from "../src/time.ts"
 
 test("graduated originals have stable provenance bytes and search pages fetch the matching text", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000 })
@@ -505,39 +506,18 @@ test("injected content tags in conversation, homes in the row original: skills a
   assert.equal(search("report skill body", documents, 40, "tools")[0].id, "msg_skill1", "the skill row's own home ranks first for its body")
 })
 
-test("formatCatalog is a compact index by default, whole notes on the all view, and drops nothing", () => {
-  const entries = [
-    { id: "E2", note: "older body" },
-    { id: "E10", title: "Recall fixes", start: 1_000, end: 2_000, note: "newest body" },
-    { id: "E1", note: "oldest body" },
-  ]
-  const header = "Archive catalog (newest first) — one entry's note: recall id=catalog E<n>; every note: recall id=catalog all"
-  const labeled = `E10 — Recall fixes (${formatSpan(1_000, 2_000)})`
-  assert.equal(formatCatalog(entries), [header, labeled, "E2 — (native summary)", "E1 — (native summary)"].join("\n"), "compact: one line per entry, newest first, no note bodies")
-  assert.equal(formatCatalog(entries, "all"), [header, `${labeled}\nnewest body`, "E2 — (native summary)\nolder body", "E1 — (native summary)\noldest body"].join("\n\n"), "all: every whole note")
-  assert.equal(formatCatalogEntry(entries[1]), `${labeled}\nnewest body`, "an entry fetch is its label and whole note")
-
-  const many = Array.from({ length: 40 }, (_, index) => ({ id: `E${index + 1}`, note: "n".repeat(2_000) }))
-  assert.equal(formatCatalog(many).split("\n").length, 41, "every entry gets its line; paging replaces the old drop-oldest tail")
-})
-
-test("formatCatalog names allocated-but-never-committed ids as gaps, not corruption", () => {
-  const note = (id) => ({ id, note: "body" })
-  const gap = (ids) => `Missing ids: ${ids} — allocated but never committed (failed cycles before reservations, or reverted branches)`
-  assert.equal(formatCatalog([note("E1"), note("E3")]).split("\n")[1], gap("E2"), "a hole between committed ids names the missing id")
-  assert.equal(formatCatalog([note("E1"), note("E3")], "all").split("\n\n")[1], gap("E2"), "the all view carries the same labeled line")
-  assert.equal(formatCatalog([note("E1"), note("E3"), note("E5")]).split("\n")[1], gap("E2, E4"), "every hole in range is named")
-  assert.equal(formatCatalog([note("E1"), note("E2")]).split("\n")[1], "E2 — (native summary)", "contiguous ids add no line")
-  assert.equal(formatCatalog([note("E1")]).split("\n")[1], "E1 — (native summary)", "a single entry cannot show a gap")
-  assert.equal(formatCatalog([note("E1"), note("E9")]).split("\n")[1], "E9 — (native summary)", "a range dwarfing the entries reads as non-sequential ids, not gaps")
-})
-
 test("parseTarget reads every rendered address and rejects what it cannot mean", () => {
   assert.deepEqual(parseTarget("catalog"), { kind: "catalog" })
   assert.deepEqual(parseTarget("catalog all"), { kind: "catalog", all: true })
   assert.deepEqual(parseTarget("catalog E7"), { kind: "catalog", entry: "E7" })
   assert.deepEqual(parseTarget("catalog E7 page 2"), { kind: "catalog", entry: "E7", page: 2 })
   assert.deepEqual(parseTarget("catalog all page 3"), { kind: "catalog", all: true, page: 3 })
+  assert.deepEqual(parseTarget("catalog objective E7"), { kind: "catalog", objective: "E7" })
+  assert.deepEqual(parseTarget("catalog objective E7 page 2"), { kind: "catalog", objective: "E7", page: 2 })
+  assert.match(parseTarget("catalog all objective E7").message, /one view/)
+  assert.match(parseTarget("catalog E7 objective E7").message, /one view/)
+  assert.match(parseTarget("catalog objective").message, /Cannot parse catalog target near "objective"/)
+  assert.match(parseTarget("catalog objective E7 objective E8").message, /Cannot parse catalog target near "objective"/)
   assert.deepEqual(parseTarget("E57"), { kind: "episode", handle: "E57" })
   assert.deepEqual(parseTarget("id=E57"), { kind: "episode", handle: "E57" }, "a copied field marker is tolerated")
   assert.deepEqual(parseTarget("recall id=E57 layer tools page 2"), { kind: "episode", handle: "E57", layer: "tools", page: 2 }, "so is the whole rendered suggestion")

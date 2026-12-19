@@ -103,6 +103,9 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
   // state of its own. It is completed in memory from the nearest ancestor that holds
   // one, as a cut now adopts it: nothing is written, and every read path stays read-only.
   let near: WorkingMemory | undefined, origin = "", working = latest?.working, note = latest?.note
+  /** The working state in force at each record's cut, by episode id: its own, or for a
+   *  native record holding none the carried state the loop completes it with. */
+  const atCut = new Map<string, WorkingMemory>()
   for (const record of lineage) {
     if (record.working) { near = record.working; origin = record.episode.id }
     else if (record.episode.native && near) {
@@ -110,6 +113,8 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
       near = { ...carried(near), ...(record.constraints ? { constraints: record.constraints as readonly Rule[] } : {}) }
       if (record === latest) { working = near; note ??= carriedNote(origin) }
     } else near = undefined
+    const state = record.working ?? (record.episode.native ? near : undefined)
+    if (state) atCut.set(record.episode.id, state)
   }
   // A record's list is cumulative and replaces what came before it — a restore writes the rule out of
   // the list it is in, even when that leaves the list empty — and a record without one inherits.
@@ -122,6 +127,7 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
     constraints: working?.constraints ?? latest?.constraints ?? [], through: latest?.episode.id, note,
     /** The rules still retired at the current checkpoint, from the whole lineage, each once. */
     retired: [...uniqueRetired.values()],
+    atCut,
     /** The chain's user sources, oldest first; complete only when every record brought its own. */
     users: lineage.flatMap((record) => record.users ?? []),
     usersComplete: lineage.every((record) => record.users !== undefined) }
