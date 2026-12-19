@@ -31,12 +31,36 @@ export type SearchDocument = {
   readonly echoes?: readonly (readonly [number, number])[]
 }
 type Location = { readonly id: string; readonly page: number }
-export type SearchHit = { readonly id: string; readonly page: number; readonly score: number; readonly snippet: string; readonly note?: boolean; readonly thinking?: boolean; readonly graduated?: { readonly session: string; readonly end: number }; readonly outsideChain?: boolean; readonly also?: readonly Location[] }
+export type SearchHit = { readonly id: string; readonly page: number; readonly score: number; readonly snippet: string; readonly note?: boolean; readonly thinking?: boolean; readonly graduated?: { readonly session: string; readonly end: number }; readonly outsideChain?: boolean; readonly also?: readonly Location[]
+  /** Query identifiers this page holds literally (an exact path, symbol, version or number). */
+  readonly identifiers?: readonly string[] }
 export const RECALL_PAGE_CHARS = 6_000
 /** Whole-original recall returns up to five pages in one call; only larger originals page. */
 export const RECALL_ALL_CHARS = 5 * RECALL_PAGE_CHARS
 export const SEARCH_PAGE_HITS = 4
 export const MAX_SEARCH_HITS = 40
+/** Copies of one near-identical output (a status line returned by hundreds of calls) merge
+ *  on their lead: the matched sentence or paragraph from the match on, digits aside. A
+ *  sentence shorter than TWIN_LEAD_MIN runs on to its end — a brief clause is no family —
+ *  and a lead is capped at TWIN_BODY_CHARS. Less than TWIN_BODY_MIN characters after the
+ *  match never merge copies: a brief line under different inputs is distinct evidence.
+ *  Measured on the longest real session (24,000 calls): a checkpoint status line in 700
+ *  copies and 24 template variants takes one hit; a failed edit merges per tool and error,
+ *  never across errors; a fixed window from the match left 24 of the top 40 one template. */
+export const TWIN_BODY_CHARS = 240
+export const TWIN_BODY_MIN = 120
+export const TWIN_LEAD_MIN = 40
+const LEAD_END = /[.]\s|\n\s*\n|\\n\\n/gu
+const lead = (body: string): string => {
+  let end = Math.min(body.length, TWIN_BODY_CHARS)
+  for (const match of body.matchAll(LEAD_END)) {
+    const at = match.index + match[0].length
+    if (at >= TWIN_LEAD_MIN) { end = Math.min(at, TWIN_BODY_CHARS); break }
+  }
+  return body.slice(0, end)
+}
+/** Fetchable twin locations listed on one hit line; the rest are counted. */
+export const ALSO_SHOWN = 8
 /** A step's reasoning ranks by its settled tail alone: the shortest suffix estimated at
  *  this many tokens. The exploration before it is echo — too long and noisy to rank. */
 export const THINKING_TAIL_TOKENS = 1_000
@@ -84,6 +108,8 @@ function tailStart(body: string): number {
 
 const normalized = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ")
 type Literal = { readonly text: string; readonly terms: readonly string[] }
+/** A query identifier: a path, symbol, version or number, also kept as typed for display. */
+type Identifier = Literal & { readonly raw: string }
 const literal = (text: string): Literal => {
   const parsed = words(text)
   return { text: parsed.length ? normalized(text.slice(parsed[0].index, parsed.at(-1)!.end)) : "", terms: parsed.map((word) => word.text) }
@@ -151,7 +177,7 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const quoted = [...query.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => match[1] ?? match[2])
   const phrases = (quoted.length ? quoted : [query]).map(literal).filter((needle) => needle.terms.length > 1)
   const identifiers = [...new Set([...query.matchAll(/[\p{L}\p{M}\p{N}_]+(?:[./\\:#-][\p{L}\p{M}\p{N}_]+)*/gu)]
-    .map((match) => match[0]).filter((word) => /[_./\\:#-]|\p{N}|[a-z][A-Z]/u.test(word)))].map(literal)
+    .map((match) => match[0]).filter((word) => /[_./\\:#-]|\p{N}|[a-z][A-Z]/u.test(word)))].map((raw): Identifier => ({ raw, ...literal(raw) }))
   const literalStarts = new Set([...phrases, ...identifiers].flatMap((needle) => needle.terms.slice(0, 1)))
   // Archive notes are the author's conclusions and thinking tails the model's settled
   // reasoning: both rank at every depth, labeled. A thinking-layer query ranks tails alone.
@@ -173,8 +199,35 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const totalWeight = [...weights.values()].reduce((sum, value) => sum + value, 0)
   const idealSpan = terms.reduce((sum, term) => sum + term.length + 1, 0)
   const k = 1.2, b = 0.75
-  type Draft = { readonly hit: SearchHit; readonly core: string; readonly size: number }
-  const drafts = corpus.flatMap(({ id, page, text, parsed, counts, note, thinking, boost, graduated, outsideChain, echoes }): Draft[] => {
+  type Draft = { hit: SearchHit; readonly core: string; readonly size: number; readonly body: string }
+  // Literal identifier matches, once per page carrying a query term, and on how many pages
+  // each identifier lives. One the corpus lacks altogether (a date, a typo) lifts nothing.
+  const located = new Map<(typeof corpus)[number], { readonly starts: Map<string, number[]>; readonly found: (ReturnType<typeof literalMatch> | undefined)[] }>()
+  const bearing = identifiers.map(() => 0)
+  for (const item of corpus) {
+    if (!item.counts.size) continue
+    const starts = new Map<string, number[]>()
+    for (let at = 0; at < item.parsed.length; at++) if (literalStarts.has(item.parsed[at].text)) {
+      const positions = starts.get(item.parsed[at].text)
+      if (positions) positions.push(at)
+      else starts.set(item.parsed[at].text, [at])
+    }
+    const found = identifiers.map((needle) => literalMatch(needle, item.parsed, starts.get(needle.terms[0]) ?? [], item.text, item.echoes))
+    found.forEach((match, at) => { if (match) bearing[at]++ })
+    located.set(item, { starts, found })
+  }
+  const live = bearing.map((count, at) => (count > 0 ? at : -1)).filter((at) => at >= 0)
+  // An identifier is weighted by how rarely the corpus holds it: a page carrying the
+  // rare one of two query identifiers ranks near a page carrying both, and is not held
+  // back by a common one (a version string on hundreds of pages).
+  const rarity = bearing.map((count) => Math.log(1 + (corpus.length - count + 0.5) / (count + 0.5)))
+  const rarityTotal = live.reduce((sum, at) => sum + rarity[at], 0)
+  const identifierBoost = (found: readonly (ReturnType<typeof literalMatch> | undefined)[]): number => {
+    const matched = live.filter((at) => found[at])
+    return matched.length ? 4 * (matched.reduce((sum, at) => sum + rarity[at], 0) / rarityTotal) ** 2 : 0
+  }
+  const drafts = corpus.flatMap((item): Draft[] => {
+    const { id, page, text, parsed, counts, note, thinking, boost, graduated, outsideChain, echoes } = item
     let score = 0
     for (const term of terms) {
       const count = counts.get(term) ?? 0
@@ -207,37 +260,55 @@ export function search(query: string, documents: readonly SearchDocument[], limi
         best = coverage; index = matches[left].index; end = word.end; span = width
       }
     }
-    const starts = new Map<string, number[]>()
-    for (let at = 0; at < parsed.length; at++) if (literalStarts.has(parsed[at].text)) {
-      const positions = starts.get(parsed[at].text)
-      if (positions) positions.push(at)
-      else starts.set(parsed[at].text, [at])
-    }
-    const locate = (needle: Literal) => literalMatch(needle, parsed, starts.get(needle.terms[0]) ?? [], text, echoes) ?? []
-    const phraseMatches = phrases.flatMap(locate), identifierMatches = identifiers.flatMap(locate)
+    const { starts, found } = located.get(item)! // only pages bearing a query term were located
+    const phraseMatches = phrases.flatMap((needle) => literalMatch(needle, parsed, starts.get(needle.terms[0]) ?? [], text, echoes) ?? [])
+    const identifierMatches = found.filter((match) => match !== undefined)
     // Keep lexical recall (no new hard filter), but repeated generic words must not
     // overwhelm complete, compact evidence or an exact path/symbol/error identifier.
     score *= 0.25 + 0.75 * (best / totalWeight) ** 2
     if (terms.length > 1) score *= 1 + 0.5 * Math.min(1, idealSpan / Math.max(idealSpan, end - index))
     score *= 1 + (phrases.length ? 2 * phraseMatches.length / phrases.length : 0)
-    score *= 1 + (identifiers.length ? 4 * (identifierMatches.length / identifiers.length) ** 2 : 0)
+    score *= 1 + identifierBoost(found)
     const preferred = phraseMatches[0] ?? identifierMatches[0]
     if (preferred) { index = preferred.index; end = preferred.end }
     // The matched core is what identifies the evidence; its surroundings differ per transcript.
     const core = words(text.slice(index, end)).map((word) => word.text)
-    return [{ hit: { id, page, score: score * boost, snippet: snippet(text, index), ...(note ? { note: true } : {}), ...(thinking ? { thinking: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}) }, core: core.join(" "), size: core.length }]
+    return [{ hit: { id, page, score: score * boost, snippet: snippet(text, index), ...(note ? { note: true } : {}), ...(thinking ? { thinking: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}),
+      ...(identifierMatches.length ? { identifiers: found.flatMap((match, at) => (match ? [identifiers[at].raw] : [])) } : {}) },
+      // Copies of one near-identical output differ in digits and in the text before and
+      // after the matched sentence. Less than TWIN_BODY_MIN after the match is not
+      // distinctive enough to merge: the same brief line under different inputs is
+      // distinct evidence.
+      core: core.join(" "), size: core.length,
+      body: text.length - index >= TWIN_BODY_MIN ? lead(text.slice(index, index + TWIN_BODY_CHARS).replace(/\p{Nd}+/gu, "#")) : "" }]
   })
   drafts.sort((a, b) => b.hit.score - a.hit.score || (a.hit.id < b.hit.id ? -1 : a.hit.id > b.hit.id ? 1 : a.hit.page - b.hit.page))
   // Repeated reads of one region come back as near-identical excerpts across episodes. Collapse
   // them into one hit and list the duplicates as fetchable locations, so the hit budget buys
   // distinct evidence. A short core is not distinctive enough to merge distinct snippets,
-  // and a thinking tail never merges with the evidence it reasons about.
-  const kept: (Draft & { also: Location[] })[] = []
+  // a near-identical body merges only between pages that matched the same query identifiers
+  // (digits are what the copies differ in), and a thinking tail never merges with the
+  // evidence it reasons about. A broad query on a long session matches tens of thousands
+  // of pages, so the lookup is keyed: comparing every pair is quadratic.
+  type Kept = { hit: SearchHit; readonly also: Location[]; readonly order: number }
+  const kept: Kept[] = []
+  const seen = new Map<string, Kept>()
   for (const draft of drafts) {
-    const twin = kept.find((other) => draft.hit.note === other.hit.note && draft.hit.thinking === other.hit.thinking && draft.hit.outsideChain === other.hit.outsideChain &&
-      (draft.hit.snippet === other.hit.snippet || (draft.size >= 8 && draft.core === other.core)))
-    if (twin) twin.also.push({ id: draft.hit.id, page: draft.hit.page })
-    else kept.push({ ...draft, also: [] })
+    const kind = draft.hit.note ? "n" : draft.hit.thinking ? "t" : draft.hit.outsideChain ? "o" : "e"
+    const candidates = [seen.get(`s${kind}${draft.hit.snippet}`), draft.size >= 8 ? seen.get(`c${kind}${draft.core}`) : undefined,
+      draft.body ? seen.get(`b${kind}${draft.hit.identifiers ?? ""}${draft.body}`) : undefined].filter((other): other is Kept => other !== undefined)
+    const twin = candidates.sort((a, b) => a.order - b.order)[0]
+    if (twin) {
+      twin.also.push({ id: draft.hit.id, page: draft.hit.page })
+      // The hit stands for its copies: it carries every query identifier they hold.
+      if (draft.hit.identifiers) twin.hit = { ...twin.hit, identifiers: [...new Set([...(twin.hit.identifiers ?? []), ...draft.hit.identifiers])] }
+    } else {
+      const entry: Kept = { ...draft, also: [], order: kept.length }
+      kept.push(entry)
+      seen.set(`s${kind}${draft.hit.snippet}`, entry)
+      if (draft.size >= 8) seen.set(`c${kind}${draft.core}`, entry)
+      if (draft.body) seen.set(`b${kind}${draft.hit.identifiers ?? ""}${draft.body}`, entry)
+    }
   }
   return kept.map(({ hit, also }) => (also.length ? { ...hit, also } : hit)).slice(0, limit)
 }

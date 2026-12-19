@@ -780,7 +780,10 @@ with fetchable IDs/pages; a sufficient excerpt needs no follow-up fetch. At most
 40 ranked hits are exposed per query. Lightweight BM25 favors compact query
 coverage, whole/quoted phrases and exact structured identifiers (paths, symbols,
 error codes), without silently dropping broader lexical matches. Quoting is a
-ranking preference, not a mandatory-match filter. If the relevant episode is
+ranking preference, not a mandatory-match filter, and an identifier counts for
+more the fewer archived pages hold it. Copies of one near-identical output (a
+status line returned by hundreds of calls) are one hit whose `also` addresses
+fetch every copy. If the relevant episode is
 known, add a query-only scope, for example
 `recall({ query: "requestCompact", episode: "E16", layer: "tools" })`.
 This searches only that active episode's evidence; it never silently widens a

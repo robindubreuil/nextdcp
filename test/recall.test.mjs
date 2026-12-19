@@ -87,6 +87,47 @@ test("a stray term echo near one copy does not split the group", () => {
   assert.deepEqual([hits[0].id, ...hits[0].also.map((location) => location.id)].sort(), ["E1", "E2"])
 })
 
+test("a status line in many copies merges on its lead: one opening sentence, any advice after it", () => {
+  // The checkpoint status line: the same 62-character opening, then advisory sentences that
+  // differ per cut. Neither the snippet nor the matched core can tell these are one template.
+  const opening = "Merged state: 3 lanes, 2 active, 7 constraints, about 900 tokens."
+  const variants = ["Standing rules are re-sent; send only new ones. ", "Keep the answer short and name the files. ", "", "Admit nothing unproven. "]
+  const hits = search("merged state", variants.map((advice, at) => ({ id: `E${at + 1}`, text: `cut ${at}: ${opening} ${advice}Tokens ${100 + at} fit below the ceiling, and the rest of this paragraph differs only where the advice did.` })))
+  assert.equal(hits.length, 1)
+  assert.deepEqual([hits[0].id, ...hits[0].also.map((location) => location.id)].sort(), ["E1", "E2", "E3", "E4"])
+})
+
+test("a lead is a full sentence or paragraph: a shared clause or reason keeps copies apart", () => {
+  const hits = search("admitted", ["alpha", "beta"].map((reason, at) => ({ id: `E${at + 1}`, text: `cut ${at}: Not admitted: "${reason}". The rest of this status line repeats identically in every copy, far beyond the length at which a lead is capped or a body may merge.` })))
+  assert.deepEqual(hits.map((hit) => hit.id), ["E1", "E2"], "a reason of one word is no shared lead")
+  const clauses = search("done", ["first", "second"].map((word, at) => ({ id: `E${at + 1}`, text: `cut ${at}: Done. The ${word} edit failed and the remaining words of this sentence are otherwise the same in both documents, well past the shortest lead.` })))
+  assert.deepEqual(clauses.map((hit) => hit.id), ["E1", "E2"], "a clause under TWIN_LEAD_MIN runs on to the end of its sentence")
+})
+
+test("a failed tool call merges per tool and error: an escaped blank line ends a lead like a real one", () => {
+  const failure = (tool, provided, at) => ({ id: `call-${at}`, text: `Invalid arguments for tool "${tool}":\\n- path: Missing key\\n\\nArguments provided:\\n${provided}\\n\\nUpdate the arguments and call the tool again.` })
+  const hits = search("invalid arguments", [failure("edit", "{}", 1), failure("edit", '{ "path": "a.ts" }', 2), failure("read", "{}", 3), { id: "call-4", text: 'Invalid arguments for tool "edit":\\n- oldString: Must differ from newString\\n\\nArguments provided:\\n{}\\n\\nUpdate the arguments and call the tool again.' }])
+  assert.deepEqual(hits.map((hit) => [hit.id, hit.also?.map((location) => location.id) ?? []]), [["call-1", ["call-2"]], ["call-3", []], ["call-4", []]])
+})
+
+test("a shared lead merges only between pages that matched the same query identifiers", () => {
+  const lead = " the literal is quoted with its page and episode, so a reader fetches the original evidence in one step."
+  const hits = search("srv05-4 needle", [
+    { id: "E1", text: `srv05-4 needle${lead} The first copy adds context of its own after the sentence ends here.` },
+    { id: "E2", text: `srv05-4 needle${lead} A second copy says something else afterwards, and that is enough.` },
+    { id: "E3", text: `needle${lead} The third copy lacks the identifier and stands as a hit of its own.` },
+  ])
+  // The shorter copy scores higher and stands for the family; which one stands is not the point.
+  assert.deepEqual(hits.map((hit) => [hit.id, ...(hit.also ?? []).map((location) => location.id)].sort()).sort(), [["E1", "E2"], ["E3"]])
+})
+
+test("a brief line after the match never merges copies: it is distinct evidence under different inputs", () => {
+  assert.deepEqual(search("needle", [
+    { id: "E1", text: "The first context says nothing like the second one. needle with a short shared ending of a few words" },
+    { id: "E2", text: "A second context, entirely otherwise worded. needle with a short shared ending of a few words" },
+  ]).map((hit) => hit.id).sort(), ["E1", "E2"])
+})
+
 test("recall echoes are excluded from scoring while the original evidence still ranks", () => {
   const quoted = "needle quoted verbatim inside a recall result "
   const echo = quoted.repeat(20)
@@ -355,14 +396,15 @@ test("a step's reasoning ranks by its settled tail alone, so a hit's page is the
     assert.equal(hit.thinking, true, layer)
     assert.match(paginate(rendered, hit.page).content, /settled on tailword/, `${layer}: a hit's page is the page its address fetches`)
   }
-  assert.deepEqual(search("tailword", [document], 10, "thinking").map((hit) => hit.page), [3, 4])
+  // Pages 3 and 4 repeat one sentence: they are copies, and the first stands for both.
+  assert.deepEqual(search("tailword", [document], 10, "thinking").map((hit) => [hit.page, hit.also ?? []]), [[3, [{ id: "E9", page: 4 }]]])
   const [brief] = search("brief", [document])
   assert.match(paginate(rendered, brief.page).content, /brief closing thought/, "a short step ranks whole")
   assert.deepEqual(parseTarget(address("E9", brief.page, "thinking")), { kind: "episode", handle: "E9", layer: "thinking", page: brief.page }, "every rendered address parses back to its layer")
   // The same bytes as a tool original: a tail never merges with the evidence it reasons about.
   const twin = { id: "call-1", text: paginate(rendered, 3).content, layer: "tools" }
   assert.deepEqual(search("tailword", [document, twin], 10, "full").map((hit) => [hit.id, hit.page, !!hit.thinking, hit.also ?? []]).sort(),
-    [["E9", 3, true, []], ["E9", 4, true, []], ["call-1", 1, false, []]])
+    [["E9", 3, true, [{ id: "E9", page: 4 }]], ["call-1", 1, false, []]])
   const bare = []
   const none = formatTranscript("E3", [{ id: "u1", text: JSON.stringify({ id: "u1", type: "user", text: "settled on tailword in user words" }) }], { layer: "thinking", echoes: bare })
   assert.equal(thinkingDocument("E3", { text: none, echoes: bare }), undefined, "an episode without reasoning yields no document and joins no corpus")

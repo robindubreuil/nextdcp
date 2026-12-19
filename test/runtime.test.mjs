@@ -13,6 +13,7 @@ import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { createController, install } from "../src/runtime.ts"
 import { BUILD, carriedNote } from "../src/memory.ts"
 import { createProjectStore, createStore } from "../src/store.ts"
+import { ALSO_SHOWN } from "../src/recall.ts"
 
 // Node's dependency-free tests replace only Plugin.define, whose v2.3.2 implementation
 // returns its argument. Live-service checks exercise the real installed SDK.
@@ -400,6 +401,24 @@ test("repeated evidence across episodes collapses in search with fetchable locat
   const found = await h.controller.recall("s", { query: "consent window" })
   assert.match(found, /\(also (E1|E2) page 1\)/)
   assert.equal(found.split("\n").filter((line) => line.startsWith("- recall ")).length, 1)
+})
+
+test("a hit lists its first copies and counts the rest, so a flood of one line cannot stretch a results page", async () => {
+  const h = harness()
+  const shared = "consent then several filler words pass before the window closes"
+  let result
+  for (let at = 0; at < 12; at++) {
+    result = await compactRows(h, [...(at ? [completed(`c${at}`, result)] : []), user(`u${at + 1}`, `copy ${at}: ${shared}; the tail differs per copy`), running(`c${at + 1}`)])
+  }
+  h.state.rows = [completed("c12", result), user("live", "x")]
+  const found = await h.controller.recall("s", { query: "consent window" })
+  assert.equal(found.split("\n").filter((line) => line.startsWith("- recall ")).length, 1, "twelve copies are one hit")
+  const [, listed] = /\(also ([^)]*)\)/.exec(found)
+  const [locations, rest] = listed.split("; ")
+  const copies = locations.split(", ")
+  assert.equal(copies.length, ALSO_SHOWN)
+  assert.ok(copies.every((location) => /^E\d+ page 1$/.test(location)), locations)
+  assert.equal(rest, `and ${11 - ALSO_SHOWN} more`)
 })
 
 test("archived recall output never outranks the evidence it quotes", async () => {

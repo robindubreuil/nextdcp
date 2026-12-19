@@ -995,7 +995,11 @@ overlapping bigrams. Prefer compact weighted query coverage, whole/quoted phrase
 and exact structured identifiers, including their internal punctuation. Keep
 original offsets through normalization and do not form matches across recall
 echoes. These are bounded ranking preferences, not new mandatory-match filters:
-broader lexical evidence remains reachable.
+broader lexical evidence remains reachable. An identifier's preference is weighted
+by how rarely the corpus holds it: a page carrying the rare one of two query
+identifiers ranks near a page carrying both, a version string on hundreds of pages
+lifts little, and one the corpus lacks altogether (a date, a typo) lifts nothing.
+A hit records the query identifiers its page holds literally.
 
 An optional query-only `episode: "E57"` filters by active episode provenance before
 ranking. Dialogue and archive notes belong to their episode; row/call originals
@@ -1004,8 +1008,19 @@ graduated notes and off-chain originals have no place in that active scope.
 Cached document arrays are not mutated by a per-call scope.
 
 Return up to four focused, deduplicated excerpts per page,
-at most 40 ranked results. Notes are explicitly labeled summaries, not original
-quotations, and are indexed as the exact `catalog E<n> page N` bytes they point to.
+at most 40 ranked results. Equal snippets, and equal matched cores of at least
+eight words, collapse into one hit; so do copies of one near-identical output,
+merged on their lead — the matched sentence or paragraph from the match on, at
+least `TWIN_LEAD_MIN` characters and at most `TWIN_BODY_CHARS`, digits aside —
+only where `TWIN_BODY_MIN` characters follow the match (a brief line under
+different inputs is distinct evidence) and both pages matched the same query
+identifiers. On the longest real session a status line in 685 copies is one hit
+and failed edits merge per tool and error, never across errors; the accepted
+false merge is one code region read across versions. Every merged copy is a
+fetchable `also` address, `ALSO_SHOWN` shown and the rest counted, so a flood
+never turns one hit line into a page. Notes are explicitly labeled summaries,
+not original quotations, and are indexed as the exact
+`catalog E<n> page N` bytes they point to.
 Archived call/row evidence outside the active episode chain is labeled
 as such, including potentially reverted work; it remains directly fetchable.
 

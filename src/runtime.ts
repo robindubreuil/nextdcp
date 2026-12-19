@@ -7,7 +7,7 @@ import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DES
 import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
-import { address, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { address, ALSO_SHOWN, formatCall, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1375,7 +1375,10 @@ export function createController(context: Plugin.Context) {
         // A thinking hit addresses the thinking layer, the fetch that returns its page.
         const depth: Layer | undefined = hit.thinking ? "thinking" : undefined
         const target = `recall id=${hit.note ? `catalog ${hit.id.split("#")[0]} page ${hit.page}` : address(hit.id, hit.page, depth)}`
-        const also = hit.also?.length ? ` (also ${hit.also.map((location) => (hit.note ? `catalog ${location.id.split("#")[0]} page ${location.page}` : address(location.id, location.page, depth))).join(", ")})` : ""
+        // A status line returned by hundreds of calls lists its first copies and counts the
+        // rest: a page of results stays a page, whichever flood it ranks.
+        const copies = hit.also ?? [], rest = copies.length - ALSO_SHOWN
+        const also = copies.length ? ` (also ${copies.slice(0, ALSO_SHOWN).map((location) => (hit.note ? `catalog ${location.id.split("#")[0]} page ${location.page}` : address(location.id, location.page, depth))).join(", ")}${rest > 0 ? `; and ${rest} more` : ""})` : ""
         const label = hit.note ? " (archive note, not original evidence)"
           : hit.thinking ? " (model thinking, unverified; not evidence of results)"
           : hit.graduated ? ` (graduated session note, ${shortId(hit.graduated.session)}, ${formatDuration(Math.max(0, Date.now() - hit.graduated.end))} ago)`
