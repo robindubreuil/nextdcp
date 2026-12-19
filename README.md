@@ -115,7 +115,8 @@ or moves anything.
 An `install:local` release puts `ocq` on `PATH` as described above. A GitHub
 plugin install keeps its files to itself, so for the command alone run
 `npm install -g 'github:robindubreuil/nextdcp#semver:>=0.27.0'`; it needs Node
-22.18+ on `PATH`, and re-running it installs the newest tag in the range.
+22.18+ on `PATH`, and re-running it installs the newest tag in the range;
+`ocq --version` names the build on `PATH`, the nextdcp version it ships with.
 
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
@@ -124,6 +125,7 @@ ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep 
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
+ocq --version
 ```
 
 `<session>` is a full or shortened `ses_` id, a slug, or a unique prefix of

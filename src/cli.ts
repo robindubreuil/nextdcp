@@ -33,7 +33,7 @@
 // names each stored field and entry this build cannot read: an older ocq
 // must not hide what a newer nextdcp wrote, nor call it nothing.
 
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { object } from "./guards.ts"
 import { WORKING_FIELDS, laneLine } from "./working.ts"
 import { durableTokens } from "./estimate.ts"
@@ -58,6 +58,7 @@ usage:
              session ocq runs in (OPENCODE_SESSION_ID)
   all        every session, for cuts and state
   --db PATH  database to inspect (default: the live opencode.db)
+  --version  print the version of the nextdcp build this ocq ships with and exit
 
 The database is only ever opened read-only. EST figures are nextdcp's
 chars/4 estimator, not provider counts — providers do not store
@@ -97,7 +98,7 @@ function fail(message: string): never {
 // --- arguments -----------------------------------------------------------------
 
 const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "author", "part", "max-chars"])
-const FLAG_OPTIONS = new Set(["all", "json", "help", "unread"])
+const FLAG_OPTIONS = new Set(["all", "json", "help", "unread", "version"])
 
 type Options = Record<string, string | true>
 
@@ -965,6 +966,13 @@ const { DatabaseSync } = await import("node:sqlite")
 
 const { options, positionals } = parseArgs(process.argv.slice(2))
 if (options.help === true) { console.log(USAGE); process.exit(0) }
+// The build is the package's own version, read from the manifest beside these sources — in a
+// checkout and an install alike — and only when asked: a copy without it still runs every command.
+if (options.version === true) {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
+  console.log(`${PROGRAM} ${version}`)
+  process.exit(0)
+}
 const [command = "", ...args] = positionals
 const commands: Record<string, (args: readonly string[], options: Options, database: Database) => void> = {
   sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, show: showCommand, cuts: cutsCommand, state: stateCommand,

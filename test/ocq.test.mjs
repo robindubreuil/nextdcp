@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url"
 import test from "node:test"
 
 const CLI = fileURLToPath(new URL("../bin/ocq.mjs", import.meta.url))
+/** The build ocq names: the package version, as the manifest beside its sources holds it. */
+const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version
 /** Runs a program under a Node that reports 22.17.0: one release under the package's floor. */
 const OLDER_NODE = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "versions", { value: { ...process.versions, node: "22.17.0" } })')}`
 
@@ -643,6 +645,17 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
   assert.ok(!existsSync(join(root, "missing.db")), "failures never create the database")
 })
 
+test("--version names the build: the package version, answered before any database is opened", async (t) => {
+  const { root, db } = await fixture(t)
+  assert.match(VERSION, /^\d+\.\d+\.\d+$/, "a release version, from the manifest beside the sources")
+  assert.deepEqual(run(join(root, "missing.db"), "--version"), { status: 0, out: `ocq ${VERSION}\n`, err: "" }, "no database is needed, so none is opened")
+  assert.ok(!existsSync(join(root, "missing.db")), "and none is created")
+  // Answered wherever it stands, as --help is; a malformed command line is still refused first.
+  assert.equal(run(db, "sessions", "--version").out, `ocq ${VERSION}\n`)
+  assert.match(run(db, "--version=1").err, /--version takes no value/)
+  assert.match(run(db, "--bogus", "--version").err, /unknown option/)
+})
+
 test("ocq runs from an installed package, where Node itself refuses to strip TypeScript", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "nextdcp-ocq-install-"))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -650,6 +663,8 @@ test("ocq runs from an installed package, where Node itself refuses to strip Typ
   const installed = join(root, "node_modules", "nextdcp")
   await cp(join(checkout, "src"), join(installed, "src"), { recursive: true })
   await cp(join(checkout, "bin"), join(installed, "bin"), { recursive: true })
+  // The manifest npm keeps beside them: the one place a build's version is written.
+  await cp(join(checkout, "package.json"), join(installed, "package.json"))
   const bare = spawnSync(process.execPath, [join(installed, "src", "cli.ts"), "--help"], { encoding: "utf8" })
   assert.notEqual(bare.status, 0, "the package's sources alone do not run from under node_modules")
   assert.match(bare.stderr, /ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/)
@@ -657,6 +672,9 @@ test("ocq runs from an installed package, where Node itself refuses to strip Typ
   assert.equal(help.status, 0)
   assert.match(help.stdout, /usage:/)
   assert.equal(help.stderr, "")
+  // An installed package is where "which build is this?" is asked; npm keeps the manifest beside the sources.
+  const version = spawnSync(process.execPath, [join(installed, "bin", "ocq.mjs"), "--version"], { encoding: "utf8" })
+  assert.deepEqual([version.status, version.stdout, version.stderr], [0, `ocq ${VERSION}\n`, ""])
 })
 
 test("ocq turns a Node under 22.18 away before it loads a source", () => {
