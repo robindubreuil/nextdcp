@@ -58,7 +58,10 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.ok(tokens(WORKING_PROMPT) <= 700)
   // A rule is the author's formulation; the quote locates the user's words, archived or new. The
   // compactor proposes, never rewrites: a restatement is skipped, a gather refused by name.
-  assert.match(WORKING_PROMPT, /as \{"rule":"your formulation: one imperative of at most ~20 words, self-contained","quote":"the user's words that state it"\}: the validator pins each quote to its source \(archived earlier messages count too\) and drops an entry no user message holds/)
+  // 0.30.0: the quote is verbatim from one message or question answer and owed by every entry —
+  // the two ways rules were lost at cuts (paraphrased quotes, none at all); the mechanism that
+  // pins a quote to its source gave way to it.
+  assert.match(WORKING_PROMPT, /as \{"rule":"your formulation: one imperative of at most ~20 words, self-contained","quote":"required: the user's words that state it, verbatim from one user message or question answer"\}: the validator drops an entry whose quote no user message holds \(archived ones too\)\./)
   assert.match(WORKING_PROMPT, /verbatim user evidence/)
   assert.match(WORKING_PROMPT, /Existing rules persist until retired; never restate, reword or gather them\./)
   assert.match(WORKING_PROMPT, /task.*state\/next|state\/next.*task/i)
@@ -68,7 +71,7 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.match(WORKING_PROMPT, /objective: one sentence\. next: executable steps only/)
   assert.match(WORKING_PROMPT, /unsettled approach is state marked UNVERIFIED, its check the first next step/)
   assert.match(WORKING_PROMPT, /Reference detail .* is its path, not a copy/)
-  assert.match(WORKING_PROMPT, /archived earlier messages count too/)
+  assert.match(WORKING_PROMPT, /archived ones too/)
   // The compactor never sees raw thinking: it continues the main model's written conclusions instead.
   assert.match(WORKING_PROMPT, /"archive":"Title: <task\/outcome>\\n<the cut's conclusions: what was worked out and why, ruled out, still unsure; distinctive paths\/symbols>/)
   assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions — shown with the working state in the next context, search evidence afterwards — not a duplicate working state \(at most 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)

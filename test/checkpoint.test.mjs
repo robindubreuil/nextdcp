@@ -16,6 +16,8 @@ const native = { constraints: working.constraints }
 const stored = (rule, messageID = "") => ({ rule, quote: rule, messageID })
 const standing = [stored("Preserve local changes.")]
 const refusal = (kind, value, reason) => ({ kind, value, reason })
+/** A rule no user message proves and no standing rule repeats: dropped, and a user instruction may be going out. */
+const lost = (kind, value, reason) => ({ ...refusal(kind, value, reason), lost: true })
 const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
 const NOT_FOUND = "quote not found in a user message of this cut"
 const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it/
@@ -180,7 +182,7 @@ test("direct edits cannot promote host rules or assistant plans into protected u
   for (const users of [[], [user("u", "Review this code.")], [{ id: "s", type: "system", text: constraint }]]) {
     const refused = parseCheckpoint(input, base, users, ids)
     assert.deepEqual(refused.working.constraints, standing, "a refused rule leaves the standing ones unchanged")
-    assert.deepEqual(refused.refused, [refusal("constraint", constraint, UNQUOTED)])
+    assert.deepEqual(refused.refused, [lost("constraint", constraint, UNQUOTED)])
   }
   assert.deepEqual(parseCheckpoint(input, base, [user("u", constraint)], ids).working.constraints, [...standing, stored(constraint, "u")])
   assert.deepEqual(parseCheckpoint(edit({ constraints: [] }), base, [], ids).working.constraints, standing,
@@ -210,7 +212,7 @@ test("direct edits share question-answer proof for new constraints and retiremen
   const seed = parseCheckpoint(edit({ ...working, constraints: [quote] }), undefined, rows, ids)
   assert.deepEqual(seed.working.constraints, [stored(quote, "call_question")])
   rows[0].content[0].name = "read"
-  assert.deepEqual(parseCheckpoint(input, base, rows, ids).refused, [refusal("retirement", working.constraints[0], NOT_FOUND), refusal("constraint", quote, UNQUOTED)])
+  assert.deepEqual(parseCheckpoint(input, base, rows, ids).refused, [refusal("retirement", working.constraints[0], NOT_FOUND), lost("constraint", quote, UNQUOTED)])
 })
 
 test("a main edit's quote is a locator pinned to the exact user span", () => {
@@ -224,7 +226,7 @@ test("a main edit's rule may quote an archived user source, pinned to its senten
   const archived = [{ id: "old", text: `I looked at the numbers. ${rule}` }]
   const input = edit({ constraints: ["8000rpm safer target"] })
   assert.deepEqual(parseCheckpoint(input, base, [user("u", "Continue.")], ids, archived).working.constraints, [...standing, stored(rule, "old")])
-  assert.deepEqual(parseCheckpoint(input, base, [], ids).refused, [refusal("constraint", "8000rpm safer target", UNQUOTED)], "without the archive the same quote is refused")
+  assert.deepEqual(parseCheckpoint(input, base, [], ids).refused, [lost("constraint", "8000rpm safer target", UNQUOTED)], "without the archive the same quote is refused")
   const retirement = { ...edit(), retire: [{ constraint: working.constraints[0], quote: rule }] }
   assert.deepEqual(parseCheckpoint(retirement, base, [], ids, archived).refused, [refusal("retirement", working.constraints[0], NOT_FOUND)])
 })

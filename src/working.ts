@@ -4,6 +4,9 @@ import { echoesRule, matchSource, userSources, type SourceRow, type UserSource }
 
 export const DEFAULT_MEMORY_BUDGET = 2_000
 export class HandoffError extends Error {}
+/** A generated handoff dropped rules nothing standing repeats: the one repair is
+ *  spent on proving them, with the generator that proposed them. */
+export class LostRules extends HandoffError {}
 /** A standing user rule as the next context reads it, with its proof: the user's
  *  own words, pinned to their source, that state it. A rule that merges standing
  *  rules is its own quote, with no message. `replaces` names the standing rules a
@@ -64,10 +67,30 @@ export type Refused = { readonly kind: "constraint" | "reference" | "retirement"
   /** The entry quotes the prompt whose admission this cut precedes: the user's own
    *  words, but no row of this cut, so no proof yet. Dropped like any refusal, with
    *  nothing to alarm: the next cut holds that message as a row and proves it. */
-  readonly queued?: true }
+  readonly queued?: true
+  /** A proposed rule no user message proves and no standing rule repeats: dropped, a user
+   *  instruction may be going out of the working state. The compactor's one repair is spent
+   *  on proving it; a re-send or a refused gather loses nothing and is not flagged. */
+  readonly lost?: true }
 /** The report as one sentence fragment: each dropped entry, and why. */
 export const refusedNote = (refused: readonly Refused[]): string =>
   refused.map((item) => `${item.kind} "${item.value}" (${item.reason})`).join("; ")
+/** The handoff that stands, told what the cut's other attempts dropped: a rule flagged
+ *  lost, or a retirement without proof, stays refused unless the standing handoff settled
+ *  that entry — admits a rule of its wording, or retired the rule. Nothing else an earlier
+ *  attempt refused loses anything, and what the standing handoff refused it already names. */
+export const withRefusalsOf = (handoff: Handoff, others: readonly Handoff[]): Handoff => {
+  const stood = wordingsOf(handoff.working.constraints), gone = new Set(handoff.retiredConstraints.map((one) => one.constraint))
+  const named = new Set(handoff.refused.map((item) => `${item.kind} ${item.value}`)), added: Refused[] = []
+  for (const item of others.flatMap((one) => one.refused)) {
+    const key = `${item.kind} ${item.value}`
+    if (named.has(key) || item.queued || !(item.lost || item.kind === "retirement")) continue
+    if (item.kind === "constraint" ? echoesRule(item.value, stood) : gone.has(item.value)) continue
+    named.add(key)
+    added.push(item)
+  }
+  return added.length ? { ...handoff, refused: [...handoff.refused, ...added] } : handoff
+}
 /** Why an entry quoting the prompt being admitted is dropped: that message is no
  *  row of this cut. Nothing alarms — the next cut holds it as a row. */
 export const QUEUED = "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it"
@@ -358,19 +381,23 @@ const near = (text: string, wording: string): boolean => {
  *  (its text, then the texts it gathered). For any proof it must add nothing
  *  and drop no negation, at four fifths Dice; for the proof that proved the rule
  *  it may also cut the rule down, or extend it by at most two words at four
- *  fifths. The standing text always stays, so a cut-down loses nothing. A
+ *  fifths — none of them a scope word, which narrows or widens the rule and
+ *  makes another. The standing text always stays, so a cut-down loses nothing. A
  *  rewording proven by the words that proved the rule is the rule again. */
 const reSends = (text: string, standing: Rule, quote: UserSource | undefined): boolean => {
   const fresh = sig(text)
+  const SCOPE = new Set("only except even unless instead must may can should always own if when until before after".split(" ").map(stem))
   for (const wording of [standing.rule, ...(standing.replaces ?? [])]) {
     const kept = sig(wording), up = minus(fresh, kept), down = minus(kept, fresh)
     if (!fresh.length || !kept.length || !noNewFact(up)) continue
     const overlap = dice(fresh, kept)
     if (!up.length && !down.includes("not") && overlap >= 4 / 5) return true
-    if (quote && sameProof(standing, quote) && (!up.length || up.length <= 2 && !down.length && overlap >= 4 / 5)) return true
+    if (quote && sameProof(standing, quote) && (!up.length || up.length <= 2 && !down.length && !up.some((word) => SCOPE.has(word)) && overlap >= 4 / 5)) return true
   }
   return false
 }
+/** Whether a text carries a negation at all. */
+const negated = (text: string): boolean => sig(text).includes("not")
 /** Every wording a standing list owns: each rule's text and the texts it gathered. */
 const wordingsOf = (rules: readonly Rule[]): string[] => rules.flatMap((one) => [one.rule, ...(one.replaces ?? [])])
 
@@ -427,7 +454,10 @@ const onlyRules = (key: string, rules: readonly string[]): boolean =>
  *  claims a refinement: like any new rule it proves its quote first, in user
  *  words other than the proof that proved the gathered rule. A quote that
  *  repeats a standing rule's wording is the author's memory, not the user's
- *  words: it counts only where the user wrote exactly that. Anything unprovable
+ *  words: it counts only where the user wrote exactly that. A rule that gathers
+ *  nothing and whose quote no message holds is proven by its own words where
+ *  the user wrote them. A rule no message proves and no standing rule repeats
+ *  is `lost` when dropped: the compactor spends its one repair on it. Anything unprovable
  *  is refused and named, never fatal; what quotes the prompt being admitted
  *  (`admitting`) is refused as waiting for that message, not as unproven. A
  *  source older than the cut keeps a rule reachable after its message left the
@@ -446,12 +476,22 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
   const locate = (quote: string): UserSource | undefined => matchSource(corpus, quote, undefined, !echo(quote))
   const again = (rule: string, olds: readonly Rule[]) => { for (const old of olds) resent.push({ rule, standing: old.rule }) }
   const retiredAgain = (value: string) => refused.push({ kind: "constraint", value, reason: "retired in this handoff, so not kept" })
-  /** A rule no user row proves: refused with `reason` — unless its quote is in the message being
-   *  admitted, the user's own words on their way in: dropped all the same, but as waiting for that
-   *  message, never as an alarm. */
+  /** A rule no user row proves: refused with `reason` — unless its quote or its own words are in
+   *  the message being admitted, the user's own words on their way in: dropped all the same, but as
+   *  waiting for that message, never as an alarm. One with words of its own that repeats no standing
+   *  rule is `lost`. */
   const unproven = (value: string, quote: string | undefined, reason: string): Refused => {
-    const waiting = quote !== undefined && inQueued(admitting, quote, echo(quote))
-    return { kind: "constraint", value, reason: waiting ? QUEUED : reason, ...(waiting ? { queued: true } : {}) }
+    const waiting = inQueued(admitting, value, echo(value)) || (!!quote && quote !== value && inQueued(admitting, quote, echo(quote)))
+    return { kind: "constraint", value, reason: waiting ? QUEUED : reason, ...(waiting ? { queued: true } : {}),
+      ...(!waiting && sig(value).length && !echoesRule(value, wordingsOf(standing)) ? { lost: true } : {}) }
+  }
+  /** The rule's own words as its proof, where its quote gave none: a rule that gathers nothing,
+   *  whose quote is not waiting in the message being admitted, is proven where the user wrote its
+   *  words — loosely only with a negation where the rule has one, never without. */
+  const ownWords = (rule: string, olds: readonly string[], quote: string | undefined): UserSource | undefined => {
+    if (olds.length || (quote !== undefined && inQueued(admitting, quote, echo(quote)))) return undefined
+    const hit = locate(rule)
+    return hit && negated(hit.text) === negated(rule) ? hit : undefined
   }
   for (const item of next) {
     if (typeof item === "string") {
@@ -487,7 +527,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], retired: Readonl
     const own = restates || moved.length > 1
     // A new formulation that gathers claims a refinement: like any new rule, it proves its quote first.
     const claimed = moved.length > 0 && !own
-    const quote = own || item.quote === undefined ? undefined : locate(item.quote)
+    const quote = own ? undefined : item.quote === undefined ? ownWords(rule, olds, undefined) : locate(item.quote) ?? ownWords(rule, olds, item.quote)
     // A formulation that only re-sends a rule it does not gather is that rule again, whatever its proof.
     const matches = standing.filter((one) => one !== same && one !== kept && !(moved.length > 1 && moved.includes(one)) && reSends(rule, one, quote))
     // An explicit gather proven by NEW user words is a refinement, and a merge is its own proof: both stand.

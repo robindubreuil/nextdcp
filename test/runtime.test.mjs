@@ -3296,7 +3296,8 @@ test("generated host-derived constraints are dropped and reported, never silentl
   const constraint = "Use the elevation helper for administrator tasks."
   h.state.queue = [{ ...h.state.handoff, working: { ...h.state.handoff.working, constraints: [constraint] } }]
   const result = await compactRows(h, [user("u1", "Review this plugin."), { id: "host", type: "system", text: constraint }, running("c1")])
-  assert.equal(h.state.prompts.length, 1, "an unproven entry is not a failure, so there is no repair")
+  assert.equal(h.state.prompts.length, 2, "a rule no user message proves spends the one repair on its proof")
+  assert.match(h.state.prompts[1], /previous attempt failed: the handoff dropped 1 proposed constraint that no user message proves and no standing rule repeats: constraint "Use the elevation helper for administrator tasks\." .*or leave it out/)
   assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Use the elevation helper for administrator tasks\." \(not a quote from a user message, and no standing rule matches it\)\. Standing rules are unchanged\./)
   assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [])
   assert.doesNotMatch(stateOf(result.summary), /elevation helper/)
@@ -3390,8 +3391,10 @@ test("an archived question answer authorizes a new protected constraint; a post-
   const dropped = await compactRows(stray, [completed("c1", lone), user("u2", "Continue the task."), running("c2"), questionRow([[quote]])])
   assert.equal(dropped.metadata.nextdcp.author, "compactor")
   assert.deepEqual((await stray.store.getCheckpoint("c2")).working.constraints, [])
-  assert.equal(stray.state.prompts.length, 2, "one generation per cut; the unproven proposal is dropped, not repaired")
-  assert.match(await stray.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint/)
+  assert.equal(stray.state.prompts.length, 3, "one generation per cut, and the lost proposal's one repair")
+  // The repair leaves the rule out: the standing handoff still names the drop, once.
+  assert.match(await stray.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)\. Standing rules are unchanged\./)
+  assert.equal((await stray.storage.get("sessions/s/model/warning")).match(/handoff dropped/g)?.length, 1)
 })
 
 test("a metadata-only human-answer change selects regeneration, both before admission and at the cut", async () => {
@@ -3429,8 +3432,66 @@ test("question-shaped metadata from another tool authorizes no constraint: the p
   assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [], "unsupported rules are neither promoted")
   assert.doesNotMatch(stateOf(cut.result.summary), /Always ask before publishing/, "nor silently kept")
   assert.match(cut.result.summary, /\n\nLast cut: Dropped at the cut: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)\./)
-  assert.equal(h.state.prompts.length, 1, "nor repaired: the entry alone is dropped")
+  assert.equal(h.state.prompts.length, 2, "the lost entry spends the one repair; its second drop stands")
+  assert.match(h.state.prompts[1], /previous attempt failed: the handoff dropped 1 proposed constraint/)
   assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)/)
+})
+
+test("a repair for lost rules stays with the compaction model that proposed them; the main model is not called in", async () => {
+  const h = harness()
+  addCheap(h)
+  await saveModel(h, { mode: "specific", model: cheap })
+  const stray = { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: ["Always ask before publishing."] } }
+  h.state.queue = [stray, h.state.handoff]
+  await compactRows(h, [user("u1", "Review this plugin."), running("c1")])
+  assert.equal(h.state.stateless.length, 2, "the repair is the configured model's second attempt")
+  for (const request of h.state.stateless) assert.deepEqual(request.model, cheap)
+  assert.match(h.state.stateless[1].prompt, /previous attempt failed: the handoff dropped 1 proposed constraint/)
+  assert.equal(h.state.prompts.length, 0, "the main model generates nothing")
+  assert.ok(!h.state.warnings.some((item) => /using the main model for the remaining attempt/.test(String(item.data?.message ?? ""))))
+  assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\."/, "the repair left the rule out: the drop is named once")
+})
+
+test("a repair that proves the rule in the user's words commits it; the wording the first attempt proposed is named as dropped, since it is not what stands", async () => {
+  const h = harness()
+  const quote = "Always ask before publishing."
+  h.state.rows = [user("u1", `Ship the release today. ${quote}`), running("c1")]
+  const proven = { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: [quote] } }
+  const paraphrase = { ...proven, working: { ...proven.working, constraints: ["Never publish without my approval."] } }
+  h.state.queue = [paraphrase, proven]
+  await compactRows(h, h.state.rows)
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [stored(quote)], "the second attempt's wording is the user's own")
+  assert.equal(h.state.prompts.length, 2, "the paraphrase spends the one repair on the proof")
+  assert.match(await h.storage.get("sessions/s/model/warning"), /^The compactor's handoff dropped 1 proposed constraint: constraint "Never publish without my approval\." .*\. Standing rules are unchanged\.$/)
+})
+
+test("between attempts that each fall short, a valid one outranks a defective one and fewer lost rules outrank a shorter handoff", async () => {
+  const h = harness()
+  const one = { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: ["Rule one unproven."] } }
+  // Both over budget: the one that dropped one rule stands over the shorter one that dropped two.
+  const probe = harness()
+  const measured = tokens((await compactRows(probe, [user("u1", "words"), running("c1")])).summary)
+  const over = harness({ memory: { budget: measured - 2 } })
+  await over.controller.registerModels()
+  over.state.queue = [
+    { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: ["Rule one unproven.", "Rule two unproven."] } },
+    { ...one, working: { ...one.working, state: ["P".repeat(400)] } },
+  ]
+  /** Every warning of the cut, in order: the durable history, whatever a client saw. */
+  const said = async (h, pattern) => JSON.parse(await h.storage.get("sessions/s/model/warnings")).some((item) => pattern.test(item.message))
+  const fewer = await compactRows(over, [user("u1", "words"), running("c1")])
+  assert.match(fewer.summary, /P{20}/, "the longer handoff that dropped fewer rules stands")
+  assert.ok(await said(over, /Working state exceeded its budget \(\d+ > \d+ estimated tokens\); accepted the valid handoff that dropped the fewest proposed constraints \(1; the shortest dropped 2\) rather than falling back to unbounded native compaction\./))
+  assert.match(fewer.summary, /\n\nLast cut: (.* )?Dropped at the cut: constraint "Rule one unproven\." .*; constraint "Rule two unproven\." .*\.$/, "both rules the cut proposed are named, once each")
+  assert.match(await over.storage.get("sessions/s/model/warning"), /^The compactor's handoff dropped 2 proposed constraints: /, "the drop, said once, is the warning left standing")
+  // One in budget, one drifting: the valid one stands over a shorter defective one.
+  const valid = harness()
+  const padded = { ...one, working: { ...one.working, state: ["V".repeat(300)] } }
+  valid.state.queue = [padded, { ...h.state.handoff, archive: "Title: 验证修复\n继续验证修复结果。" }]
+  const result = await compactRows(valid, [user("u1", "words"), running("c1")])
+  assert.match(result.summary, /V{20}/)
+  assert.ok(await said(valid, /accepted the valid handoff in budget and in the user's language over a shorter defective one rather than falling back to unbounded native compaction\./))
+  assert.match(await valid.storage.get("sessions/s/model/warning"), /^The compactor's handoff dropped 1 proposed constraint: constraint "Rule one unproven\." .*\. Standing rules are unchanged\.$/)
 })
 
 test("a direct unsupported constraint is dropped from the edit and named, without requesting another model", async () => {

@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, episodeRows, noted, planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, type Handoff, type HandoffBase, type Rule } from "./working.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, episodeNote, HandoffError, handoffShell, LANGUAGE_FAILURE, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { address, formatCall, formatCatalog, formatCatalogEntry, formatGraduated, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -728,7 +728,8 @@ export function createController(context: Plugin.Context) {
         ...(!boundary.archived ? { gap: true } : {}),
       })
       // One shared two-attempt budget across the selected-model fallback. A valid
-      // state that is oversized, or whose note drifts, is kept as a candidate:
+      // state that is oversized, whose note drifts, or that dropped rules no
+      // standing rule repeats is kept as a candidate:
       // never truncate constraints, never drop to native compaction for a label.
       const candidates: Settled[] = []
       let chosen: Settled | undefined
@@ -763,21 +764,20 @@ export function createController(context: Plugin.Context) {
           await warnCycle(`Cannot use the main-authored checkpoint edit (${stagedFailure}); the compactor will regenerate from the actual cut.`)
         }
       }
-      const validate = async (result: Handoff, generator?: string) => {
-        // A rule the compactor proposed without a new-user quote is dropped, not kept on
-        // trust: say so, because a user instruction may be going out of the working state.
-        // An entry quoting the prompt being admitted (`queued`) is no such loss: the
-        // user's message enters the context beside the summary, and the next cut holds
-        // it as a row. Dropped and noted all the same, never a warning.
-        const lost = result.refused.filter((item) => item.kind === "constraint" && !item.queued)
-        if (lost.length) await warnCycle(`The compactor's handoff dropped ${lost.length} proposed constraint${lost.length === 1 ? "" : "s"}: ${refusedNote(lost)}. Standing rules are unchanged.`)
-        const unretired = result.refused.filter((item) => item.kind === "retirement" && !item.queued)
-        if (unretired.length) await warnCycle(`The compactor's handoff proposed ${unretired.length} retirement${unretired.length === 1 ? "" : "s"} without proof: ${refusedNote(unretired)}. Standing rules are unchanged.`)
+      const validate = async (result: Handoff, generator?: string, repair = true) => {
         const settled = settle(result, generator)
         // Either defect leaves a valid state: keep it, and spend the repair on the defect.
         if (result.drift || settled.size > memoryBudget) {
           candidates.push(settled)
           throw new HandoffError(result.drift ? LANGUAGE_FAILURE : budgetFailure(settled.size, memoryBudget))
+        }
+        // A proposed rule that no user message proves and no standing rule repeats is a user
+        // instruction on its way out: the first attempt alone is spent on proving it. What the
+        // handoff that stands dropped is said once, below.
+        const lost = result.refused.filter((item) => item.lost)
+        if (lost.length && repair) {
+          candidates.push(settled)
+          throw new LostRules(`the handoff dropped ${lost.length} proposed constraint${lost.length === 1 ? "" : "s"} that no user message proves and no standing rule repeats: ${refusedNote(lost)}. Prove each from the user's words — a quote copied verbatim from one message — or leave it out`)
         }
         chosen = settled
       }
@@ -801,12 +801,14 @@ export function createController(context: Plugin.Context) {
           } else raw = (await ctx.session.generate({ sessionID: event.sessionID, prompt }, { signal: lifecycle.signal(event.sessionID) })).text
           await lifecycle.assertOpen(event.sessionID)
           await validate(await parseArchived(event.sessionID, existing,
-            (archived) => parseHandoff(raw, prior, transcriptRows, ids, archived, false, queued ?? "")), generator)
+            (archived) => parseHandoff(raw, prior, transcriptRows, ids, archived, false, queued ?? "")), generator, attempt === 0)
           break
         } catch (error) {
           await lifecycle.assertOpen(event.sessionID)
           failure = error instanceof Error ? error.message : "generation failed"
-          if (target) {
+          // A repair for lost rules keeps the generator that proposed them; any other
+          // failure of the first attempt hands the remaining one to the main model.
+          if (target && attempt === 0 && !(error instanceof LostRules)) {
             await warnCycle(`Cannot produce a handoff with ${modelLabel(target)} (${failure}); using the main model for the remaining attempt. No transcript was truncated.`)
             target = undefined
           }
@@ -816,14 +818,36 @@ export function createController(context: Plugin.Context) {
       let reduced = false
       if (!chosen) {
         if (!candidates.length) throw new Error("No bounded handoff")
-        const best = candidates.reduce((shortest, item) => (item.size < shortest.size ? item : shortest))
-        // The shortest valid artifact stands. A note no user message anchors is
-        // reduced to the episode's name: never native compaction for a label.
+        // The candidate with the least defect stands: in budget and in the user's language
+        // before one that dropped fewer rules, then the one that dropped fewer, then the
+        // shortest. A note no user message anchors is reduced to the episode's name:
+        // never native compaction for a label.
+        const lostBy = (item: Settled) => item.handoff.refused.filter((one) => one.lost).length
+        const defect = (item: Settled) => [item.handoff.drift === true || item.size > memoryBudget, lostBy(item), item.size]
+        const before = (one: readonly (boolean | number)[], other: readonly (boolean | number)[]) =>
+          one[0] !== other[0] ? !one[0] : Number(one[1]) !== Number(other[1]) ? Number(one[1]) < Number(other[1]) : Number(one[2]) < Number(other[2])
+        const best = candidates.reduce((best, item) => before(defect(item), defect(best)) ? item : best)
+        const shortest = candidates.reduce((shortest, item) => (item.size < shortest.size ? item : shortest))
         reduced = best.handoff.drift === true
         chosen = settle(reduced ? { ...best.handoff, archive: `Title: ${id}` } : best.handoff, best.generator)
-        await warnCycle(`${chosen.size > memoryBudget ? `Working state exceeded its budget (${chosen.size} > ${memoryBudget} estimated tokens); ` : ""}accepted the shortest valid handoff rather than falling back to unbounded native compaction${reduced ? `; its archive note was reduced to "Title: ${id}" (${LANGUAGE_FAILURE})` : ""}.`)
+        const why = defect(best)[0] !== defect(shortest)[0] ? "the valid handoff in budget and in the user's language over a shorter defective one"
+          : `the valid handoff that dropped the fewest proposed constraints (${lostBy(best)}; the shortest dropped ${lostBy(shortest)})`
+        await warnCycle(`${chosen.size > memoryBudget ? `Working state exceeded its budget (${chosen.size} > ${memoryBudget} estimated tokens); ` : ""}accepted ${best === shortest ? "the shortest valid handoff" : why} rather than falling back to unbounded native compaction${reduced ? `; its archive note was reduced to "Title: ${id}" (${LANGUAGE_FAILURE})` : ""}.`)
       }
-      const { handoff, summary, size, generator } = chosen
+      // Said once, by the handoff that stands, for every attempt: a rule the compactor
+      // proposed without proof is dropped, not kept on trust — a user instruction may be
+      // going out of the working state — and a retirement without its proof leaves its rule.
+      // One an earlier attempt dropped stays named unless the repair proved it. An entry
+      // quoting the prompt being admitted (`queued`) is no such loss: the user's message
+      // enters the context beside the summary, and the next cut holds it as a row.
+      const { handoff: stood, summary, size, generator } = chosen
+      const handoff = withRefusalsOf(stood, candidates.map((item) => item.handoff).filter((one) => one !== stood))
+      if (author === "compactor") {
+        const dropped = handoff.refused.filter((item) => item.kind === "constraint" && !item.queued)
+        if (dropped.length) await warnCycle(`The compactor's handoff dropped ${dropped.length} proposed constraint${dropped.length === 1 ? "" : "s"}: ${refusedNote(dropped)}. Standing rules are unchanged.`)
+        const unretired = handoff.refused.filter((item) => item.kind === "retirement" && !item.queued)
+        if (unretired.length) await warnCycle(`The compactor's handoff proposed ${unretired.length} retirement${unretired.length === 1 ? "" : "s"} without proof: ${refusedNote(unretired)}. Standing rules are unchanged.`)
+      }
       // The cut's findings ride into the next context with the summary, since a
       // warning row never reaches the model: what to shed, what was dropped, and
       // when the staged edit gave way to generation.

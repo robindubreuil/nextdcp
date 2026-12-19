@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.27**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.30**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -38,7 +38,8 @@ The contract is:
 4. **Preserve active constraints, disclose losses.** Compactness is a soft
    target, not permission to silently truncate instructions or conceal a recall
    gap. An entry the validator cannot admit is dropped and named, never fatal to
-   the rest of the handoff.
+   the rest of the handoff; a proposed rule that nothing proves and no standing
+   rule repeats is worth the one repair.
 5. **Separate capacity from growth.** Retained checkpoints, instructions, tool
    definitions, and media still consume capacity even when they are not new growth.
 6. **Own asynchronous work and stored data.** Session/project ownership is explicit;
@@ -150,7 +151,9 @@ protected until explicitly retired with new-user evidence or gathered by a
 main-authored edit. Each rule the author sends is judged on its own (section 4):
 a formulation `{ rule, quote }` whose quote resolves to user text — the new cut's
 rows or the user sources archived along the checkpoint chain — is added, a re-send
-of standing rules changes nothing, and anything else is dropped and named. The
+of standing rules changes nothing, a rule that gathers nothing and whose quote is
+missing or fails is proven by its own words where the user wrote them (section 4),
+and anything else is dropped and named. The
 next context reads the formulation; the user's own source span, pinned to its
 message, is kept beside it as proof and never rendered, so an unchecked
 paraphrase cannot stick without its evidence. `replaces` gathers standing rules
@@ -306,7 +309,11 @@ an empty one: a model that sent nothing to change meant exactly that.
   one word, digits kept. A formulation that, over a standing rule or a wording
   that rule gathered, adds nothing and drops no negation at four fifths Dice is
   that rule again whatever its proof; under the proof that proved the rule it may
-  also cut the rule down, or extend it by at most two words at four fifths. The
+  also cut the rule down, or extend it by at most two words at four fifths — none
+  of the added words a scope word (`only`, `except`, `even`, `unless`, `instead`,
+  `must`, `may`, `can`, `should`, `always`, `own`, `if`, `when`, `until`, `before`,
+  `after`), which narrows or widens the rule and makes another: "…on Fridays only"
+  stands as a new rule on its proof. The
   standing text always stays, so a cut-down loses nothing. Word overlap alone
   would swallow siblings — "never force-push the main branch" against "…develop
   branch" scores four fifths — hence the added-word test on every lane; a
@@ -323,9 +330,20 @@ an empty one: a model that sent nothing to change meant exactly that.
   back with the rules it already gathered restates itself, whoever sends it. A
   quote that repeats a standing rule's wording — four fifths of its words inside
   one rule — is the author's memory, not the user's words: it counts only where
-  the user wrote exactly that. Re-sent entries are counted per standing rule and
+  the user wrote exactly that. A rule that gathers nothing and whose quote is
+  missing, or that no message holds, is proven by its **own words** where the
+  user wrote them: the rule text goes through the same locator — so a rule
+  echoing a standing wording is located strictly — and the sentence it is found
+  in is its proof, only where it agrees with the rule on whether it carries a
+  negation, so opposite words prove nothing. That sentence feeds the re-send test
+  first: a cut-down whose quote failed is that rule again, and only what is no
+  re-send stands, on the located span as its proof. A gather gets no fallback,
+  and an entry whose own words wait in the prompt being admitted is dropped as
+  waiting for it, like a quote. Re-sent entries are counted per
+  standing rule and
   reported in the digest, never as refusals. Anything unprovable is dropped and
-  named. Only that human-answer envelope is normalized as user evidence;
+  named; a dropped rule that no message proves and no standing rule repeats is
+  flagged `lost` — a re-send or a refused gather loses nothing and is not. Only that human-answer envelope is normalized as user evidence;
   question input, rendered tool prose, other tools' metadata, attachments,
   injected skills and queued relevance hints hold no user spans. Separate
   answers never form a joined quote.
@@ -366,7 +384,16 @@ Refusals are disclosed where they happen: a main edit reports them in its tool
 result (`Dropped from the edit: …`); a compactor handoff by a warning and by the
 cut's note in the summary it leaves behind (`Last cut: Dropped at the cut: …`),
 because a user instruction may be leaving the working state and a warning row
-never reaches the model. An entry whose quote is in the prompt being admitted is
+never reaches the model. A generated handoff that dropped a `lost` rule spends
+the repair on it: the first attempt is sent back once, *by the generator that
+proposed the rule* — any other failure of that attempt hands the remaining one to
+the main model — naming each entry and asking for a quote copied verbatim from
+one message, or its removal; one dropped at the second attempt stands as
+dropped. Both warnings are said once, by the handoff that stands, for every
+attempt: what an earlier attempt lost stays refused, and stays in the note,
+unless the standing handoff settled that entry — a rule of its wording admitted,
+the rule retired. Nothing else an earlier attempt refused carries. An entry whose
+quote is in the prompt being admitted is
 the one exception: `queued` is the prompt that resumed the deferred marker, the
 same text the compactor was shown as `Data.queued`, and no row of this cut.
 Such an entry is dropped and named in the cut's note as waiting for that
@@ -418,6 +445,18 @@ near-duplicate pairs in the digest. Replaying the 271 calls through the new
 parser reports 2,395 entries as re-sent, refuses 260 and admits 25, where the
 old one admitted 39. The same caveat applies.
 
+The formulated rule's drops exposed the next loss across the whole local
+database: 3,374 checkpoint records, 25 cuts with drops, 60 dropped entries. Nine
+rule texts do locate in a user message (two exactly, seven loosely only) — real
+rules lost for want of a locator — and 51 do not: 21 echo one standing rule
+(re-send noise, no loss) and 30 echo none, real rules sent with a paraphrased
+quote (one cut, 11 entries), none at all (another, 6) or a translation, lost at
+the cut with no repair spent on them. Of 31 head duplicate pairs, 29 share a
+proof message, one-word synonym swaps. Hence the rule's own words as its
+locator, the negation guard on it, the scope-word guard on the same-proof
+extension, the repair for lost rules, the ranking of candidates and the warnings
+said once. The same caveat applies.
+
 The author keeps only information needed for the next decision or action, an
 unresolved uncertainty, or expensive rediscovery. Host/project instructions stay
 in their authoritative sources. Archive notes are the cut's written conclusions and search cues — what was worked
@@ -456,8 +495,10 @@ shrink it. Past the ceiling it is not admitted, with the repair named (move
 reference detail into a file, then re-send, or send `{}` for compactor
 generation); a staged edit that revalidates over the ceiling at the cut is
 refused the same way, and the compactor regenerates. For **compactor
-generation**, if neither attempt fits but a structurally valid oversized handoff
-exists, commit the shortest valid candidate with a warning. Never slice
+generation**, when neither attempt stands the valid candidates are ranked — in
+budget and in the user's language before one that is not, then the one that
+dropped the fewest lost rules, then the shortest — and the best commits, with a
+warning that names the choice. Never slice
 constraints to meet the budget. When no valid handoff exists, or essential
 checkpoint saving fails, leave `event.result` unset and disclose native fallback
 as an unbounded exception.

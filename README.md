@@ -297,21 +297,28 @@ checkpoint_now({
 - `constraints` holds only **new standing user rules** — what must still hold once
   the current task ends. Send each as `{ rule, quote, replaces? }`. `rule` is your
   formulation, one self-contained imperative of at most ~20 words, and the text the
-  next context reads. `quote` is the user's words that state it, from a user
-  message — including human replies to the built-in `question` tool — whether that
-  message arrived since the last cut or was archived with an earlier checkpoint.
-  The quote is a locator: the plugin resolves it to the exact span of the matching
-  message — tolerating whitespace and typography drift, and as a last resort
-  locating its words inside the user's sentence — and keeps the user's text (the
-  whole sentence on a loose match), pinned to that message, as the rule's proof:
-  stored, shown by `ocq state`, never rendered. A bare string is a quote alone, and
+  next context reads. `quote` is required: the user's words that state it, copied
+  verbatim from one user message — including human replies to the built-in
+  `question` tool — whether that message arrived since the last cut or was
+  archived with an earlier checkpoint. The quote is a locator: the plugin resolves
+  it to the exact span of the matching message — tolerating whitespace and
+  typography drift, and as a last resort locating its words inside the user's
+  sentence — and keeps the user's text (the whole sentence on a loose match),
+  pinned to that message, as the rule's proof: stored, shown by `ocq state`, never
+  rendered. A rule that gathers nothing and whose quote is missing or fails is
+  proven by its **own words** where the user wrote them: the rule text goes
+  through the same locator, and the user's sentence it is found in becomes the
+  proof — only where that sentence agrees with the rule on whether it is negated,
+  so opposite words prove nothing. A bare string is a quote alone, and
   the user's pinned words become the rule — the only shape before 0.26.0, still
   read from every older record. Standing rules persist unresent: a restatement, a
   cut-down or a merged re-send of them changes nothing, and so does a **reworded
   re-send** — a formulation that adds no significant word (no number, no
   negation) over a standing rule or one it gathered, at four fifths word overlap;
   under the rule's own proof it may also cut the rule down or extend it by two
-  words. The result counts them: `N standing rules re-sent — already kept; send
+  words, none of them a scope word (`only`, `except`, `unless`, `must`, `may`,
+  `when`, `before`, …): "…on Fridays only" is a new rule, on its own proof. The
+  result counts them: `N standing rules re-sent — already kept; send
   only new rules.` To shorten one or gather near-duplicates, send the new
   formulation with `replaces: ["exact standing rule", …]`; a target also resolves
   by its text up to case and punctuation, or as the one standing rule it is near
@@ -625,7 +632,7 @@ relevant verified state, unfinished work, at most three evidence references, and
 the last cut's written conclusions are kept visible. Completed work is archived,
 not appended to the handoff. An
 unproven constraint or retirement, or an unknown reference, is dropped and disclosed — by a
-warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. One case raises no warning: an
+warning and in the summary's `Last cut:` note — rather than failing an otherwise valid handoff. The two warnings are said once, by the handoff that stands, for every attempt. One loss spends the repair: a proposed rule that **no user message proves and no standing rule repeats** is a user instruction on its way out, so the first attempt is sent back once — by the generator that proposed it, so the main model is not called in — to prove each rule from the user's words or leave it out. A re-send or a refused gather loses nothing and does not. One case raises no warning: an
 entry quoting the user's message being admitted as the cut runs is dropped and
 named in the note as waiting for that message, which reaches the next model by
 itself; the next cut holds it as a row and can prove it. Inline generation already sees
@@ -757,11 +764,14 @@ and backups accordingly.
   and regenerated.
   When generation is required, the plugin gets at most two attempts; unsupported-input checks
   conservatively consume an attempt too. Native host fallback can make its own
-  request afterward. Constraints are never truncated to make the budget pass. A valid
-  but over-budget compactor handoff commits as the shortest valid artifact, disclosed
-  by a warning, rather than falling back to native; native compaction takes
-  over only when no valid handoff was produced, and is a reported exception
-  to the plugin's memory budget, not a secretly successful bounded checkpoint.
+  request afterward. Constraints are never truncated to make the budget pass. When
+  neither attempt stands, the valid candidates are ranked — in budget and in the
+  user's language before a shorter defective one, then the one that dropped the
+  fewest rules no message proves, then the shortest — and the best commits as it
+  stands, disclosed by a warning that names the choice, rather than falling back
+  to native; native compaction takes over only when no valid handoff was produced,
+  and is a reported exception to the plugin's memory budget, not a secretly
+  successful bounded checkpoint.
 - A native textual fallback invalidates stale structured state. The next full
   regeneration receives that native summary and still-active standing constraints,
   rather than patching the pre-fallback state as if nothing happened.
@@ -771,7 +781,10 @@ and backups accordingly.
   main-authored `replaces` gather; a compactor may neither restate nor gather them.
   A formulated rule is checked for a user quote behind it, not for whether the
   formulation is faithful to that quote: validation proves the source, the author
-  owns the wording. Rules are never truncated to fit; a long rule list is nudged
+  owns the wording. A proposed rule that a generated handoff drops with no user
+  message behind it and no standing rule it repeats is worth the one repair; one
+  dropped at the second attempt stands as dropped, named in the warning and in the
+  summary's note. Rules are never truncated to fit; a long rule list is nudged
   in the tool result, not capped. Task-local requirements belong with unfinished
   work, not the permanent constraint list. Mechanical validation cannot prove
   semantic completeness or that a retirement is justified.
