@@ -162,6 +162,8 @@ first, with `SESSION` first and a `session` field in `--json`, which makes
 a question about one tool across the whole database one line — `ocq calls
 all --name checkpoint_now --json` — for two to three seconds over a 5 GB
 database (`--seq` numbers one session's rows, so it is refused there).
+In `--json` each call also names the model of the message that made it
+(`model`), so a question can be split per model.
 `show <session> <seq> --part N` then prints one call's
 full input and output. `show` prints a message as labeled blocks (text,
 reasoning, tool input/output, compaction summary and recent transcript) with

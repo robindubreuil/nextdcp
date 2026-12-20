@@ -378,17 +378,18 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
     '  1    2  edit  completed  800ms  13    0  {"path":"b.ts","oldString":"x","newString":"y"}',
     '  2    1  read  completed  100ms   5    2  {"path":"c.ts"}',
   ])
+  // A call carries the model of the message that made it: the inline era's from the legacy row as well.
   assert.deepEqual(json(db, "calls", "beta-two"), [
-    { seq: 1, ordinal: 1, id: "call_r3", name: "read", status: "completed", ms: 800, input: { path: "b.ts" }, output: [{ type: "text", text: "file body" }], error: null, inTokens: 5, outTokens: 2, created: 2100 },
-    { seq: 1, ordinal: 2, id: "call_e1", name: "edit", status: "completed", ms: 800, input: { path: "b.ts", oldString: "x", newString: "y" }, output: [], error: null, inTokens: 13, outTokens: 0, created: 2100 },
-    { seq: 2, ordinal: 1, id: "call_r4", name: "read", status: "completed", ms: 100, input: { path: "c.ts" }, output: [{ type: "text", text: "c body" }], error: null, inTokens: 5, outTokens: 2, created: 3200 },
+    { seq: 1, ordinal: 1, id: "call_r3", name: "read", status: "completed", model: "m2", ms: 800, input: { path: "b.ts" }, output: [{ type: "text", text: "file body" }], error: null, inTokens: 5, outTokens: 2, created: 2100 },
+    { seq: 1, ordinal: 2, id: "call_e1", name: "edit", status: "completed", model: "m2", ms: 800, input: { path: "b.ts", oldString: "x", newString: "y" }, output: [], error: null, inTokens: 13, outTokens: 0, created: 2100 },
+    { seq: 2, ordinal: 1, id: "call_r4", name: "read", status: "completed", model: "m2", ms: 100, input: { path: "c.ts" }, output: [{ type: "text", text: "c body" }], error: null, inTokens: 5, outTokens: 2, created: 3200 },
   ])
   // A failed call meters its error payload as the plugin does; a running call has no result yet.
   assert.deepEqual(json(db, "calls", "alpha-one", "--status", "error"), [
-    { seq: 1, ordinal: 4, id: "call_s1", name: "shell", status: "error", ms: 90, input: { command: "ls" }, output: null, error: "boom", inTokens: 5, outTokens: 7, created: 2810 },
+    { seq: 1, ordinal: 4, id: "call_s1", name: "shell", status: "error", model: "m", ms: 90, input: { command: "ls" }, output: null, error: "boom", inTokens: 5, outTokens: 7, created: 2810 },
   ])
   assert.deepEqual(json(db, "calls", "alpha-two"), [
-    { seq: 0, ordinal: 0, id: "call_s2", name: "shell", status: "running", ms: 0, input: { command: "npm test" }, output: null, error: null, inTokens: 7, outTokens: 0, created: 7000 },
+    { seq: 0, ordinal: 0, id: "call_s2", name: "shell", status: "running", model: "m", ms: 0, input: { command: "npm test" }, output: null, error: null, inTokens: 7, outTokens: 0, created: 7000 },
   ])
   assert.match(lines(run(db, "calls", "alpha-one", "--all").out)[3], /^\s*1\s+4\s+shell\s+error\s+90ms\s+5\s+7\s+\{"command":"ls"\}$/)
   const names = (...args) => json(db, "calls", "alpha-one", ...args).map((call) => `${call.name}@${call.seq}.${call.ordinal}`)
@@ -418,6 +419,7 @@ test("calls all sweeps every session's calls, newest first, and reads each row's
   writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_t9", "ses_sub0005", "assistant", 23, 2600, 2600, JSON.stringify({ time: { created: 2600 }, content: [] }))
   writer.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run("msg_t9", "ses_sub0005", 0, "tool", "call_t9", 2600, 2600, tool("call_t9", "tied", { status: "completed" }))
   writer.close()
+  assert.equal(json(db, "calls", "ses_sub0005", "--name", "tied")[0].model, null, "a message that names no model gives null")
   // Both storage eras, every session, newest first; one message's calls by seq then ordinal, descending.
   const sweep = (...args) => json(db, "calls", "all", ...args).map((call) => `${call.session.slice(4, 9)}:${call.seq}.${call.ordinal}`)
   assert.deepEqual(sweep(), [

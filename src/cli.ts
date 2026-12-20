@@ -540,12 +540,14 @@ const callKey = (row: CallWhere) => `${row.era}:${row.message_id}:${row.ordinal}
 
 /** What locates a call and times it. The payload is read for the rows shown
  *  only: a sweep would otherwise carry every call's input and output into memory. */
-type CallKey = CallWhere & { session_id: string; seq: number; time_created: number; time_updated: number }
+type CallKey = CallWhere & {
+  session_id: string; seq: number; time_created: number; time_updated: number; model_id: unknown; model_variant: unknown
+}
 
 type CallPayload = CallWhere & { data: unknown }
 
 type Call = {
-  seq: number; ordinal: number; id: string | null; name: string; status: string; ms: number
+  seq: number; ordinal: number; id: string | null; name: string; status: string; model: string | null; ms: number
   input: unknown; output: unknown; error: unknown; inTokens: number; outTokens: number; created: number
 }
 
@@ -559,6 +561,7 @@ function toCall(key: CallKey, data: unknown): Call {
   return {
     seq: key.seq, ordinal: key.ordinal, id: typeof part.id === "string" ? part.id : null, name,
     status: typeof state.status === "string" ? state.status : "?",
+    model: modelLabel({ id: key.model_id, variant: key.model_variant }),
     ms: key.time_updated - key.time_created, created: key.time_created,
     input: state.input ?? null, output: state.content ?? null, error: state.error ?? null,
     inTokens: partTokens({ type: "tool-call", name, input: state.input } as Part),
@@ -584,6 +587,8 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
   // read, once per era, before the values of the filters wrapped around them.
   const calls = overEras((era, index) => [
     `${index} AS era`, `${era.session} AS session_id, m.id AS message_id, m.seq`, `${era.ordinal} AS ordinal`, era.times,
+    // The model is the message's, so both eras read it from the same row.
+    "json_extract(m.data, '$.model.id') AS model_id, json_extract(m.data, '$.model.variant') AS model_variant",
     ...filters.map(([column, path]) => `json_extract(${era.payload}, '${path}') AS ${column}`),
   ].join(", "), (era) => inside.map((condition) => condition(era)).join(" AND ") || "1")
   const where: string[] = [], params = [...scoped], bind = binder(params)
