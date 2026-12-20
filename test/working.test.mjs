@@ -232,10 +232,10 @@ test("the state renders from one table byte for byte, each section is weighed on
   assert.equal(budgetFailure(2_160, 2_000, [weigh("state", 40, "1 item")]), "Working state exceeds its budget (2160 > 2000 estimated tokens); active constraints were not truncated")
   assert.equal(budgetFailure(2_160, 2_000), "Working state exceeds its budget (2160 > 2000 estimated tokens); active constraints were not truncated", "bare where no state is named")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, archive, steps, state], true, [pair]),
-    `${margin} — a second refusal re-sends the whole edit; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces ("Ask before publishing." ≈ "Ask before publishing anything."); retire only what the user withdrew, quoting their words), archive note ~400`,
+    `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces ("Ask before publishing." ≈ "Ask before publishing anything."); retire only what the user withdrew, quoting their words), archive note ~400`,
     "the main model's edit: three at most, each with what it holds, the rules with the two levers it alone holds and the pair to gather")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, state], true),
-    `${margin} — a second refusal re-sends the whole edit; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)`,
+    `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)`,
     "no pair to gather: the gather is not named")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole)`,
     "under generation the rules are kept whole — a gather is refused there — and no re-send is at stake: a second failure is accepted")

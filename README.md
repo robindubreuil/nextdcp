@@ -482,14 +482,24 @@ checkpoint_now({
   that files or `recall` restore, is the target; above it the result asks for
   reference detail to move into a file; above `memory.budget` (default 2k) the edit
   is **not admitted**, and the refusal names the overshoot and where to cut —
-  `above the 2000 ceiling by ~160: cut at least ~160, more rather than less — a
-  second refusal re-sends the whole edit; heaviest: state ~900 (31 items),
+  `above the 2000 ceiling by ~160: cut at least ~160, more rather than less;
+  heaviest: state ~900 (31 items),
   constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather
   near-duplicates with replaces ("…" ≈ "…"); retire only what the user withdrew,
   quoting their words), archive note ~400` — every section of at least a
   twentieth of the ceiling (~100 tokens at the default), heaviest first, at most
   three, the rules with the levers the main model alone holds — then the repair:
-  move the detail, then re-send, or send `{}` for compactor generation. The
+  move the detail, then re-send the changed fields alone, or send `{}` for
+  compactor generation. A refused edit stays the round's base: the next call of
+  the same round over the same checkpoint sends only what changed — the archive
+  and the fields it leaves out carry from the refused edit, and a field it does
+  send replaces its list, empty included, which is how the state shrinks. That
+  call's result says `Built over the refused edit of this round: the archive and
+  the omitted fields carry from it.`, compares its digest against the committed
+  state and reports what the refused edit dropped. The round's end, another cut
+  or `{}` ends the base. A refused **re-stage** keeps the earlier staging
+  instead: its cut lands at the next step and the refusal says so, since a
+  re-stage cannot be retried. The
   compactor's repair prompt names the same sections with the rules **kept
   whole** — a generated gather is refused by name — and without the re-send
   clause: a second failure there is accepted over the ceiling, never refused, and
@@ -579,7 +589,8 @@ safeguards remain; there is **no once-per-round limit** after a successful cut m
 the boundary. A later call in the same round **re-stages** instead of being turned
 away: the boundary moves to that call, omitted fields carry forward from the state
 the earlier edit staged, its archive note stands when the later edit sends none,
-and its retirements stand. Only a concurrent duplicate of the same call shares the staging.
+and its retirements stand. An edit refused for its size alone is a base the same
+way, with nothing staged. Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
 its own step to finish.

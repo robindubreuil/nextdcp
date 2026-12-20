@@ -206,13 +206,16 @@ once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
 merged state is measured against the size target — past the `memory.budget`
 ceiling it is not admitted, and the refusal names the overshoot and where to cut:
-at least the overshoot, more rather than less — a second refusal re-sends the
-whole edit — out of the heaviest sections, each of at least a twentieth of the
+at least the overshoot, more rather than less — out of the heaviest sections, each of at least a twentieth of the
 ceiling (lanes, constraints, state, next, references, the archive note), at most
 three, the rules with the levers the main model alone holds — gather
 near-duplicates with `replaces`, retire only what the user withdrew, quoting
-their words. The compactor's repair prompt names the same sections with the
-rules kept whole and no re-send clause: a second failure there is accepted over
+their words — then the repair: re-send the changed fields alone or send `{}`
+for compactor generation. A refusal for size alone keeps the refused edit as
+the round's base (under staging, below): the retry's archive and omitted
+fields carry from it, and a field it sends replaces its list, empty included.
+The compactor's repair prompt names the same sections with
+the rules kept whole and no re-send clause: a second failure there is accepted over
 the ceiling. The result carries a digest of what the edit became — item counts,
 estimated size (past three quarters of the ceiling, with the headroom: `~127
 under the 2000 ceiling`), its lanes by status,
@@ -250,7 +253,23 @@ The staging claim is synchronous within the call: a concurrent duplicate of the
 same publication shares it. A later call in the same round re-stages instead of
 being turned away: the boundary moves to that call, omitted fields carry forward
 from the state the earlier edit staged, its archive note stands when the later
-edit sends none of its own, and its retirements stand. A staging whose boundary left the cycle — cut over,
+edit sends none of its own, and its retirements stand. An edit refused for its
+size alone is a base the same way, with nothing staged: its handoff passed every
+other check, so nothing it carries was refused. The next call of the round over
+the same checkpoint parses over it — its archive when the call sends none, its
+working state and its retirements — and is the edit that stages. That call's
+result says `Built over the refused edit of this round`, its digest compares
+against the committed state, since the refused edit's own was never returned,
+and what the refused edit dropped is reported by the handoff that stands unless
+the retry settles it; a second size refusal stores the composed handoff, so a
+third call still reports the first edit's loss. The base is consumed by the
+first call built on it that validates — the regenerate path too — and by `{}`;
+a retry refused for its schema, language or conclusions keeps it; the round's
+end, a staged revert, a later round or another checkpoint drops it. It is never
+a hold: no cut is staged at the refused call's boundary. A refused re-stage
+keeps no base, for it cannot be retried — its own row applies the earlier
+staging's cut at the next build — and its refusal says that the earlier staging
+stands. A staging whose boundary left the cycle — cut over,
 or gone from the transcript once its round ended — is no staging and blocks
 nothing; a refused apply clears it explicitly. Uncommitted proposals and evidence
 hashes are in-memory only, so reload safely regenerates. Committed working state
@@ -698,7 +717,9 @@ see; reminders fired against a maintained list cause performative churn
 #38931, Claude Code #8544, #979). Between cuts the live conversation already
 holds the plan. The always-on set — the `recall` and `checkpoint_now`
 descriptions and the schema — moved from 998 to 1,135 estimated tokens and its cap
-from 1,000 to 1,150 with lanes, and stands at 1,216 against 1,220 with 0.36.0:
+from 1,000 to 1,150 with lanes, 1,216 with 0.36.0 and 1,220 with 0.39.0, the cap
+itself: a size-refused edit is now a base the next call continues on, and the
+terms of that carry stayed in the refusal —
 every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
@@ -707,12 +728,14 @@ For a **valid main-authored edit**, exceeding the target is noted in the tool
 result — with the digest of counts, size and pinned rules — and the edit
 commits whole: no truncation and no generation merely to
 shrink it. Past the ceiling it is not admitted, with the overshoot, how much to
-cut — at least that much, more rather than less, for a second refusal re-sends
-the whole edit — its heaviest sections, at most three, each of at least a
+cut — at least that much, more rather than less — its heaviest sections, at
+most three, each of at least a
 twentieth of the ceiling, with a lever for
 the rules — and the repair named (move
-reference detail into a file, then re-send, or send `{}` for compactor
-generation); a staged edit that revalidates over the ceiling at the cut is
+reference detail into a file, then re-send the changed fields alone over the
+refused edit, or send `{}` for compactor generation; a refused re-stage says
+instead that the earlier staging stands and its cut lands at the next step);
+a staged edit that revalidates over the ceiling at the cut is
 refused with the overshoot alone — its text reaches the next context beside a
 state generated in its place, where section advice would be stale — and the
 compactor regenerates once, its repair prompt naming the same sections with the
@@ -905,7 +928,8 @@ capacity check.
   gate. No once-per-round restriction; a completed cut moves the boundary,
   permitting another edit. Pending, duplicate-boundary and cooldown safeguards
   apply at staging; a concurrent duplicate of the same publication shares the
-  staging, while a later call in the round re-stages on top of the earlier edit;
+  staging, while a later call in the round continues on the earlier edit — a
+  re-stage over a staging, a changed-fields retry over a size-refused one;
   a refused apply is explicit and re-stageable.
 
 All admission paths share one session guard. Context hooks never await the

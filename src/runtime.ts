@@ -122,6 +122,11 @@ type SessionState = {
    *  boundary and keeps the edit: later rows ride live beside the summary.
    *  `resumed` marks a boundary the idle backstop already continued: once each. */
   hold?: { readonly boundary: string; readonly round: Round; readonly proposal?: Proposal; readonly at: number; resumed?: boolean }
+  /** An edit refused for its size alone, with nothing staged: the base of the round's
+   *  next call over the same checkpoint, as a staging is of a re-stage — its archive and
+   *  the fields a retry leaves out carry from it. Its handoff passed every check but size,
+   *  so nothing it carries was refused. A round's end clears it, like its observations. */
+  refused?: { readonly round: Round; readonly checkpoint: string | null; readonly handoff: Handoff }
   /** Idle-backstop notices sent in the current execution; each execution starts afresh. */
   resumes?: number
   /** The queued message that triggered a deferred-marker compaction; evidence for the
@@ -1058,7 +1063,7 @@ export function createController(context: Plugin.Context) {
     const entry = sessions.get(sessionID)
     if (entry === undefined) return
     const { gate, deferral, hold } = entry
-    entry.gate = entry.deferral = entry.hint = entry.evidence = undefined
+    entry.gate = entry.deferral = entry.hint = entry.evidence = entry.refused = undefined
     entry.resumes = 0
     // A failed or interrupted round continues the same work, so a staged cut applies at
     // its boundary — later steering only resumes this task. An open gate's crossing is
@@ -1145,7 +1150,7 @@ export function createController(context: Plugin.Context) {
       // catches up in one bounded compaction. busy alone identifies the round, because
       // hosts stamp the new idle time when the round ends, before this event fires.
       const held = decision !== undefined && decision.approved && decision.busy === info.time?.busy
-      if (entry) entry.deferral = entry.hint = entry.evidence = undefined // Authoring observations die with their round.
+      if (entry) entry.deferral = entry.hint = entry.evidence = entry.refused = undefined // Authoring observations die with their round.
       if (entry?.guard !== undefined && !running(rows)) clearGuard(sessionID)
       // The round ended with an open gate: its evaluation window is over, so the crossing
       // it consumed is repaid unless a grant held the round or the boundary already moved.
@@ -1241,7 +1246,7 @@ export function createController(context: Plugin.Context) {
   }
   const onPrompt = async (event: SessionPrompt) => {
     const entry = sessions.get(event.sessionID)
-    if (entry) entry.evidence = undefined
+    if (entry) entry.evidence = entry.refused = undefined
     if (idleOption === Infinity) return
     const notResumed = (detail: unknown) => dropped(event.sessionID, "prompt: the deferred compaction was not resumed; the prompt is admitted unchanged and the next build re-measures", detail)
     try {
@@ -1632,7 +1637,11 @@ export function createController(context: Plugin.Context) {
       return "Failed: the conversation could not be read, so no checkpoint was requested."
     }
     if (running(rows)) return "Already pending: a compaction is running. No additional checkpoint was requested."
-    if (info.revert || info.time.busy === undefined) return "Not admitted: checkpointing needs an active round without a staged revert."
+    if (info.revert || info.time.busy === undefined) {
+      // A staged revert is no round to carry an edit across.
+      if (info.revert) state(sessionID).refused = undefined
+      return "Not admitted: checkpointing needs an active round without a staged revert."
+    }
     const entry = state(sessionID), checkpoint = activeCheckpoint(rows)
     const index = checkpoint === null ? -1 : rows.findIndex((row) => row.id === checkpoint)
     // A boundary that left this cycle is no staging at all — cut over, or gone from
@@ -1657,7 +1666,13 @@ export function createController(context: Plugin.Context) {
     // A later call of the same round re-stages rather than losing its edit: the
     // boundary moves to this call, and the edit continues the state the earlier
     // one staged — omissions carry forward from it, and its retirements stand.
-    const earlier = staged?.proposal?.handoff
+    // An edit refused for its size alone is such a base with nothing staged: a
+    // retry's omissions carry from it the same way, in its round over its
+    // checkpoint alone. `{}` delegates to the compactor, so it consumes the base.
+    const kept = entry.refused
+    const carried = edited && kept?.checkpoint === checkpoint && sameRound(kept.round, info) ? kept.handoff : undefined
+    entry.refused = carried ? kept : undefined
+    const earlier = staged?.proposal?.handoff ?? carried
     const restaged = staged !== undefined
     const incoming = earlier && input.archive === undefined ? { ...input, archive: earlier.archive } : input
     const base: HandoffBase | undefined = earlier ? { working: earlier.working, retired: earlier.retiredConstraints } : undefined
@@ -1671,8 +1686,12 @@ export function createController(context: Plugin.Context) {
     let proposal: Proposal | undefined, regenerate: string | undefined, notes = ""
     if (edited) try {
       const existing = await memoryAt(sessionID, rows, checkpoint)
-      const handoff = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
+      const parsed = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
         new Set(existing.catalog.keys()), archived)))
+      // Over a refused base, the handoff that stands tells what that edit dropped: its
+      // refusal returned no digest. Size, notes and proposal all read the composed handoff,
+      // so a second refusal keeps telling it too.
+      const handoff = carried ? withRefusalsOf(parsed, [carried]) : parsed
       const { size, sections } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).body)
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
@@ -1680,9 +1699,19 @@ export function createController(context: Plugin.Context) {
       // it alone holds over the standing rules.
       if (size > memoryBudget) {
         const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(handoff.working.constraints))
-        throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}, then re-send, or send {} for compactor generation`)
+        // Size is the one refusal that keeps a base, and only with nothing staged: this
+        // handoff passed every check but its size. A refused re-stage keeps none, since
+        // it cannot be retried — the earlier staging's cut applies at the next build.
+        if (staged === undefined) entry.refused = { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff }
+        throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${staged
+          ? ". The earlier staged edit stands and its cut lands at your next step"
+          : ", then re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it — or send {} for compactor generation"}`)
       }
-      notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints, base?.working ?? existing.working)}`
+      entry.refused = undefined // consumed by the first call built on it that validates
+      // A refused edit is the parse base alone: the retry takes the committed state's
+      // place, so its digest compares against that, as the refused edit's own would have.
+      const committed = carried ? existing : undefined
+      notes = ` ${digest(handoff, size, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working)}`
       if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)
       if (length >= NOTE_LONG) notes += ` Archive note: ${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
@@ -1699,7 +1728,8 @@ export function createController(context: Plugin.Context) {
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
-    return `Prepared: the compact state is staged at this step boundary.${restaged ? " Re-staged over the earlier call of this round: this call's boundary and edit replace it." : ""} ${proposal ? "Validated working-state edit staged —"
+    return `Prepared: the compact state is staged at this step boundary.${restaged ? " Re-staged over the earlier call of this round: this call's boundary and edit replace it."
+      : proposal && carried ? " Built over the refused edit of this round: the archive and the omitted fields carry from it." : ""} ${proposal ? "Validated working-state edit staged —"
       : regenerate ? `Edit not staged: ${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""} Continue with your next tool call: the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
   }
 

@@ -396,15 +396,14 @@ const rulesLine = (section: Section, replace: boolean, pairs: readonly (readonly
     : ", kept whole") + ")"
 /** What to cut, for the author of a state over the ceiling: at least the
  *  overshoot, out of the heaviest sections, and more rather than less — the
- *  tool's count is exact and the author's is not. A main model's edit
- *  (`replace`) hears why the margin pays: it re-sends the whole edit when
- *  refused again. Nothing when no section is heavy. */
+ *  tool's count is exact and the author's is not. Nothing when no section
+ *  is heavy. */
 export const sectionAdvice = (size: number, budget: number, sections: readonly Section[], replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
   const heavy = heavySections(sections, budget)
   if (!heavy.length) return ""
   const line = (section: Section) => section.name === "constraints" ? rulesLine(section, replace, pairs)
     : `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
-  return `cut at least ~${size - budget}, more rather than less${replace ? " — a second refusal re-sends the whole edit" : ""}; heaviest: ` + heavy.map(line).join(", ")
+  return `cut at least ~${size - budget}, more rather than less; heaviest: ` + heavy.map(line).join(", ")
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English

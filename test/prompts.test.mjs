@@ -19,6 +19,8 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.36.0: kept rules are said to be kept where the model reads them — the tool description
   // names constraints as the one list omission does not replace, and the field's description
   // says to send only new ones (1,216 measured against 1,194 at 0.35.3); the cap moves to 1,220.
+  // 0.39.0: a size-refused edit is a base the next call continues on — four tokens more, 1,220
+  // measured, the cap itself. The terms of the carry stay in the refusal, where they cost nothing until used.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
   assert.ok(total <= 1220, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
@@ -32,7 +34,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Admission is not completion/)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /at a mid-task pause after stating conclusions, before more token-consuming research or validation\. Apply ready edits before checkpointing — a cut evicts the file contents they need — and never checkpoint to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /finish your reply|steered by it/, "this wording made models end their turn after a staged checkpoint")
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round re-stages on top of the earlier edit/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round continues on the earlier edit, a size-refused one too\./)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
