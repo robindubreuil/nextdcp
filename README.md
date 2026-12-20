@@ -297,6 +297,43 @@ Summaries are still lossy. Neither quality-neutral substitution nor lower total
 cost is guaranteed; compare representative workloads before choosing a cheaper
 default. Original archived data remains available through `recall`.
 
+## Thinking variants
+
+OpenCode has no per-task variant selection, and nextdcp adds none. A variant is a
+static choice: per session in the model picker (**Ctrl+T**, `#variant`), or pinned
+per agent as `provider/model#variant` in OpenCode's configuration — the root
+`model` default does not retain a `#variant`. The host already serves title
+generation at the lowest reasoning variant. An explicit choice always wins: the
+host reads the session's model, variant included, before any fallback, and nextdcp
+registers no model hook and never changes a variant.
+
+On `zai-coding-plan`, glm-5.4, glm-5.3 and glm-5.3-flash offer `low`, `high` and
+`max`; thinking cannot be turned off. `default` sends no `reasoning_effort`, which
+z.ai documents as `max`, yet in this machine's history `#default` did not behave
+like `#max` (a median 27 against 231 reasoning tokens per step), so expect no
+equivalence. The mimo-v2.6 models declare an on/off toggle with no levels.
+
+Why nextdcp does not select a variant per step, from the glm-5.4 steps recorded on
+one machine:
+
+- **Little to gain.** About 47% of steps at `#max` think under 200 tokens, and
+  they hold 19.1% of wall time — 13.1% of the time that is not tool execution,
+  which is the ceiling of a perfect selector.
+- **Nothing to predict with.** The best pre-request signal, the previous step's
+  tool, reaches 70% against a 47% base rate, and turns interleave thinking and
+  non-thinking steps: turns that never think hold 0.3% of wall time.
+- **Much to lose.** Effort is a level, not a verified cap — at `#max` steps reach
+  131,071 reasoning tokens — and it moves correctness: in
+  [Synthorai's GLM 5.4 run](https://synthorai.io/blog/glm-5-4-marathon-thinking) on
+  short reasoning tasks, `low`, `high` and `max` scored 29, 32 and 37 of 39. A step
+  given too little effort costs correctness; the seconds a lower level saves are
+  not measured by any history.
+
+Any plugin that does lower effort per step inherits one hazard: in a session with
+neither a session nor an agent model, the host's fallback is the last assistant
+message's model *and variant*, so a lowered step becomes the next base until
+something raises it back.
+
 ## Memory status
 
 Run **`/memory`** (or **Show memory status** in the command palette) in a

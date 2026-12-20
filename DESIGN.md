@@ -1251,6 +1251,15 @@ request and never changes the session's main model. Reload preserves preferences
 revert does not change them; forks start at default. Warnings are logged, emitted
 to clients, and kept in a last-ten timestamped history, not silently discarded.
 
+Thinking variants are the host's and the user's, never nextdcp's. On 2026-12-20 a
+per-step auto-selection was designed and dropped (`design/variant/`, two
+adversarial reviews): no pre-request signal separates thinking from non-thinking
+steps, a perfect selector's ceiling is 13.1% of wall time after tool execution,
+and a mis-levelled step costs correctness where the history measures no gain.
+nextdcp registers no `experimental.model.resolve` hook, so an explicit variant
+always wins; README's *Thinking variants* carries the numbers and the `lastModel`
+hazard for any future auto author.
+
 Ship TypeScript sources, not bundles. The package `exports` point at
 `src/index.ts` and `src/tui.ts`, there are no runtime dependencies, and both
 peers are optional because the host supplies `@opencode/plugin`, `effect` and
