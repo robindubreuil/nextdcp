@@ -74,7 +74,7 @@ sessions/<sessionID>/
   owner                         projectID, Location, subagent flag
   rows/<rowID>                  persisted row as compact JSON; a completed tool's output is left to its call
                                 (eventually so on an archive upgraded from before 0.35: whole rows are
-                                stripped at round end, ten pages of 200 rows per idle)
+                                stripped at round end, a quarter second or ten pages of 200 rows each)
   calls/<callID>                complete tool input/result, first original wins; the only copy of a completed output
   pending/<checkpointID>        parent, ordered row IDs, archive status, reserved E ID
   checkpoints/<checkpointID>    parent, episode note, author, working state or native summary, the span's user sources

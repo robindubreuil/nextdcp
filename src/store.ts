@@ -72,6 +72,11 @@ const archivedCall = (value: unknown, id: string): ArchivedCall => {
 /** The same original under one id: its name, input and result, byte for byte. */
 const sameCall = (existing: ArchivedCall, call: ArchivedCall): boolean =>
   existing.name === call.name && encode(existing.input) === encode(call.input) && encode(existing.result) === encode(call.result)
+/** Whether a stored value is the very original a row's call names. Bad data is not, and never throws. */
+const holdsOriginal = (stored: unknown, call: ArchivedCall): boolean => {
+  if (typeof stored !== "string") return false
+  try { return sameCall(archivedCall(JSON.parse(stored), call.id), call) } catch { return false }
+}
 type Reporter = (message: string, error?: unknown) => void
 const defaultReport: Reporter = (message, error) => {
   const detail = error instanceof Error ? `: ${error.message}` : ""
@@ -377,46 +382,46 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     return complete
   }
   /** Drop the output copies a row archived whole, before 0.35, still carries, once every
-   *  one of its calls holds that same output under `calls/`. Strip-only: a missing,
-   *  conflicting or unreadable call keeps the row whole, as it kept it whole when archived.
-   *  Bad data never throws and never writes; only a storage failure does. */
-  const compactRow = async (id: string): Promise<"stripped" | "clean" | "kept"> => exclusive(key("rows", id), async () => {
-    let raw: string | undefined, row: Row
+   *  one of its calls holds that same output under `calls/`. `raw` is the row as scanned.
+   *  Strip-only: a missing, conflicting or unreadable call keeps the row whole, as it kept
+   *  it whole when archived. Bad data never throws and never writes; only a storage failure
+   *  does, so that a sweep stops at the row and returns to it. */
+  const compactRow = async (id: string, raw: unknown): Promise<"stripped" | "clean" | "kept"> => exclusive(key("rows", id), async () => {
+    let row: Row
     try {
-      raw = await getRow(id)
-      if (raw === undefined) return "kept"
+      if (typeof raw !== "string") return "kept"
       row = JSON.parse(raw) as Row
       if (!object(row) || row.id !== id) return "kept"
     } catch { return "kept" }
     const stripped = withoutToolOutput(row)
     if (stripped === row) return "clean"
-    try {
-      for (const call of rowCalls(row)) {
-        const existing = await getCall(call.id)
-        if (!existing || !sameCall(existing, call)) return "kept"
-      }
-    } catch { return "kept" }
+    for (const call of rowCalls(row)) {
+      // Reads sit outside any catch: a failed one is not bad data. It throws, so the sweep
+      // stops at this row and returns to it instead of passing it by.
+      if (!holdsOriginal(await storage.get(key("calls", call.id)), call)) return "kept"
+    }
     // The lock is per process: another process may have re-archived this id meanwhile.
-    if (await getRow(id) !== raw) return "kept"
+    if (await storage.get(key("rows", id)) !== raw) return "kept"
     await storage.set(key("rows", id), encode(stripped))
     return "stripped"
   })
-  /** Compact one page of this session's rows in key order. Null once nothing follows
-   *  `after`. An aborted signal stops before the next row; the cursor then reported is the
-   *  last key reached, which may be `after` itself. */
-  const sweepRows = async (after: string | undefined, limit: number, signal?: AbortSignal): Promise<{ next?: string; stripped: number } | null> => {
+  /** Compact one page of this session's rows in key order, from after `after`. Null once
+   *  nothing follows `after`. `stop` is asked before every row but the first, so a page
+   *  always advances: cut short, it reports the last key reached; complete, the first key
+   *  beyond the page, or none once nothing follows. */
+  const sweepRows = async (after: string | undefined, limit: number, stop?: () => boolean): Promise<{ next?: string; stripped: number } | null> => {
     const base = `${root}rows/`
     const page = await storage.scan({ prefix: base, after, limit })
     if (page.next !== undefined && page.next === after) throw new Error("Storage scan did not advance")
     if (page.entries.length === 0) return null
     let cursor = after, stripped = 0
-    for (const entry of page.entries) {
+    for (const [index, entry] of page.entries.entries()) {
       if (!entry.key.startsWith(base)) throw new Error("Invalid storage scan entry")
-      if (signal?.aborted) return { next: cursor, stripped }
+      if (index && stop?.()) return { next: cursor, stripped }
       cursor = entry.key
       let id: string
       try { id = decodeURIComponent(entry.key.slice(base.length)) } catch { continue } // a key this plugin never wrote
-      if (await compactRow(id) === "stripped") stripped++
+      if (await compactRow(id, entry.value) === "stripped") stripped++
     }
     return { next: page.next, stripped }
   }
@@ -431,7 +436,8 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     const pending: Pending = { id: cut.checkpoint, parent: cut.parent, rowIDs: cut.rowIDs, archived: false,
       ...(previous?.episode ? { episode: previous.episode } : {}) }
     await put(key("pending", pending.id), pending)
-    // Historical rows are immutable. Re-save only this cut and its completed parent
+    // Historical rows keep their content: a legacy row at most loses an output copy its
+    // calls hold identically. Re-save only this cut and its completed parent
     // (which was still running when the preceding cut was archived).
     const needed = new Set([...cut.rowIDs, ...(cut.parent ? [cut.parent] : [])])
     const complete = await archiveRows(rows.filter((row) => needed.has(row.id)))

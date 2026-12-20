@@ -160,8 +160,10 @@ const RECENT_TURNS = 10
  *  checkpoint and stops again after each nudge is not nudged without end. */
 const RESUME_LIMIT = 2
 /** Rows archived whole before 0.35 lose their output copies at a session's own round end.
- *  Measured on the largest real archive, a page of 200 costs at most 85 ms, so a pass
- *  is bounded by pages, and a page that strips nothing ends it. */
+ *  A round end gives that sweep at most this long and this many pages of 200 rows, whichever
+ *  ends first; the page in hand still finishes. On the largest real archive a page of 200
+ *  costs a few hundred milliseconds to scan, and more when it strips. */
+const SWEEP_MS = 250
 const SWEEP_PAGES = 10
 const SWEEP_ROWS = 200
 
@@ -184,14 +186,16 @@ export function createController(context: Plugin.Context) {
     return entry
   }
   const windows = new Map<string, Promise<{ context: number; output: number; input?: number } | undefined>>()
-  // Where a session's legacy row sweep resumes: null once its rows are all compact, absent
-  // for a session never swept or re-armed because an inheritance added rows behind the cursor.
-  const sweeps = new Map<SessionID, string | null>()
-  let sweepWarned = false
+  // Where a session's legacy row sweep resumes: undefined from the start, null once its rows
+  // are compact through the end, else the key to resume after. A pass writes only the box it
+  // started from and a re-arm removes that box, so a pass still in flight cannot undo it.
+  type Sweep = { cursor: string | null | undefined; warned: boolean }
+  const sweeps = new Map<SessionID, Sweep>()
   const transcripts = new Map<string, Transcript>()
   let transcriptChars = 0
-  // Search documents are immutable per id: rows and calls are write-once, and an
-  // episode keeps its transcript once its checkpoint exists. What follows the archive
+  // Search documents are immutable per id: a row and its calls never change what they say
+  // (a legacy row only loses an output copy its calls hold identically), and an episode keeps
+  // its transcript once its checkpoint exists. What follows the archive
   // is the searchable set — the active chain and each original's episode membership —
   // so the corpus is cached per session under the checkpoint and the session's archive
   // serial. A mutation outdates an entry instead of dropping it: the next build carries
@@ -1021,27 +1025,29 @@ export function createController(context: Plugin.Context) {
       await repayGate(sessionID, gate, after)
     }
   }
-  /** Strip the legacy whole rows of one session: a few pages from where its last pass
-   *  stopped. A page that strips nothing ends the pass, so a converged archive costs one
-   *  scan of clean rows per idle until its cursor runs out, and none after that. */
+  /** Strip the legacy whole rows of one session from where its last pass stopped, within
+   *  the budget of one round end. Reaching the last row records that its archive is compact,
+   *  so a converged session costs one lookup per round end until a fork imports rows or the
+   *  process restarts, whereupon the next pass scans the archive once more to find out. */
   const sweepLegacy = async (id: SessionID, signal: AbortSignal): Promise<void> => {
-    const cursor = sweeps.get(id)
-    if (cursor === null) return
-    let after: string | null | undefined = cursor
+    const sweep: Sweep = sweeps.get(id) ?? { cursor: undefined, warned: false }
+    if (sweep.cursor === null) return
+    sweeps.set(id, sweep)
+    const until = Date.now() + SWEEP_MS, spent = () => signal.aborted || Date.now() >= until
+    let after: string | null | undefined = sweep.cursor
     try {
-      for (let page = 0; page < SWEEP_PAGES && !signal.aborted; page++) {
-        const result = await storeFor(id).sweepRows(after, SWEEP_ROWS, signal)
-        // Only a completed page moves the cursor: an aborted one that reached nothing from
-        // the start reports no next key, exactly as a completed last page does.
+      for (let page = 0; page < SWEEP_PAGES; page++) {
+        const result = await storeFor(id).sweepRows(after, SWEEP_ROWS, spent)
+        // An aborted page never moves the cursor: deletion or disposal owns the session by now.
         if (signal.aborted) return
-        if (result === null) { sweeps.set(id, null); return }
-        after = result.next ?? null
-        sweeps.set(id, after)
-        if (after === null || result.stripped === 0) return
+        if (result === null) after = null // nothing follows: compact through the end
+        else after = result.next ?? null
+        sweep.cursor = after
+        if (after === null || spent()) return
       }
     } catch (error) {
-      // One notice per process: the cursor stays, so the next idle retries this page.
-      if (!signal.aborted && !sweepWarned) { sweepWarned = true; warn(`legacy row sweep for ${id}`, error) }
+      // The cursor stays before the page that failed, so the next round end returns to it.
+      if (!signal.aborted && !sweep.warned) { sweep.warned = true; warn(`legacy row sweep for ${id}`, error) }
     }
   }
   const onIdle = async (sessionID: SessionID) => {
