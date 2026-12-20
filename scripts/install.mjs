@@ -113,7 +113,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const linked = await linkBin(uri, process.env);
     if (linked) {
       console.log(linked.action === "linked" ? `ocq CLI: ${linked.path}`
-        : linked.action === "kept" ? `ocq CLI: not linked — ${linked.path} is not this install's own and was left alone`
+        : linked.action === "kept" ? `ocq CLI: not linked — ${linked.path} is not this install's own and was left alone; remove it and install again to link this release's`
         : "ocq CLI: link removed (this release has no CLI)");
       if (linked.action === "linked" && !(process.env.PATH ?? "").split(delimiter).includes(dirname(linked.path))) {
         console.log(`note: ${dirname(linked.path)} is not on PATH yet`);
