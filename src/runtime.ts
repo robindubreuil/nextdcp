@@ -164,8 +164,10 @@ const RESUME_LIMIT = 2
  *  done, and a page once begun always finishes: the clock is not asked within a page, since
  *  it also runs while other sessions' work interleaves at every read, and a row cut short
  *  by it would shrink with the load, to one row per round end where a scan alone costs the
- *  budget. A page of the largest real archive costs 85–174 ms to scan in two offline
- *  measurements, before the writes and the host's own plumbing. */
+ *  budget. Measured on the largest real archive (13,441 rows) at a live host: a clean page
+ *  costs 11–23 ms and no RPC; one that strips costs 216–315 ms for about 180 rows, so it
+ *  passes the budget by itself and a round end strips one page. A round end with rows left
+ *  to strip runs a third of a second, at most the budget plus one page. */
 const SWEEP_MS = 250
 const SWEEP_PAGES = 10
 const SWEEP_ROWS = 200
@@ -1033,8 +1035,9 @@ export function createController(context: Plugin.Context) {
   }
   /** Strip the legacy whole rows of one session from where its last pass stopped, within
    *  the budget of one round end. Reaching the last row records that its archive is compact,
-   *  so a converged session costs one lookup per round end until a fork imports rows or the
-   *  process restarts, whereupon the next pass scans the archive once more to find out. */
+   *  so a converged session costs no lookup per round end until a fork imports rows or the
+   *  process restarts, whereupon the next pass rescans the archive to find out: at most ten
+   *  clean pages a round end, about seven round ends for the largest real one. */
   const sweepLegacy = async (id: SessionID, signal: AbortSignal): Promise<void> => {
     const sweep: Sweep = sweeps.get(id) ?? { cursor: undefined, warned: false }
     if (sweep.cursor === null) return
