@@ -1,0 +1,64 @@
+[
+  {
+    "seq": 1,
+    "ordinal": 2,
+    "id": "call_r1",
+    "name": "read",
+    "status": "completed",
+    "model": "m",
+    "ms": 150,
+    "created": 2600,
+    "input": {
+      "path": "src/a.ts"
+    },
+    "output": [
+      {
+        "type": "text",
+        "text": "export const a = 1"
+      }
+    ],
+    "error": null,
+    "inTokens": 6,
+    "outTokens": 5
+  },
+  {
+    "seq": 1,
+    "ordinal": 3,
+    "id": "call_r2",
+    "name": "read",
+    "status": "completed",
+    "model": "m",
+    "ms": 40,
+    "created": 2760,
+    "input": {
+      "path": "src/b.ts",
+      "offset": 10
+    },
+    "output": [
+      {
+        "type": "text",
+        "text": "line ten"
+      }
+    ],
+    "error": null,
+    "inTokens": 9,
+    "outTokens": 2
+  },
+  {
+    "seq": 1,
+    "ordinal": 4,
+    "id": "call_s1",
+    "name": "shell",
+    "status": "error",
+    "model": "m",
+    "ms": 90,
+    "created": 2810,
+    "input": {
+      "command": "ls"
+    },
+    "output": null,
+    "error": "boom",
+    "inTokens": 5,
+    "outTokens": 7
+  }
+]

@@ -39,7 +39,7 @@
 // names each stored field and entry this build cannot read: an older ocq
 // must not hide what a newer nextdcp wrote, nor call it nothing.
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeSync } from "node:fs"
 import { object } from "./guards.ts"
 import { WORKING_FIELDS, laneLine } from "./working.ts"
 import { durableTokens } from "./estimate.ts"
@@ -57,7 +57,7 @@ const USAGE = `ocq — read-only inspector for the local OpenCode session databa
 usage:
   ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
   ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-  ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
   ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
@@ -77,7 +77,10 @@ shown the same way. 'ocq calls' lists tool calls — filter by --name to
 follow one tool across a session, or pass all to sweep every session's,
 newest first with SESSION first (--seq numbers one session's rows, so it
 is refused there) — then 'ocq show <session> <seq> --part N' for a call's
-full input and output.
+full input and output. --json prints the rows as one array whatever
+their count; --lines prints the same rows one compact object to a
+line, for a reader that takes a big export as it comes. Both are
+written as they are read, from one snapshot of the store.
 
 --limit (default 30) keeps the rows nearest the present: the first N of a
 listing ranked newest or largest first (sessions, calls all, cuts all,
@@ -132,7 +135,7 @@ function fail(message: string): never {
 // --- arguments -----------------------------------------------------------------
 
 const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "author", "part", "max-chars"])
-const FLAG_OPTIONS = new Set(["all", "json", "help", "unread", "version"])
+const FLAG_OPTIONS = new Set(["all", "json", "lines", "help", "unread", "version"])
 
 type Options = Record<string, string | true>
 
@@ -291,7 +294,8 @@ const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF
 const displayWidth = (cell: string): number => [...cell].reduce((width, char) => width + (WIDE.test(char) ? 2 : 1), 0)
 
 function printTable(head: readonly string[], rows: readonly (readonly string[])[], right: readonly boolean[]) {
-  const widths = head.map((label, column) => Math.max(displayWidth(label), ...rows.map((row) => displayWidth(row[column]!))))
+  // A reduce, not Math.max(...widths): a whole store's sweep has more rows than a call takes arguments.
+  const widths = head.map((label, column) => rows.reduce((width, row) => Math.max(width, displayWidth(row[column]!)), displayWidth(label)))
   const line = (row: readonly string[]) =>
     row.map((cell, column) => {
       const fill = " ".repeat(Math.max(0, widths[column]! - displayWidth(cell)))
@@ -635,6 +639,67 @@ function toCall(key: CallKey, data: unknown): Call {
   }
 }
 
+/** The kept keys with their payloads. A message's tool parts are read when its
+ *  first kept call is reached and held for the calls that follow it: a sweep's
+ *  order is not the statement's, so a message's calls may lie apart and its
+ *  parts are read again then — a lookup by primary key, not a pass over the
+ *  store. A key whose payload was not read is not shown. One row is built at a
+ *  time: a whole-store export is past what memory or one string can hold. */
+function* callRows(database: Database, kept: readonly CallKey[]): Generator<{ key: CallKey; call: Call }> {
+  const read = database.prepare(overEras(
+    (era, index) => `${index} AS era, m.id AS message_id, ${era.ordinal} AS ordinal, ${era.payload} AS data`,
+    () => "m.id IN (SELECT value FROM json_each(?))",
+  ))
+  let held = "", parts = new Map<string, unknown>()
+  for (const key of kept) {
+    if (key.message_id !== held) {
+      const id = JSON.stringify([key.message_id])
+      parts = new Map((read.all(id, id) as unknown as CallPayload[]).map((row) => [callKey(row), row.data]))
+      held = key.message_id
+    }
+    const data = parts.get(callKey(key))
+    if (data !== undefined) yield { key, call: toCall(key, data) }
+  }
+}
+
+/** A moment's synchronous wait. */
+const WAIT = new Int32Array(new SharedArrayBuffer(4))
+
+/** Writes text to stdout whole and in order. Stdout is blocking under Node — a
+ *  file, a terminal or a pipe — so a write to a pipe whose reader is behind
+ *  waits, which keeps a whole export out of memory. Anything that reads
+ *  process.stdout first makes the pipe non-blocking instead: a full pipe comes
+ *  back as EAGAIN and is asked again a moment later. A reader that went away
+ *  (EPIPE, as after `| head`) ends the program quietly: its output was cut
+ *  short on purpose. */
+function writeOut(text: string): void {
+  const bytes = Buffer.from(text, "utf8")
+  for (let at = 0; at < bytes.length; ) {
+    try {
+      at += writeSync(1, bytes, at, bytes.length - at)
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error)) throw error
+      if (error.code === "EPIPE") process.exit(0)
+      if (error.code === "EAGAIN") { Atomics.wait(WAIT, 0, 0, 1); continue }
+      throw error
+    }
+  }
+}
+
+/** The rows as `JSON.stringify(rows, null, 2)` prints them — a pretty array
+ *  and a newline — written one row at a time. A row's lines are indented as an
+ *  element's are. */
+function writeJson<T>(rows: Iterable<T>, asJson: (row: T) => unknown): void {
+  writeOut("[")
+  let first = true
+  for (const row of rows) {
+    // A value JSON.stringify leaves out stands as null, as it would in the array.
+    writeOut(`${first ? "\n" : ",\n"}  ${(JSON.stringify(asJson(row), null, 2) ?? "null").replace(/\n/g, "\n  ")}`)
+    first = false
+  }
+  writeOut(first ? "]\n" : "\n]\n")
+}
+
 function callsCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length > 1) fail('calls takes at most one session reference, or "all"')
   const every = args[0] === "all"
@@ -666,34 +731,39 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
     where.push(`${option} IN (${entries.map((entry) => bind(entry)).join(",")})`)
   }
   seqFilter(options, where, bind)
-  const keys = database
-    .prepare(`SELECT * FROM (${calls})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${every ? "time_created DESC, session_id, seq DESC, ordinal DESC" : "seq, ordinal"}`)
-    .all(...params) as unknown as CallKey[]
-  const kept = bounded(keys, options, every ? "first" : "last")
-  // The payloads of the rows kept, each under its key: a sweep's order is not
-  // the statement's, and a part appended to a kept message between the two
-  // reads must not surface. A key whose payload was not read is dropped.
-  const ids = JSON.stringify([...new Set(kept.map((key) => key.message_id))])
-  const payloads = new Map((database
-    .prepare(overEras((era, index) => `${index} AS era, m.id AS message_id, ${era.ordinal} AS ordinal, ${era.payload} AS data`, () => "m.id IN (SELECT value FROM json_each(?))"))
-    .all(ids, ids) as unknown as CallPayload[]).map((row) => [callKey(row), row.data]))
-  const shown = kept.flatMap((key) => {
-    const data = payloads.get(callKey(key))
-    return data === undefined ? [] : [{ key, call: toCall(key, data) }]
-  })
-  if (options.json === true) {
-    console.log(JSON.stringify(shown.map(({ key, call }) => every ? { session: key.session_id, ...call } : call), null, 2))
-    return
+  // One read transaction over the keys and every payload read below: the
+  // store is WAL, so the server writes on meanwhile, and every row comes from
+  // one snapshot of it — a message the host removes meanwhile does not
+  // shorten the export.
+  database.exec("BEGIN")
+  try {
+    const keys = database
+      .prepare(`SELECT * FROM (${calls})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${every ? "time_created DESC, session_id, seq DESC, ordinal DESC" : "seq, ordinal"}`)
+      .all(...params) as unknown as CallKey[]
+    const rows = callRows(database, bounded(keys, options, every ? "first" : "last"))
+    const asJson = ({ key, call }: { key: CallKey; call: Call }): Call | ({ session: string } & Call) => (every ? { session: key.session_id, ...call } : call)
+    // --lines takes precedence: the format follows the flag, not whether --json is passed too.
+    if (options.lines === true) {
+      for (const row of rows) writeOut(`${JSON.stringify(asJson(row)) ?? "null"}\n`)
+      return
+    }
+    if (options.json === true) {
+      writeJson(rows, asJson)
+      return
+    }
+    const now = Date.now()
+    // The cells, not the rows: a table of a whole store keeps a short line per call, never its payload.
+    printTable(
+      [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", "STATUS", "MS", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
+      Array.from(rows, ({ key, call }) => [
+        ...(every ? [key.session_id] : []), String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
+        compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body, ...(every ? [since(call.created, now)] : []),
+      ]),
+      [...(every ? [false] : []), true, true, false, false, true, true, true, false, ...(every ? [false] : [])],
+    )
+  } finally {
+    database.exec("COMMIT")
   }
-  const now = Date.now()
-  printTable(
-    [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", "STATUS", "MS", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
-    shown.map(({ key, call }) => [
-      ...(every ? [key.session_id] : []), String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
-      compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body, ...(every ? [since(call.created, now)] : []),
-    ]),
-    [...(every ? [false] : []), true, true, false, false, true, true, true, false, ...(every ? [false] : [])],
-  )
 }
 
 // --- show ------------------------------------------------------------------------
@@ -1207,7 +1277,7 @@ const commands: Record<string, (args: readonly string[], options: Options, datab
 const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
 const specific: readonly string[] = {
-  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq"], show: ["part", "max-chars"],
+  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq", "lines"], show: ["part", "max-chars"],
   cuts: ["author", "seq", "unread"], state: [], health: [],
 }[command]!
 for (const name of Object.keys(options)) {

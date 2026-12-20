@@ -1,0 +1,295 @@
+[
+  {
+    "session": "ses_alpha0002",
+    "seq": 0,
+    "ordinal": 0,
+    "id": "call_s2",
+    "name": "shell",
+    "status": "running",
+    "model": "m",
+    "ms": 0,
+    "created": 7000,
+    "input": {
+      "command": "npm test"
+    },
+    "output": null,
+    "error": null,
+    "inTokens": 7,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_beta0002",
+    "seq": 2,
+    "ordinal": 1,
+    "id": "call_r4",
+    "name": "read",
+    "status": "completed",
+    "model": "m2",
+    "ms": 100,
+    "created": 3200,
+    "input": {
+      "path": "c.ts"
+    },
+    "output": [
+      {
+        "type": "text",
+        "text": "c body"
+      }
+    ],
+    "error": null,
+    "inTokens": 5,
+    "outTokens": 2
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 21,
+    "ordinal": 0,
+    "id": "call_u21_0",
+    "name": "a_very_long_tool_name_for_the_clip_path",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 3100,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 10,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 20,
+    "ordinal": 0,
+    "id": "call_u20",
+    "name": "bash",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 3000,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_alpha0001",
+    "seq": 1,
+    "ordinal": 4,
+    "id": "call_s1",
+    "name": "shell",
+    "status": "error",
+    "model": "m",
+    "ms": 90,
+    "created": 2810,
+    "input": {
+      "command": "ls"
+    },
+    "output": null,
+    "error": "boom",
+    "inTokens": 5,
+    "outTokens": 7
+  },
+  {
+    "session": "ses_alpha0001",
+    "seq": 1,
+    "ordinal": 3,
+    "id": "call_r2",
+    "name": "read",
+    "status": "completed",
+    "model": "m",
+    "ms": 40,
+    "created": 2760,
+    "input": {
+      "path": "src/b.ts",
+      "offset": 10
+    },
+    "output": [
+      {
+        "type": "text",
+        "text": "line ten"
+      }
+    ],
+    "error": null,
+    "inTokens": 9,
+    "outTokens": 2
+  },
+  {
+    "session": "ses_alpha0001",
+    "seq": 1,
+    "ordinal": 2,
+    "id": "call_r1",
+    "name": "read",
+    "status": "completed",
+    "model": "m",
+    "ms": 150,
+    "created": 2600,
+    "input": {
+      "path": "src/a.ts"
+    },
+    "output": [
+      {
+        "type": "text",
+        "text": "export const a = 1"
+      }
+    ],
+    "error": null,
+    "inTokens": 6,
+    "outTokens": 5
+  },
+  {
+    "session": "ses_beta0002",
+    "seq": 1,
+    "ordinal": 2,
+    "id": "call_e1",
+    "name": "edit",
+    "status": "completed",
+    "model": "m2",
+    "ms": 800,
+    "created": 2100,
+    "input": {
+      "path": "b.ts",
+      "oldString": "x",
+      "newString": "y"
+    },
+    "output": [],
+    "error": null,
+    "inTokens": 13,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_beta0002",
+    "seq": 1,
+    "ordinal": 1,
+    "id": "call_r3",
+    "name": "read",
+    "status": "completed",
+    "model": "m2",
+    "ms": 800,
+    "created": 2100,
+    "input": {
+      "path": "b.ts"
+    },
+    "output": [
+      {
+        "type": "text",
+        "text": "file body"
+      }
+    ],
+    "error": null,
+    "inTokens": 5,
+    "outTokens": 2
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 3,
+    "ordinal": 2,
+    "id": "call_u3_2",
+    "name": "write",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1300,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 3,
+    "ordinal": 1,
+    "id": "call_u3_1",
+    "name": "write",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1300,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 3,
+    "ordinal": 0,
+    "id": "call_u3_0",
+    "name": "write",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1300,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 1,
+    "ordinal": 3,
+    "id": "call_u1_3",
+    "name": "glob",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1100,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 1,
+    "ordinal": 2,
+    "id": "call_u1_2",
+    "name": "write",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1100,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 1,
+    "ordinal": 1,
+    "id": "call_u1_1",
+    "name": "glob",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1100,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  },
+  {
+    "session": "ses_sub0005",
+    "seq": 1,
+    "ordinal": 0,
+    "id": "call_u1_0",
+    "name": "grep",
+    "status": "completed",
+    "model": "m",
+    "ms": 0,
+    "created": 1100,
+    "input": null,
+    "output": null,
+    "error": null,
+    "inTokens": 1,
+    "outTokens": 0
+  }
+]

@@ -137,7 +137,7 @@ loads what was resolved, while `/reload` loads the previous resolution again.
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
@@ -169,7 +169,13 @@ a question about one tool across the whole database one line — `ocq calls
 all --name checkpoint_now --json` — for two to three seconds over a 5 GB
 database (`--seq` numbers one session's rows, so it is refused there).
 In `--json` each call also names the model of the message that made it
-(`model`), so a question can be split per model.
+(`model`), so a question can be split per model. `--json` prints the
+rows as one array whatever their count; `--lines` prints the same rows
+one compact object to a line, for a reader that takes a big export as
+it comes (`--lines` wins when both are passed). Either is written as
+it is read, a row at a time, so `ocq calls all --all` over the whole
+database needs no more memory than a bounded one, and every row comes
+from one snapshot of the store.
 `show <session> <seq> --part N` then prints one call's
 full input and output. `show` prints a message as labeled blocks (text,
 reasoning, tool input/output, compaction summary and recent transcript) with

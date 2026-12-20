@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn as spawnAsync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,6 +13,9 @@ const CLI = fileURLToPath(new URL("../bin/ocq.mjs", import.meta.url))
 const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version
 /** Runs a program under a Node that reports 22.17.0: one release under the package's floor. */
 const OLDER_NODE = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "versions", { value: { ...process.versions, node: "22.17.0" } })')}`
+/** Runs ocq under a Node that read process.stdout before it: the pipe it
+ *  writes to is non-blocking from then on, as any code ahead of a write leaves it. */
+const TOUCHED = `data:text/javascript,${encodeURIComponent("process.stdout")}`
 
 // Tool parts as the host stores them. The fixture inserts these strings
 // verbatim and the assertions parse them back, so no test restates a part.
@@ -167,15 +170,33 @@ async function fixture(t) {
 /** The CLI as a shell runs it, without the host's session variable: an outcome
  *  must not depend on the shell npm test was started from. `own` is the same
  *  for a shell the host spawned for a session. */
-const spawn = (db, env, args) => {
+const spawn = (db, env, args, maxBuffer) => {
   const base = { ...process.env }
   delete base.OPENCODE_SESSION_ID
-  const result = spawnSync(process.execPath, [CLI, "--db", db, ...args], { encoding: "utf8", env: { ...base, ...env } })
+  const result = spawnSync(process.execPath, [CLI, "--db", db, ...args], { encoding: "utf8", env: { ...base, ...env }, maxBuffer })
   assert.doesNotMatch(result.stderr, /\(node:\d+\) \w+Warning/, "stderr carries ocq's own words only, never a notice from Node")
   return { status: result.status, out: result.stdout, err: result.stderr }
 }
 const run = (db, ...args) => spawn(db, {}, args)
+/** `run` for an output past spawnSync's own limit of 1 MiB. */
+const big = (db, ...args) => spawn(db, {}, args, 64 << 20)
 const own = (db, session, ...args) => spawn(db, { OPENCODE_SESSION_ID: session }, args)
+
+/** ocq under the Node options given, its stdout on a pipe read slowly — a
+ *  pause after every chunk, less than a pipe's buffer — until it ends: what it
+ *  wrote, its exit code and its stderr. */
+const dribbled = (db, nodeArgs, args, read = (stdout, chunks) => {
+  stdout.on("data", (chunk) => { chunks.push(chunk); stdout.pause(); setTimeout(() => stdout.resume(), 2) })
+}) => new Promise((resolve) => {
+  const base = { ...process.env }
+  delete base.OPENCODE_SESSION_ID
+  const child = spawnAsync(process.execPath, [...nodeArgs, CLI, "--db", db, ...args], { stdio: ["ignore", "pipe", "pipe"], env: base })
+  let err = "", chunks = []
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { err += chunk })
+  read(child.stdout, chunks)
+  // `close` waits for both pipes, so every chunk is in by then.
+  child.on("close", (status) => resolve({ status, err, out: Buffer.concat(chunks).toString("utf8") }))
+})
 
 /** Terminal columns a line occupies: the CJK characters of the fixture render two wide. */
 const width = (line) => [...line].reduce((n, char) => n + (/[\u3000-\u9fff\uff00-\uffef]/.test(char) ? 2 : 1), 0)
@@ -495,6 +516,129 @@ test("calls all sweeps every session's calls, newest first, and reads each row's
   }
 })
 
+/** An input with every character a JSON writer escapes, on several lines. */
+const ESCAPED = {
+  command: "git commit -m 'line one\nline two' \\\n  --flag", note: "tab\there \"quoted\" back\\slash 中文 \u0000 nul \ud83d\ude00",
+  lines: ["a\nb", "c\r\nd"], nested: { deep: [1, { a: null }] },
+}
+/** The fixture with a session of many calls: one message per seq, three calls
+ *  each, written by the part era on an odd seq and inline on an even one. */
+async function bulk(t, { messages = 400, input = ESCAPED } = {}) {
+  const { db } = await fixture(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  const writer = new DatabaseSync(db)
+  writer.exec("BEGIN")
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run("ses_bulk0006", null, "bulk", "Bulk", "/w", 0, 0, 0, 0, 0, 0, 1000, 500_000)
+  const message = writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
+  const part = writer.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+  const names = ["read", "write", "shell"]
+  for (let seq = 0; seq < messages; seq++) {
+    const id = `msg_z${seq}`, created = 100_000 + seq
+    const call = (n) => tool(`call_z${seq}_${n}`, names[n], {
+      status: "completed", input: { ...input, seq, n }, content: [{ type: "text", text: "out line 1\nout line 2" }],
+    })
+    if (seq % 2) {
+      message.run(id, "ses_bulk0006", "assistant", seq, created, created + 5, JSON.stringify({ agent: "build", model: { id: "m", providerID: "p" }, time: { created }, content: [] }))
+      for (let n = 0; n < 3; n++) part.run(id, "ses_bulk0006", n, "tool", `call_z${seq}_${n}`, created, created + 5, call(n))
+    } else {
+      message.run(id, "ses_bulk0006", "assistant", seq, created, created + 5, JSON.stringify({
+        agent: "build", model: { id: "m2", providerID: "p" }, time: { created }, content: [0, 1, 2].map((n) => JSON.parse(call(n))),
+      }))
+    }
+  }
+  writer.exec("COMMIT")
+  writer.close()
+  return db
+}
+
+test("a table of more rows than a call takes arguments prints to its last row", async (t) => {
+  // 132,000 rows, past the reach of a spread such as Math.max(...widths).
+  const table = big(await bulk(t, { messages: 44_000, input: { path: "a.ts" } }), "calls", "ses_bulk0006", "--all")
+  assert.deepEqual([table.status, table.err], [0, ""])
+  const table_ = table.out.trimEnd().split("\n")
+  assert.equal(table_.length, 132_000 + 1, "the head and every row")
+  assert.match(table_[1], /^\s*0\s+0\s+read\s+completed/, "the first row, oldest first")
+  assert.match(table_.at(-1), /^\s*43999\s+2\s+shell\s+completed/, "the last row")
+})
+
+/** The fixture's sweep as 0.43.1 printed it: the rows of every session but the bulk one. */
+const BASE = JSON.parse(readFileSync(new URL("fixtures/ocq-calls-all.json", import.meta.url), "utf8"))
+/** What ocq printed for the fixture before its export streamed, byte for
+ *  byte. A row that lost a field or reordered its keys fails here, where
+ *  printing back what was parsed would pass it. UPDATE_GOLDEN=1 writes them
+ *  again — for a change to the rows that is meant. */
+const golden = (name, out) => {
+  const file = new URL(`fixtures/${name}`, import.meta.url)
+  if (process.env.UPDATE_GOLDEN) writeFileSync(file, out)
+  else assert.equal(out, readFileSync(file, "utf8"), name)
+}
+
+test("calls --json prints what it printed before the export streamed, byte for byte", async (t) => {
+  const { db } = await fixture(t)
+  golden("ocq-calls-alpha0001.json", big(db, "calls", "ses_alpha0001", "--json", "--all").out)
+  golden("ocq-calls-all.json", big(db, "calls", "all", "--json", "--all").out)
+})
+
+test("calls --json writes one pretty array byte for byte as JSON.stringify prints it, whatever a string holds and however many rows", async (t) => {
+  const db = await bulk(t)
+  for (const reference of ["ses_bulk0006", "all"]) {
+    const { status, out } = big(db, "calls", reference, "--json", "--all")
+    assert.equal(status, 0)
+    const rows = JSON.parse(out)
+    assert.equal(out, `${JSON.stringify(rows, null, 2)}\n`, `${reference}: the array as one JSON.stringify prints it, its rows indented alike`)
+    if (reference === "all") {
+      // The sweep is newest first, so the session added last comes first; the store as it was follows, unchanged.
+      assert.deepEqual(rows.slice(0, 1200).map((row) => row.session), Array(1200).fill("ses_bulk0006"), "every call of the new session")
+      assert.deepEqual(rows.slice(1200), BASE, "the rest of the store")
+    } else assert.equal(rows.length, 1200, "every call")
+  }
+  const one = big(db, "calls", "ses_bulk0006", "--json", "--all").out
+  assert.match(one, /"note": "tab\\there \\"quoted\\" back\\\\slash 中文 \\u0000 nul /, "an escaped character stays escaped, a newline never breaks a row")
+  assert.equal(big(db, "calls", "ses_bulk0006", "--json", "--all", "--name", "nope").out, "[]\n", "nothing selected is an empty array")
+})
+
+test("calls --lines writes each row compact on its own line — the rows --json prints — and wins over --json and the table", async (t) => {
+  const db = await bulk(t)
+  const rows = JSON.parse(big(db, "calls", "ses_bulk0006", "--json", "--all").out)
+  const lined = big(db, "calls", "ses_bulk0006", "--lines", "--all")
+  assert.equal(lined.err, "")
+  const each = lined.out.split("\n")
+  assert.equal(each.pop(), "", "a newline ends every line, the last too")
+  assert.deepEqual(each, rows.map((row) => JSON.stringify(row)), "the same rows, compact")
+  assert.equal(big(db, "calls", "ses_bulk0006", "--lines", "--json", "--all").out, lined.out, "--lines takes precedence over --json")
+  const sweptJson = big(db, "calls", "all", "--json", "--all").out
+  const swept = big(db, "calls", "all", "--lines", "--all").out.split("\n")
+  assert.equal(swept.length, 1200 + BASE.length + 1)
+  assert.deepEqual(swept.slice(0, -1).map((line) => JSON.parse(line)), JSON.parse(sweptJson), "a sweep's lines are its array's rows")
+  assert.equal(Object.keys(JSON.parse(swept[0]))[0], "session", "a sweep's row carries its session first")
+  const latest = big(db, "calls", "ses_bulk0006", "--lines", "--limit", "2")
+  assert.equal(latest.out, `${each.slice(-2).join("\n")}\n`, "--limit keeps the rows nearest the present")
+  assert.match(latest.err, /^ocq: showing the latest 2 of 1200 — 1198 earlier hidden; pass --all or --limit N\n$/, "the notice stays on stderr, off the lines")
+  assert.equal(big(db, "calls", "ses_bulk0006", "--lines", "--all", "--name", "nope").out, "", "nothing selected prints no line")
+  assert.match(big(db, "calls", "ses_bulk0006", "--limit", "1").out, /^SEQ\s+ORD\s+NAME\s+STATUS/, "without --lines the table stands")
+})
+
+test("an export crosses a pipe whole and in order to a reader that takes its time, on a blocking stdout and on one made non-blocking; a reader that went away ends it quietly", async (t) => {
+  const db = await bulk(t)
+  const args = ["calls", "ses_bulk0006", "--json", "--all"]
+  const reference = big(db, ...args).out
+  assert.ok(reference.length > 4 * 64 * 1024, "past a pipe's buffer many times over")
+  for (const nodeArgs of [[], ["--import", TOUCHED]]) {
+    const got = await dribbled(db, nodeArgs, args)
+    const pipe = nodeArgs.length ? "a non-blocking pipe" : "a blocking pipe"
+    assert.deepEqual([got.status, got.err], [0, ""], `${pipe}: it ends well and says nothing`)
+    assert.equal(got.out, reference, `${pipe}: whole and in order`)
+  }
+  const linesArgs = ["calls", "ses_bulk0006", "--lines", "--all"]
+  const lined = await dribbled(db, ["--import", TOUCHED], linesArgs)
+  assert.deepEqual([lined.status, lined.err], [0, ""])
+  assert.equal(lined.out, big(db, ...linesArgs).out, "--lines over a non-blocking pipe")
+  // The reader goes away once it has a chunk, as `| head` does.
+  const cut = await dribbled(db, [], args, (stdout, chunks) => { stdout.once("data", (chunk) => { chunks.push(chunk); stdout.destroy() }) })
+  assert.deepEqual([cut.status, cut.err], [0, ""], "a broken pipe ends the export without a word")
+})
+
 test("cuts name who authored every compaction row", async (t) => {
   const { db } = await fixture(t)
   const table = lines(run(db, "cuts", "cut-four", "--all").out)
@@ -718,6 +862,7 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
     ["sessions", "--all"], ["sessions", "--tool", "read", "--all"], ["messages", "ses_alpha0001", "--all"],
     ["calls", "ses_alpha0001", "--all"], ["show", "ses_alpha0001", "--json"], ["show", "ses_beta0002", "1", "--json"],
     ["cuts", "all", "--all"], ["cuts", "all", "--unread", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"], ["state", "cut-four", "--all"],
+    ["calls", "all", "--all", "--json"], ["calls", "ses_alpha0001", "--lines", "--all"],
   ]) {
     assert.equal(run(db, ...args).status, 0, args.join(" "))
   }
@@ -732,6 +877,8 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
   assert.match(run(db, "sessions", "--type", "user").err, /--type is not valid for sessions/)
   assert.match(run(db, "sessions", "--name", "read").err, /--name is not valid for sessions/)
   assert.match(run(db, "sessions", "--author", "main").err, /--author is not valid for sessions/)
+  assert.match(run(db, "sessions", "--lines").err, /--lines is not valid for sessions/)
+  assert.match(run(db, "messages", "alpha-one", "--lines").err, /--lines is not valid for messages/)
   assert.match(run(db, "messages", "alpha-one", "--grep", "x").err, /--grep is not valid for messages/)
   assert.match(run(db, "messages", "alpha-one", "--unread").err, /--unread is not valid for messages/)
   assert.match(run(db, "cuts", "alpha-one", "--unread=1").err, /--unread takes no value/)
