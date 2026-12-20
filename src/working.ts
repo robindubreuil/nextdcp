@@ -1,5 +1,6 @@
 import { tokens } from "./tokens.ts"
 import { object } from "./guards.ts"
+import { droppedEntry, QUEUED, WHY, type DroppedKind } from "./outcome.ts"
 import { echoesRule, matchSource, userSources, type SourceRow, type UserSource } from "./user-sources.ts"
 
 export const DEFAULT_MEMORY_BUDGET = 2_000
@@ -103,7 +104,7 @@ export type Handoff = {
    *  as sent and named at the cut; a main-authored edit is refused for them. */
   readonly proseDrift?: readonly string[]
 }
-export type Refused = { readonly kind: "constraint" | "reference" | "retirement" | "lane"; readonly value: string; readonly reason: string
+export type Refused = { readonly kind: DroppedKind; readonly value: string; readonly reason: string
   /** The entry quotes the prompt whose admission this cut precedes: the user's own
    *  words, but no row of this cut, so no proof yet. Dropped like any refusal, with
    *  nothing to alarm: the next cut holds that message as a row and proves it. */
@@ -114,7 +115,7 @@ export type Refused = { readonly kind: "constraint" | "reference" | "retirement"
   readonly lost?: true }
 /** The report as one sentence fragment: each dropped entry, and why. */
 export const refusedNote = (refused: readonly Refused[]): string =>
-  refused.map((item) => `${item.kind} "${item.value}" (${item.reason})`).join("; ")
+  refused.map((item) => droppedEntry(item.kind, item.value, item.reason)).join("; ")
 /** The handoff that stands, told what the cut's other attempts dropped: a rule flagged
  *  lost, or a retirement without proof, stays refused unless the standing handoff settled
  *  that entry — admits a rule of its wording, or retired the rule. Nothing else an earlier
@@ -133,7 +134,7 @@ export const withRefusalsOf = (handoff: Handoff, others: readonly Handoff[]): Ha
 }
 /** Why an entry quoting the prompt being admitted is dropped: that message is no
  *  row of this cut. Nothing alarms — the next cut holds it as a row. */
-export const QUEUED = "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it"
+export { QUEUED }
 /** Whether a quote the cut's rows do not hold is in the prompt whose admission this
  *  cut precedes: `admitting`, one source with no row of its own. The user's own
  *  words, yet no proof here, so what quotes them is dropped without alarm, for the
@@ -214,7 +215,7 @@ const statusOf = (value: unknown): Lane["status"] => STATUSES[String(value ?? ""
 const laneOf = (item: unknown, refused: Refused[]): Lane | undefined => {
   if (text(item)) return { lane: item.trim(), status: "pending" }
   if (!object(item) || !text(item.lane)) {
-    refused.push({ kind: "lane", value: JSON.stringify(item) ?? String(item), reason: "no lane name" })
+    refused.push({ kind: "lane", value: JSON.stringify(item) ?? String(item), reason: WHY.laneUnnamed })
     return undefined
   }
   const clause = (value: unknown) => (text(value) ? value.trim() : undefined), doneWhen = clause(item.doneWhen), evidence = clause(item.evidence)
@@ -256,7 +257,7 @@ const settleLanes = (sent: readonly unknown[] | undefined, prior: readonly Lane[
     if (!lane) continue
     // Under generation a loosely repeated entry is one lane sent twice; an edit may split a lane.
     if (settled.some((other) => wording(other.lane) === wording(lane.lane)) || (!replace && settled.some((other) => sameLane(lane.lane, other.lane)))) {
-      refused.push({ kind: "lane", value: lane.lane, reason: "a second entry for the same lane" }); continue
+      refused.push({ kind: "lane", value: lane.lane, reason: WHY.laneTwice }); continue
     }
     const wasAt = prior.findIndex((other) => wording(other.lane) === wording(lane.lane)), looseAt = wasAt >= 0 ? wasAt : oneOf(lane.lane, replace ? prior : open)
     const was = looseAt < 0 ? undefined : prior[looseAt], name = !replace && was ? was.lane : lane.lane
@@ -559,19 +560,19 @@ function shellRetirements(items: readonly unknown[], previous: readonly (string 
     const value = object(item) && text(item.constraint) ? item.constraint : JSON.stringify(item) ?? String(item)
     const refuse = (reason: string, queued = false) => { refused.push({ kind: "retirement", value, reason, ...(queued ? { queued: true } : {}) }) }
     if (!object(item) || !keys(item, ["constraint", "messageID", "quote"]) || !text(item.constraint) || !text(item.quote) ||
-        item.messageID !== undefined && !text(item.messageID)) { refuse("malformed: {constraint, quote} strings, quote non-empty, optional messageID"); continue }
+        item.messageID !== undefined && !text(item.messageID)) { refuse(WHY.malformed); continue }
     const { constraint, quote, messageID } = item
     const found = resolveRule(constraint, standing)
     if (found === "ambiguous") {
-      refuse(`names several standing rules (${nearRules(constraint, standing).map((one) => `"${one.rule}"`).join("; ")}): use the exact text`); continue
+      refuse(`${WHY.namesSeveral}${nearRules(constraint, standing).map((one) => `"${one.rule}"`).join("; ")}): use the exact text`); continue
     }
     // Retired before this handoff: a list sent back on a re-stage carries it already, so it is skipped — neither refused nor repeated.
     if (gone.has(foldKey(found ? found.rule : constraint))) continue
-    if (!found) { refuse("not a current standing rule"); continue }
-    if (retired.has(found.rule)) { refuse("retired more than once in this handoff"); continue }
+    if (!found) { refuse(WHY.notStanding); continue }
+    if (retired.has(found.rule)) { refuse(WHY.retiredTwice); continue }
     // A quote that repeats a rule's wording is the author's memory, not proof of a withdrawal: it counts only where the user wrote it.
     const echoes = echoesRule(quote, wordingsOf(standing)), user = matchSource(users, quote, messageID, !echoes)
-    if (!user) { const waiting = inQueued(admitting, quote, echoes); refuse(waiting ? QUEUED : `quote not found in a user message of this cut${echoes ? `: ${ECHO}` : ""}`, waiting); continue }
+    if (!user) { const waiting = inQueued(admitting, quote, echoes); refuse(waiting ? QUEUED : `${WHY.quoteNotFoundCut}${echoes ? `: ${ECHO}` : ""}`, waiting); continue }
     retired.add(found.rule)
     withdrawals.push({ constraint: found.rule, messageID: user.id, quote: user.text })
   }
@@ -776,7 +777,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
     again(rule, hits.filter((hit) => hit.kind === "cut").map((hit) => hit.one))
     again(rule, hits.filter((hit) => hit.kind === "near").map((hit) => hit.one), true)
   }
-  const retiredAgain = (value: string) => refused.push({ kind: "constraint", value, reason: "retired in this handoff, so not kept" })
+  const retiredAgain = (value: string) => refused.push({ kind: "constraint", value, reason: WHY.retiredHere })
   /** The retirement that an entry restating a retired rule answers: this handoff's own first, which no proof undoes. */
   const retiredRules = [...withdrawn, ...earlier], retiredTexts = retiredRules.map(keyOf)
   const retiredRule = (key: string): Retirement | undefined => onlyRules(key, retiredTexts)
@@ -794,7 +795,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
     // cut's rows — a re-send is that handoff's again; from an earlier cut, the refusal names the way out.
     if (now.has(keyOf(retirement)) || !newer) {
       if (now.has(keyOf(retirement)) || said >= rowsAt) retiredAgain(value)
-      else refused.push({ kind: "constraint", value, reason: `retired on the user's words "${retirement.quote}"; quote the user's newer words to restore it` })
+      else refused.push({ kind: "constraint", value, reason: `${WHY.retiredOnWords}${retirement.quote}"; quote the user's newer words to restore it` })
     }
     return newer
   }
@@ -827,7 +828,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
         standing.push({ rule: source.text, quote: source.text, messageID: source.id })
         // Recorded at the admission point: an entry refused further on leaves its retirement standing.
         if (retired) restored.push(retired.constraint)
-      } else refused.push(unproven(item, item, echo(item) ? `not a quote from a user message: ${ECHO}` : "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"))
+      } else refused.push(unproven(item, item, echo(item) ? `${WHY.notQuote}: ${ECHO}` : WHY.unproven))
       continue
     }
     const rule = item.rule.trim(), olds = [...new Set(item.replaces ?? [])]
@@ -836,10 +837,10 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
     const same = standing.find((one) => one.rule === rule)
     const fresh = olds.filter((old) => !(same?.replaces ?? []).some((done) => foldKey(done) === foldKey(old)))
     if (same && !fresh.length) { again(rule, [same]); continue }
-    if (fresh.length && !replace) { refused.push({ kind: "constraint", value: item.rule, reason: "only the main model may replace standing rules" }); continue }
+    if (fresh.length && !replace) { refused.push({ kind: "constraint", value: item.rule, reason: WHY.mainOnly }); continue }
     const found = fresh.map((old) => resolveRule(old, standing))
-    if (found.some((one) => !one)) { refused.push({ kind: "constraint", value: item.rule, reason: `gathers a rule that is not standing ("${fresh.filter((_, at) => !found[at]).join('"; "')}")` }); continue }
-    if (found.includes("ambiguous")) { refused.push({ kind: "constraint", value: item.rule, reason: `gathers a rule that several standing rules match ("${fresh.filter((_, at) => found[at] === "ambiguous").join('"; "')}")` }); continue }
+    if (found.some((one) => !one)) { refused.push({ kind: "constraint", value: item.rule, reason: `${WHY.gathersMissing}${fresh.filter((_, at) => !found[at]).join('"; "')}")` }); continue }
+    if (found.includes("ambiguous")) { refused.push({ kind: "constraint", value: item.rule, reason: `${WHY.gathersAmbiguous}${fresh.filter((_, at) => found[at] === "ambiguous").join('"; "')}")` }); continue }
     const key = foldKey(rule), proof = item.quote === undefined ? ownWords(rule, olds, undefined) : locate(item.quote) ?? ownWords(rule, olds, item.quote)
     // A rule that stands cannot have been retired, whatever part of it was; one retired stands again only on the user's newer words.
     const retired = same ? undefined : retiredRule(key)
@@ -864,7 +865,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
     // A restatement or a merge of several is its own proof: no message, the rule its own quote.
     const said = own ? { text: rule, id: "" } : quote
     if (!said) {
-      refused.push(unproven(item.rule, item.quote, item.quote === undefined ? "no quote: send the user's words that state the rule" : `quote not found in a user message${echo(item.quote) ? `: ${ECHO}` : ""}`))
+      refused.push(unproven(item.rule, item.quote, item.quote === undefined ? WHY.noQuote : `${WHY.quoteNotFound}${echo(item.quote) ? `: ${ECHO}` : ""}`))
       continue
     }
     const by = kept?.rule ?? rule, sources = unique([...(kept?.sources ?? []), ...moved.flatMap(proofs)]), texts = moved.map((old) => old.rule)
@@ -916,8 +917,8 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   // id is dropped and named rather than failing an otherwise valid handoff.
   for (const ref of fields.references ?? prior?.references ?? []) {
     if (references.some((kept) => kept.id === ref.id)) continue
-    if (!ids.has(ref.id)) { refused.push({ kind: "reference", value: ref.id, reason: "not an archived episode id" }); continue }
-    if (references.length === 3) { refused.push({ kind: "reference", value: ref.id, reason: "beyond the three references kept" }); continue }
+    if (!ids.has(ref.id)) { refused.push({ kind: "reference", value: ref.id, reason: WHY.notEpisode }); continue }
+    if (references.length === 3) { refused.push({ kind: "reference", value: ref.id, reason: WHY.beyondThree }); continue }
     references.push(ref)
   }
   const { rules, replaced, resent, restored } = mergeConstraints(priorRules, earlier, withdrawn, fields.constraints ?? [], corpus, archived.length, refused, replace, admitting)

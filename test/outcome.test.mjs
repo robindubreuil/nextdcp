@@ -1,0 +1,130 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { CLASSES, dropped, dropReason, head, read, reasons } from "../src/outcome.ts"
+
+// A staged result as the runtime writes it: its opening, the edit's validation,
+// the digest of the merged state, the notes, and how to go on.
+const STAGED = "Prepared: the compact state is staged at this step boundary."
+const NEXT = " Continue with your next tool call: the cut lands there and newer work stays live."
+const VALIDATED = `${STAGED} Validated working-state edit staged —`
+
+test("read: the opening that places a result in its class", () => {
+  assert.deepEqual(read(`${VALIDATED} Merged state: 1 state, 0 next, 0 constraints, ~100 tokens.${NEXT}`, "completed"), { class: "staged", notes: [], why: [] })
+  // Builds before 0.35.0 staged a cut under other openings.
+  for (const opening of ["Requested:", "Checkpointing now", "The budget gate is already open"]) {
+    assert.equal(read(`${opening} the cut lands at your next step.`, "completed").class, "staged", opening)
+  }
+  assert.deepEqual(read("Not admitted: the merged state is ~4100 tokens, above the 4000 ceiling by ~100: cut at least ~200, more rather than less; heaviest: state ~3000 (3 items). Nothing was truncated or requested.", "completed"),
+    { class: "size", notes: [], why: [] })
+  assert.deepEqual(read("Not admitted: checkpointing needs an active round without a staged revert.", "completed"),
+    { class: "refused", notes: [], why: ["refused: checkpointing needs an active round without a staged revert"] })
+  assert.deepEqual(read("Not admitted: Invalid constraint retirement. Nothing was truncated or requested.", "completed"),
+    { class: "refused", notes: [], why: ["refused: Invalid constraint retirement"] })
+  assert.deepEqual(read("Not admitted: provide a working-state edit object, or {} for compactor generation.", "completed"),
+    { class: "refused", notes: [], why: ["refused: provide a working-state edit object"] })
+  assert.deepEqual(read("Not admitted:", "completed"), { class: "refused", notes: [], why: ["refused: no reason given"] })
+  assert.deepEqual(read("Already pending: a compaction is running. No additional checkpoint was requested.", "completed"),
+    { class: "pending", notes: [], why: ["pending: a compaction is running"] })
+  assert.deepEqual(read("Failed: the conversation could not be read, so no checkpoint was requested.", "completed"),
+    { class: "failed", notes: [], why: ["failed: the conversation could not be read"] })
+})
+
+test("read: a call that failed by its error", () => {
+  assert.deepEqual(read("", "error", "tool.execution", "- working.constraints[]: Expected object\n- state[0]: Expected string\n- state[1]: Expected string"),
+    { class: "failed", notes: [], why: ["failed: invalid arguments: working.constraints[]: Expected object; state[]: Expected string"] },
+    "an invalid-argument error by the fields it names, their indices folded and repeated once")
+  assert.deepEqual(read("", "error", "provider.transport", "Connection lost while reading the response"),
+    { class: "failed", notes: [], why: ["failed: provider.transport: Connection lost while reading the response"] })
+  assert.deepEqual(read("the tool's own words", "error", "aborted", ""), { class: "failed", notes: [], why: ["failed: aborted: the tool's own words"] })
+  assert.deepEqual(read(null, "error"), { class: "failed", notes: [], why: ["failed: no error recorded"] })
+  // The host ties the two — a completed row carries no error —; an error recorded is read as one.
+  assert.deepEqual(read("", "completed", "provider.transport", "Connection lost"), { class: "failed", notes: [], why: ["failed: provider.transport: Connection lost"] })
+})
+
+test("read: a result this reader cannot place", () => {
+  assert.deepEqual(read("Something else entirely, with a tail", "completed"), { class: "unknown", notes: [], why: ["unknown: Something else entirely"] })
+  assert.deepEqual(read(null, "completed"), { class: "unknown", notes: [], why: ["unknown: completed"] })
+  assert.deepEqual(read({ text: "an object" }, null), { class: "unknown", notes: [], why: ["unknown: no status"] })
+  assert.deepEqual(read("", "running"), { class: "unknown", notes: [], why: ["unknown: running"] })
+  for (const text of ["Not admitted: x", "Already pending: x", "Failed: x", "anything"]) assert.ok(CLASSES.includes(read(text, "completed").class), text)
+})
+
+test("read: the notes a staged result carries, and what they blame", () => {
+  const staged = (notes) => read(`${VALIDATED}${notes}${NEXT}`, "completed")
+  assert.deepEqual(staged(" Merged state: 2 state, 1 next, 3 constraints, ~900 tokens. 1 standing rule re-sent — already kept; send only new rules."),
+    { class: "staged", notes: ["resent"], why: [] })
+  assert.deepEqual(reasons(staged(" Merged state: 2 state, 1 next, 3 constraints, ~900 tokens. 1 standing rule re-sent — already kept; send only new rules.")),
+    ["note: standing rules re-sent, already kept"])
+  assert.deepEqual(reasons(staged(" Merged state: 9 state, 0 next, 0 constraints, ~1500 tokens. Above the ~1k target: move reference detail into a file.")),
+    ["note: state above target"])
+  assert.deepEqual(reasons(read(`${STAGED} Re-staged over the earlier call of this round: this call's boundary and edit replace it. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~100 tokens.${NEXT}`, "completed")),
+    ["note: re-staged over the earlier call of the round"])
+  assert.deepEqual(reasons(read(`${STAGED} Built over the refused edit of this round: the archive and the omitted fields carry from it. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~100 tokens.${NEXT}`, "completed")),
+    ["note: built over the refused edit of the round"])
+  const archive = staged(" Merged state: 1 state, 0 next, 0 constraints, ~100 tokens. Archive note: 410 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.")
+  assert.deepEqual(archive, { class: "staged", notes: ["archiveLong"], why: [] })
+  assert.deepEqual(reasons(archive), ["note: archive note long, twice its target"])
+
+  // An edit that staged nothing is a reason by itself; the two notes read entry by entry are none.
+  const notStaged = read(`${STAGED} Edit not staged: The base checkpoint changed. The compactor will generate from the staged boundary.${NEXT}`, "completed")
+  assert.deepEqual(notStaged, { class: "staged", notes: ["editNotStaged"], why: ["edit not staged: The base checkpoint changed"] })
+  assert.deepEqual(reasons(notStaged), ["edit not staged: The base checkpoint changed"])
+  const dropped_ = staged(" Merged state: 1 state, 0 next, 2 constraints, ~100 tokens. Dropped from the edit: constraint \"Make sure\" (not a quote from a user message); constraint \"Keep it simple.\" (retired on the user's words \"drop it\"; quote the user's newer words to restore it); retirement \"old rule\" (quote not found in a user message of this cut: the echo is not a user message); reference \"E9\" (not an archived episode id). Archive note: 410 words, at least twice the 150-word target.")
+  assert.deepEqual(dropped_, {
+    class: "staged", notes: ["dropped", "archiveLong"],
+    why: ["dropped: constraint: not a quote from a user message", "dropped: constraint: retired on the user's words", "dropped: retirement: quote not found in a user message of this cut", "dropped: reference: not an archived episode id"],
+  }, "each entry once, by the fixed part of its reason; the archive note after them is not theirs")
+  assert.deepEqual(staged(" Dropped from the edit: ."), { class: "staged", notes: ["dropped"], why: ["dropped: unreadable"] })
+})
+
+test("head: a reason's head, cut where a clause ends", () => {
+  assert.equal(head("A recent request covered this same boundary and growth; wait for its outcome or the retry timeout."), "A recent request covered this same boundary and growth")
+  assert.equal(head("the merged state is ~1.5 tokens, above the ~900 target by ~100: cut at least ~120"), "the merged state is ~1.5 tokens", "a decimal is no clause end")
+  assert.equal(head("line one\n  line two, and the rest"), "line one line two")
+  assert.equal(head("Ends here."), "Ends here")
+  assert.equal(head("short"), "short")
+  assert.equal(head(""), "")
+  const long = "a reason with no clause end that goes on well past the limit of seventy-two characters and keeps going"
+  const cut = head(long)
+  assert.ok(cut.length <= 72 && cut.endsWith("…") && long.startsWith(cut.slice(0, -1)) && !cut.slice(0, -1).endsWith(" "), cut)
+  assert.equal(head("x".repeat(80)), `${"x".repeat(71)}…`, "no word boundary past the middle: cut where the limit is")
+  assert.equal(head("twelve characters", 8), "twelve…")
+})
+
+test("dropped: the entries of a drop note, whatever a value holds", () => {
+  assert.deepEqual(dropped("constraint \"Make sure\" (not a quote from a user message); reference \"E9\" (not an archived episode id)"), [
+    { kind: "constraint", reason: "not a quote from a user message" }, { kind: "reference", reason: "not an archived episode id" },
+  ])
+  assert.deepEqual(dropped("constraint \"say \"hi\" (there)\" (not a quote from a user message); lane \"main (a)\" (no lane name)"), [
+    { kind: "constraint", reason: "not a quote from a user message" }, { kind: "lane", reason: "no lane name" },
+  ], "quotes and parentheses in a value")
+  // A value may hold the head of an entry itself: it opens nothing, since no reason closes it.
+  assert.deepEqual(dropped("constraint \"a; lane \"x\" (tricky)\" (no quote: send the user's words that state the rule); lane \"main\" (no lane name)"), [
+    { kind: "constraint", reason: "no quote: send the user's words that state the rule" }, { kind: "lane", reason: "no lane name" },
+  ])
+  assert.deepEqual(dropped("constraint \"a); lane \"x\" (no quote: send the user's words)"), [{ kind: "constraint", reason: "no quote: send the user's words" }])
+  assert.deepEqual(dropped(""), [])
+})
+
+test("dropReason: the fixed part of a reason, or the head of one this reader does not know", () => {
+  assert.equal(dropReason("constraint", "not a quote from a user message"), "not a quote from a user message")
+  // The longest part that opens the reason wins.
+  assert.equal(dropReason("constraint", "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"),
+    "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}")
+  assert.equal(dropReason("constraint", "retired on the user's words \"Keep it simple.\"; quote the user's newer words to restore it"), "retired on the user's words")
+  assert.equal(dropReason("constraint", "gathers a rule that several standing rules match (\"a\", \"b\")"), "gathers a rule that several standing rules match")
+  assert.equal(dropReason("constraint", "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it"),
+    "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it")
+  assert.equal(dropReason("constraint", "not a verbatim quote from a new user message"), "not a verbatim quote from a new user message", "an older build's reason, by its head")
+  assert.equal(dropReason("retirement", "quote not found in a user message of this cut: the echo is not a user message"), "quote not found in a user message of this cut")
+  // Another kind's reason is not this kind's: read as unknown, by its head.
+  assert.equal(dropReason("reference", "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"), "not a quote from a user message")
+  assert.equal(dropReason("lane", ""), "reason unreadable")
+})
+
+test("reasons: each reason once, the notes a table names included", () => {
+  assert.deepEqual(reasons({ class: "staged", notes: ["dropped", "resent", "editNotStaged"],
+    why: ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "dropped: lane: no lane name"] }),
+  ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "note: standing rules re-sent, already kept"])
+  assert.deepEqual(reasons({ class: "size", notes: [], why: [] }), [])
+})

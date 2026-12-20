@@ -141,6 +141,7 @@ ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--g
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
+ocq health    [--all] [--json]
 ocq --version
 ```
 
@@ -206,6 +207,24 @@ numbered by its place, the warnings printed once — which is how to watch lanes
 and rules drift over a long session; `--json` returns every checkpoint's stored
 record.
 `cuts all` and `state all` sweep every session, `--limit` bounding both.
+
+`ocq health` counts the plugin's own calls — `checkpoint_now`, in every
+session — instead of listing them: one row per build with each call's
+outcome as a share, then every reason the calls name with its count per
+build, then the cuts by author. A staged call's outcome is read from the
+rows after it: `CUT` (a compaction landed before a later call staged
+again), `NATIVE` (the host compacted on its own, reading no staged state),
+`SUPERSEDED` (a later call staged first) or `OPEN` (nothing followed); a
+call that staged nothing is `SIZE`, `REFUSED`, `PENDING`, `FAILED` or
+`UNKNOWN`, and the nine partition a build's calls. A call's build is the
+one that wrote the cut it landed as, else the nearest plugin cut in its
+session; a session without one has `none`. The newest six builds are
+shown, the rest as `older`, unless `--all`. Rows a forked session repeats
+are folded, so a count is of the calls made, not the copies; `--limit` is
+refused, since every row is counted. The reasons table is the one to read
+first: `note: state above target`, a refusal's head, a failed call's error
+type and the fields an invalid-argument error names, or what a dropped
+entry was dropped for — each reason once per call.
 
 `--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
 present: the first N of a listing ranked newest or largest first (`sessions`,

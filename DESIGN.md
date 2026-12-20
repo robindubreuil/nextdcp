@@ -1293,6 +1293,37 @@ contract); anchoring a closed
 where its conclusions are); printing the stored author in place of the label
 (the JSON view has it, and the label is one `--author` value).
 
+`ocq health` is the view that counts instead of lists: the plugin's
+`checkpoint_now` calls in every session, by the build that made each and how
+it ended. It takes no session and no `--limit` — every row is read, since
+every row is counted. What a result says is read by one module, `outcome.ts`,
+which defines every phrase the reading depends on, so the writers
+(`runtime.ts`, `working.ts`) and the reader cannot drift apart; it reads this
+build's results and older builds' alike. A staged call's outcome is not in its
+own row: the rows after it in its session tell it — a compaction landed before
+a later call staged again (the plugin's cut, or the host's own, which read no
+staged state and counts `native`), a later call staged first (`superseded`), or
+nothing followed (`open`). Those four and the five a result states by itself
+(`size`, `refused`, `pending`, `failed`, `unknown`) partition a build's calls.
+A call carries no build of its own: the build is the one that wrote the cut a
+staged call landed as, else the nearest plugin cut in its session, and a
+session without one has `none`. A session forked from another repeats its rows
+up to the fork: a repeat is folded — the copy in the session that was not
+forked stands and, among copies of one, the lowest session id — so a count is
+the same whatever order the rows came in. The newest six builds are shown and
+the rest as `older`, unless `--all`. A reason counts once per call however many
+entries name it, and an invalid-argument failure by the fields it names, their
+indices folded. A result's text parts are joined in stored order — `ORDER BY`
+inside `group_concat`, which SQLite 3.44 takes and the floor Node 22.18
+(3.50.2) bundles — since an aggregate's order is arbitrary without it. Not
+taken: stamping each call with its build (it would change the result text
+every model reads, for one view's label); `--by model` (the calls listing
+names each call's model already); `json_valid` over each payload (the host
+writes these rows, and a malformed one fails loudly in every `ocq` command
+rather than being counted as one more class); a per-entry unreadable row for a
+drop entry (measured on the live database: 2,254 entries in 1,039 notes, all
+parsed — the note-level `dropped: unreadable` remains as the backstop).
+
 A session's `state` opens the checkpoint chain behind the head: `--limit N`
 keeps the latest N records and `--all` the whole chain, oldest first, each
 block numbered `chain k of n` — the place a record has on the chain, not the
@@ -1361,6 +1392,8 @@ src/
   safeguard.ts   fresh-evidence allowance, pause detection and reminder spacing
   host.ts        host-database location
   cli.ts         ocq, a read-only inspector for the local OpenCode session database
+  outcome.ts     what a checkpoint result says — phrases, classes and reasons — as the runtime writes it and ocq reads it back
+  health.ts      ocq health: checkpoint calls by build and outcome, reasons per build, cuts by author
   guards.ts      shared tolerant-input guards
   recall.ts      readable originals, media, pagination, addresses and BM25
   tokens.ts      text/media estimates

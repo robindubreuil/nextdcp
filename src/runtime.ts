@@ -6,6 +6,7 @@ import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderH
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
+import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
 import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
@@ -76,11 +77,11 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
     (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
     (findings.length ? ` ${findings.join(" ")}` : "") +
     (atCut ? ` State at the cut: ${atCut}.` : "") +
-    (resent.length ? ` ${resentCount} standing rule${resentCount === 1 ? "" : "s"} re-sent — already kept${resentNote(resent) ? ` (${resentNote(resent)})` : ""}; send only new rules.` : "") +
+    (resent.length ? ` ${resentCount} standing rule${resentCount === 1 ? "" : "s"}${TEXT.resent}${resentNote(resent) ? ` (${resentNote(resent)})` : ""}; send only new rules.` : "") +
     (handoff.merged?.length ? ` Lanes merged by name: ${mergedNote(handoff.merged)}.` : "") +
     (handoff.restored?.length ? ` Restored on the user's newer words: ${quoted(handoff.restored)}.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
-    (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
+    (size > target ? `${TEXT.overTarget}${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
     (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
 }
 /** The cut's size finding for the summary it leaves behind: nothing under the target. */
@@ -1627,20 +1628,20 @@ export function createController(context: Plugin.Context) {
   // log. Admission stages them; the archived cut must prove the evidence still fits.
   const checkpointNow = async (input: CheckpointInput, context: ToolContext) => {
     const { sessionID } = context
-    if (!object(input)) return "Not admitted: provide a working-state edit object, or {} for compactor generation."
+    if (!object(input)) return `${OPEN.refused} provide a working-state edit object, or {} for compactor generation.`
     const edited = Object.keys(input).length > 0
     let info: SessionInfo, rows: readonly Row[]
     try {
       [info, rows] = await Promise.all([sessionInfo(sessionID), ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) })])
     } catch (error) {
       log("checkpoint now", error)
-      return "Failed: the conversation could not be read, so no checkpoint was requested."
+      return `${OPEN.failed} the conversation could not be read, so no checkpoint was requested.`
     }
-    if (running(rows)) return "Already pending: a compaction is running. No additional checkpoint was requested."
+    if (running(rows)) return `${OPEN.pending} a compaction is running. No additional checkpoint was requested.`
     if (info.revert || info.time.busy === undefined) {
       // A staged revert is no round to carry an edit across.
       if (info.revert) state(sessionID).refused = undefined
-      return "Not admitted: checkpointing needs an active round without a staged revert."
+      return `${OPEN.refused} checkpointing needs an active round without a staged revert.`
     }
     const entry = state(sessionID), checkpoint = activeCheckpoint(rows)
     const index = checkpoint === null ? -1 : rows.findIndex((row) => row.id === checkpoint)
@@ -1654,15 +1655,15 @@ export function createController(context: Plugin.Context) {
       if (at >= 0 ? at <= index : !sameRound(held.round, info)) entry.hold = undefined
     }
     const staged = entry.hold
-    if (staged?.boundary === context.messageID) return "Already pending: a staged checkpoint is waiting for your next action."
+    if (staged?.boundary === context.messageID) return `${OPEN.pending} a staged checkpoint is waiting for your next action.`
     // The refusals admission itself would make, made here: never stage a cut the
     // machinery could not apply at the very next step. The wording matches admission.
     const scale = usageScale(rows)
     const growth = durableTokens(index < 0 ? rows : rows.slice(index + 1)) * scale
     const key = `${checkpoint ?? ""}:${growth}`
-    if (entry.guard !== undefined) return "Already pending: A compaction request is guarded as pending; completion is not confirmed."
-    if ((entry.cooldownUntil ?? 0) > Date.now()) return "Not admitted: A failed cut is cooling down; retry after three minutes."
-    if (entry.attempt?.key === key && Date.now() - entry.attempt.time < GUARD_TIMEOUT) return "Not admitted: A recent request covered this same boundary and growth; wait for its outcome or the retry timeout."
+    if (entry.guard !== undefined) return `${OPEN.pending} A compaction request is guarded as pending; completion is not confirmed.`
+    if ((entry.cooldownUntil ?? 0) > Date.now()) return `${OPEN.refused} A failed cut is cooling down; retry after three minutes.`
+    if (entry.attempt?.key === key && Date.now() - entry.attempt.time < GUARD_TIMEOUT) return `${OPEN.refused} A recent request covered this same boundary and growth; wait for its outcome or the retry timeout.`
     // A later call of the same round re-stages rather than losing its edit: the
     // boundary moves to this call, and the edit continues the state the earlier
     // one staged — omissions carry forward from it, and its retirements stand.
@@ -1703,7 +1704,7 @@ export function createController(context: Plugin.Context) {
         // handoff passed every check but its size. A refused re-stage keeps none, since
         // it cannot be retried — the earlier staging's cut applies at the next build.
         if (staged === undefined) entry.refused = { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff }
-        throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${staged
+        throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${staged
           ? ". The earlier staged edit stands and its cut lands at your next step"
           : ", then re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it — or send {} for compactor generation"}`)
       }
@@ -1712,9 +1713,9 @@ export function createController(context: Plugin.Context) {
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carried ? existing : undefined
       notes = ` ${digest(handoff, size, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working)}`
-      if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
+      if (handoff.refused.length) notes += `${TEXT.dropped}${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)
-      if (length >= NOTE_LONG) notes += ` Archive note: ${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
+      if (length >= NOTE_LONG) notes += `${TEXT.archiveLong}${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
       const observed = entry.evidence
       regenerate = !observed ? "No current main-model evidence observation is available."
         : observed.checkpoint !== checkpoint ? "The base checkpoint changed."
@@ -1723,14 +1724,14 @@ export function createController(context: Plugin.Context) {
     } catch (error) {
       entry.hold = staged
       log("checkpoint edit", error)
-      return error instanceof HandoffError ? `Not admitted: ${error.message}. Nothing was truncated or requested.`
+      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${TEXT.untouched}`
         : "Failed: the working-state edit could not be validated, so no checkpoint was requested."
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
-    return `Prepared: the compact state is staged at this step boundary.${restaged ? " Re-staged over the earlier call of this round: this call's boundary and edit replace it."
-      : proposal && carried ? " Built over the refused edit of this round: the archive and the omitted fields carry from it." : ""} ${proposal ? "Validated working-state edit staged —"
-      : regenerate ? `Edit not staged: ${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""} Continue with your next tool call: the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
+    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary and edit replace it.`
+      : proposal && carried ? `${TEXT.builtOver}: the archive and the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
+      : regenerate ? `${TEXT.editNotStaged}${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${TEXT.next} the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
   }
 
   /** Observation only: do not inherit/adopt, save ownership, update the thermostat,

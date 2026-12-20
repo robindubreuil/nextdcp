@@ -7,6 +7,7 @@
 //   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
 //   ocq cuts     [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 //   ocq state    [session|all] [--limit N | --all] [--json]
+//   ocq health   [--all] [--json]
 //
 // Complements nextdcp's curated recall archive with raw facts straight from
 // the live database. Strictly read-only: sqlite opens the file with
@@ -15,6 +16,11 @@
 // A session reference may be omitted: the host exports OPENCODE_SESSION_ID
 // to every shell a session spawns, so `ocq calls --name checkpoint_now`
 // inspects the session it runs in without the model having to know its id.
+//
+// `health` is the count of the plugin's own calls in every session: which
+// build made each, how each ended, what the calls that staged nothing
+// blamed, and who wrote the compactions. Nothing narrows it — a part of
+// the rows would tell of that part alone — so --limit is refused.
 //
 // Assistant parts moved to session_part on 2026-11-25; older rows keep them
 // inline in the message JSON. Both are read alike, so every message is
@@ -41,6 +47,8 @@ import { partTokens, tokens, type Part } from "./tokens.ts"
 import { defaultDatabase } from "./host.ts"
 import { RECORD_FIELDS, type Row } from "./memory.ts"
 import { rowCalls } from "./store.ts"
+import { CLASSES, read } from "./outcome.ts"
+import { health } from "./health.ts"
 
 const PROGRAM = "ocq"
 
@@ -53,6 +61,7 @@ usage:
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
   ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
+  ocq health    [--all] [--json]
 
   <session>  a full or shortened ses_ id, or a slug prefix; omitted, the
              session ocq runs in (OPENCODE_SESSION_ID)
@@ -91,7 +100,29 @@ nearest last. 'ocq state' reads nextdcp's saved records: the checkpoint
 chain — its head by default, the latest N or all of it oldest first with
 --limit N or --all, each with the working state it stored — and the
 fallback warnings kept per session; a stored field or entry its own build
-cannot read is named, not skipped.`
+cannot read is named, not skipped.
+
+'ocq health' counts the plugin's checkpoint calls in
+every session — nothing narrows them, and --limit is
+refused — by the build that made each, with the date of
+its latest call, and by how it ended: cut (the plugin's
+compaction landed after it), native (the host compacted
+on its own: the staged state went unused — the fallback
+nextdcp reports as a warning), superseded (a later call
+staged again first), open (neither followed), size,
+refused, pending, failed, unknown, as a share of its
+build's calls. A staged call's build is the one that
+wrote the compaction answering it; any other call's is
+the one that wrote the nearest compaction of the plugin
+in its session, the first after it, else the last before
+it, else none — one an earlier build left without a
+version counts as pre-0.35. The six newest builds are
+shown, older ones are folded into older, and --all shows
+every one. WHY lists what the calls staged nothing for
+and what a staged call dropped, each reason once per
+call; AUTHOR CUTS counts the completed compactions by
+who wrote them. A session forked from another repeats
+that session's rows: a repeated row is counted once.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -244,6 +275,15 @@ function clip(input: string, max: number): { body: string; more: number } {
   return chars.length <= max ? { body: input, more: 0 } : { body: chars.slice(0, max).join(""), more: chars.length - max }
 }
 
+/** A text within a width: whole when it fits, else cut at a word boundary with an ellipsis —
+ *  at a character boundary where no word ends past its middle. */
+function brief(input: string, max: number): string {
+  const chars = [...input]
+  if (chars.length <= max) return input
+  const kept = chars.slice(0, max - 1), at = kept.lastIndexOf(" ")
+  return `${(at > max / 2 ? kept.slice(0, at) : kept).join("").trimEnd()}…`
+}
+
 /** Terminal columns a cell occupies: CJK ideographs, kana, hangul, fullwidth
  *  forms and emoji render two wide, everything else one. Padding by string
  *  length would misalign every row that carries a CJK title. */
@@ -354,12 +394,15 @@ const underScope = (era: Era, conditions: readonly ((era: Era) => string)[]) =>
  *  without parsing them: the text around the payload contains the name. Only
  *  an era with such a text has the test, and only for names a JSON writer
  *  leaves as they are — printable ASCII without quote or backslash; any other
- *  name is left to the exact test alone. Empty when neither applies. */
+ *  name is left to the exact test alone. Empty when neither applies. The seek
+ *  is a LIKE pattern: it matches without regard to case, so it lets more rows
+ *  through to the exact test, and SQLite reads a long text with LIKE in about
+ *  half the time instr takes. */
 function nameWithin(era: Era, bind: Bind, names: readonly string[]): string {
   const text = era.text
   if (text === undefined) return ""
   const plain = names.filter((name) => /^[\x20-\x21\x23-\x5b\x5d-\x7e]+$/.test(name))
-  return plain.length ? `(${plain.map((name) => `instr(${text}, ${bind(name)}) > 0`).join(" OR ")})` : ""
+  return plain.length ? `(${plain.map((name) => `${text} LIKE ${bind(`%${escapeLike(name)}%`)} ESCAPE '\\'`).join(" OR ")})` : ""
 }
 
 /** The sessions that called a tool, and how often: one pass over the calls of
@@ -1052,6 +1095,97 @@ function stateCommand(args: readonly string[], options: Options, database: Datab
   for (const entry of shown) printState(entry)
 }
 
+// --- health ----------------------------------------------------------------------
+
+/** The one tool `health` reads: the plugin's checkpoint call. */
+const CHECKPOINT = "checkpoint_now"
+
+type HealthCallRow = {
+  session_id: string; seq: number; time_created: number; call_id: string | null
+  status: unknown; error_type: unknown; error_message: unknown; result: unknown
+}
+type HealthCutRow = { session_id: string; seq: number; time_created: number; next: unknown; sub: number; unread: number }
+
+/** For each forked session, the session whose rows it repeats, followed to
+ *  the first: a session forked from a forked one repeats them both. */
+function forkRoots(database: Database): Map<string, string> {
+  const forks = new Map((database.prepare("SELECT id, fork_session_id FROM session_v2 WHERE fork_session_id IS NOT NULL").all() as { id: string; fork_session_id: string }[]).map((row) => [row.id, row.fork_session_id]))
+  const roots = new Map<string, string>()
+  for (const id of forks.keys()) {
+    const seen = new Set([id])
+    let root = forks.get(id)!
+    while (forks.has(root) && !seen.has(root)) { seen.add(root); root = forks.get(root)! }
+    roots.set(id, root)
+  }
+  return roots
+}
+
+/** A class's share of a build's calls: zero as 0, under a tenth of a percent as <0.1, else one decimal. */
+const share = (part: number, total: number) => (total === 0 || part === 0 ? "0" : (part / total) * 100 < 0.1 ? "<0.1" : ((part / total) * 100).toFixed(1))
+
+function healthCommand(args: readonly string[], options: Options, database: Database) {
+  if (args.length) fail("health takes no arguments: it counts the checkpoint calls of every session")
+  if (options.limit !== undefined) fail("--limit is refused here — health counts every call; --all shows every build")
+  // One pass over the calls of both eras, each carrying what its result says:
+  // unlike `calls`, every row is read, since every row is counted.
+  const scoped: SQLInputValue[] = [], narrow = binder(scoped)
+  // A result's text parts in their stored order: an aggregate's order is arbitrary without
+  // ORDER BY, which SQLite 3.44 takes — the floor Node 22.18 bundles 3.50.2.
+  const result = (payload: string) => `(SELECT group_concat(json_extract(o.value, '$.text'), '') FROM json_each(${payload}, '$.state.content') o WHERE json_extract(o.value, '$.type') = 'text' ORDER BY o.key)`
+  const calls = database
+    .prepare(overEras((era) => [
+      `${era.session} AS session_id, m.seq, m.time_created`, `json_extract(${era.payload}, '$.id') AS call_id`,
+      `json_extract(${era.payload}, '$.state.status') AS status`, `json_extract(${era.payload}, '$.state.error.type') AS error_type`,
+      `json_extract(${era.payload}, '$.state.error.message') AS error_message`, `${result(era.payload)} AS result`,
+    ].join(", "), (era) => underScope(era, [(era) => nameWithin(era, narrow, [CHECKPOINT]), (era) => `json_extract(${era.payload}, '$.name') = ${narrow(CHECKPOINT)}`])))
+    .all(...scoped) as unknown as HealthCallRow[]
+  // The completed compactions with the flags `cuts` shows; a failed one carries no state.
+  const cuts = database
+    .prepare(`SELECT m.session_id, m.seq, m.time_created, json_extract(m.data, '$.metadata.nextdcp') AS next, ${SUB("m")} AS sub, NOT ${READ("m")} AS unread
+              FROM session_message m WHERE m.type = 'compaction' AND json_extract(m.data, '$.status') = 'completed'`)
+    .all() as unknown as HealthCutRow[]
+  const roots = forkRoots(database), root = (session: string) => roots.get(session) ?? session
+  const report = health(
+    calls.map((row) => ({
+      session: row.session_id, root: root(row.session_id), seq: row.seq, created: row.time_created, id: row.call_id,
+      reading: read(row.result, row.status, row.error_type, row.error_message),
+    })),
+    cuts.map((row) => {
+      const { author, build } = cutAuthor({ metadata: { nextdcp: rawJson(row.next) } })
+      return { session: row.session_id, root: root(row.session_id), seq: row.seq, created: row.time_created, author, build, sub: row.sub === 1, unread: row.unread === 1 }
+    }),
+    options.all === true,
+  )
+  if (options.json === true) { console.log(JSON.stringify(report, null, 2)); return }
+  if (!calls.length) fail("no checkpoint calls in any session")
+  const day = (time: number) => new Date(time).toISOString().slice(0, 10)
+  const { calls: counted, cuts: written, builds, reasons, authors } = report
+  const folded = (repeats: number) => (repeats ? `, ${repeats} repeats folded` : "")
+  console.log(`calls ${counted.rows} rows${folded(counted.folded)}, ${counted.sessions} sessions, ${day(counted.first!)} to ${day(counted.latest!)};  cuts ${written.rows} rows${folded(written.folded)}`)
+  console.log("\nby build:")
+  printTable(
+    ["BUILD", "CALLS", ...CLASSES.map((class_) => class_.toUpperCase()), "LAST CALL"],
+    builds.map((build) => [
+      build.build, String(build.calls), ...CLASSES.map((class_) => share(build.classes[class_]!, build.calls)),
+      build.latest === null ? "-" : day(build.latest),
+    ]),
+    [false, true, ...CLASSES.map(() => true), false],
+  )
+  console.log("\nwhy: calls naming each reason, by build — a call counts once per reason it reports")
+  const window = builds.map((build) => build.build.toUpperCase())
+  printTable(
+    ["WHY", ...window, "TOTAL"],
+    reasons.map((reason) => [brief(oneline(reason.why), 72), ...reason.byBuild.map(String), String(reason.total)]),
+    [false, ...window.map(() => true), true],
+  )
+  console.log("\ncuts by author:")
+  printTable(
+    ["AUTHOR", "CUTS", "SUB", "UNREAD"],
+    authors.map((author) => [author.author, String(author.cuts), String(author.sub), String(author.unread)]),
+    [false, true, true, true],
+  )
+}
+
 // --- dispatch --------------------------------------------------------------------
 
 const { DatabaseSync } = await import("node:sqlite")
@@ -1068,12 +1202,13 @@ if (options.version === true) {
 const [command = "", ...args] = positionals
 const commands: Record<string, (args: readonly string[], options: Options, database: Database) => void> = {
   sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, show: showCommand, cuts: cutsCommand, state: stateCommand,
+  health: healthCommand,
 }
 const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
 const specific: readonly string[] = {
   sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq"], show: ["part", "max-chars"],
-  cuts: ["author", "seq", "unread"], state: [],
+  cuts: ["author", "seq", "unread"], state: [], health: [],
 }[command]!
 for (const name of Object.keys(options)) {
   if (name !== "db" && name !== "limit" && name !== "all" && name !== "json" && !specific.includes(name)) {

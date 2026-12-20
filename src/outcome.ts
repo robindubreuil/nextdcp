@@ -1,0 +1,201 @@
+// What a `checkpoint_now` result says — as the runtime writes it (src/runtime.ts and
+// src/working.ts) and as `ocq health` reads it back from the rows the host stored, from this
+// build's calls and older builds' alike. A leaf: nothing here reads the host or the plugin's
+// state, and every phrase the reading depends on is defined here, so the writer and the reader
+// cannot drift apart.
+
+/** A dropped rule whose quote is in the message being admitted: no proof yet, and no alarm. */
+export const QUEUED = "its quote is in the message being admitted, not yet a row of this cut; the next cut can prove it"
+
+/** How a result opens. */
+export const OPEN = {
+  refused: "Not admitted:", failed: "Failed:", pending: "Already pending:",
+  prepared: "Prepared: the compact state is staged at this step boundary.",
+} as const
+
+/** A fragment after the opening. */
+export const TEXT = {
+  /** A refusal for size alone, which goes on with its ceiling and advice. */
+  size: "the merged state is ~",
+  untouched: ". Nothing was truncated or requested.",
+  resent: " re-sent — already kept",
+  restaged: " Re-staged over the earlier call of this round",
+  builtOver: " Built over the refused edit of this round",
+  editStaged: "Validated working-state edit staged —",
+  editNotStaged: "Edit not staged: ",
+  next: " Continue with your next tool call:",
+  dropped: " Dropped from the edit: ",
+  archiveLong: " Archive note: ",
+  overTarget: " Above the ~",
+} as const
+
+/** The fixed part of every reason a dropped entry carries. A reason is its part and what
+ *  follows: the user's words a retirement quotes, the rules a gather names, an echo. */
+export const WHY = {
+  unproven: "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}",
+  notQuote: "not a quote from a user message",
+  quoteNotFound: "quote not found in a user message",
+  quoteNotFoundCut: "quote not found in a user message of this cut",
+  noQuote: "no quote: send the user's words that state the rule",
+  retiredHere: "retired in this handoff, so not kept",
+  retiredOnWords: "retired on the user's words \"",
+  mainOnly: "only the main model may replace standing rules",
+  gathersMissing: "gathers a rule that is not standing (\"",
+  gathersAmbiguous: "gathers a rule that several standing rules match (\"",
+  malformed: "malformed: {constraint, quote} strings, quote non-empty, optional messageID",
+  namesSeveral: "names several standing rules (",
+  notStanding: "not a current standing rule",
+  retiredTwice: "retired more than once in this handoff",
+  laneUnnamed: "no lane name",
+  laneTwice: "a second entry for the same lane",
+  notEpisode: "not an archived episode id",
+  beyondThree: "beyond the three references kept",
+} as const
+
+/** Which reasons drop entries of which kind. */
+const HEADS: Readonly<Record<string, readonly string[]>> = {
+  constraint: [WHY.unproven, WHY.notQuote, WHY.quoteNotFound, WHY.noQuote, WHY.retiredHere, WHY.retiredOnWords, WHY.mainOnly, WHY.gathersMissing,
+    WHY.gathersAmbiguous, QUEUED],
+  retirement: [WHY.quoteNotFoundCut, WHY.malformed, WHY.namesSeveral, WHY.notStanding, WHY.retiredTwice, QUEUED],
+  lane: [WHY.laneUnnamed, WHY.laneTwice],
+  reference: [WHY.notEpisode, WHY.beyondThree],
+}
+
+export const DROPPED_KINDS = ["constraint", "reference", "retirement", "lane"] as const
+export type DroppedKind = (typeof DROPPED_KINDS)[number]
+
+/** One dropped entry, as a result prints it. */
+export const droppedEntry = (kind: DroppedKind, value: string, reason: string): string => `${kind} "${value}" (${reason})`
+
+/** The classes a call falls into. The first four are a staged call's outcome, read from the
+ *  rows after it: the plugin's compaction landed, the host compacted on its own (no staged
+ *  state read), a later staging replaced it, or nothing followed. */
+export type Class = "cut" | "native" | "superseded" | "open" | "size" | "refused" | "pending" | "failed" | "unknown"
+/** Every class, in the order a table shows them. They partition a build's calls. */
+export const CLASSES: readonly Class[] = ["cut", "native", "superseded", "open", "size", "refused", "pending", "failed", "unknown"]
+
+/** What a staged result reports of the state it carries or left out; a call has each at most once. */
+export type Note = "resent" | "editNotStaged" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver"
+export const NOTES: readonly Note[] = ["resent", "editNotStaged", "dropped", "overTarget", "archiveLong", "restaged", "builtOver"]
+
+/** What one stored result says, before the rows after it are read. */
+export type Reading = {
+  /** `staged` while those rows are unread: they tell a staged call's outcome. */
+  class: Class | "staged"
+  notes: Note[]
+  /** Why the call staged nothing, and what its notes blame — each reason once. */
+  why: string[]
+}
+
+/** Results of builds before 0.35.0 that staged a cut as this one's `Prepared:` does. */
+const STAGED: readonly string[] = [OPEN.prepared, "Requested:", "Checkpointing now", "The budget gate is already open"]
+
+const flat = (text: string): string => text.replace(/\s+/g, " ").trim()
+
+/** A reason's head: its words to the first sentence end, or a colon, semicolon or comma that
+ *  ends a clause — long enough to tell two reasons apart, short enough to gather one reason
+ *  across builds — cut at a word boundary with an ellipsis where a build wrote more. */
+export function head(text: string, max = 72): string {
+  const words = flat(text)
+  const end = words.search(/[.;:,](?=\s|$)/)
+  const body = end === -1 ? words : words.slice(0, end)
+  if (body.length <= max) return body || words.slice(0, max)
+  const at = body.lastIndexOf(" ", max - 2)
+  return `${body.slice(0, at > max / 2 ? at : max - 1)}…`
+}
+
+const ENTRY = /^(constraint|reference|retirement|lane) "([\s\S]*)$/
+
+/** An entry's tail: its reason closes the entry, and nothing follows it in the piece. */
+const CLOSED = /" \([^]*\)$/
+
+/** The entries of a drop note. A value may hold quotes, parentheses and `; kind "` itself —
+ *  a head that opens no entry, since no reason closes it —, so an entry runs from its head
+ *  to the next one's, and its reason is what follows the entry's last `" (`, which every
+ *  reason starts with. Only a value holding a whole closed entry and another head reads as
+ *  two: the note's shape cannot tell them apart. */
+export function dropped(note: string): { kind: string; reason: string }[] {
+  const entries: string[] = []
+  for (const piece of note.split(/(?:^|; )(?=(?:constraint|reference|retirement|lane) ")/)) {
+    const open = entries.at(-1)
+    if (open !== undefined && !CLOSED.test(open)) entries[entries.length - 1] = `${open}; ${piece}`
+    else entries.push(piece)
+  }
+  return entries.flatMap((entry) => {
+    const match = ENTRY.exec(entry.trim())
+    if (!match) return []
+    const body = match[2]!, at = body.lastIndexOf('" (')
+    return [{ kind: match[1]!, reason: at === -1 ? "" : body.slice(at + 3).replace(/\)$/, "") }]
+  })
+}
+
+/** Why an entry was dropped — one of its kind's reasons — or the head of a reason this
+ *  reader does not know, which an older build wrote. */
+export function dropReason(kind: string, reason: string): string {
+  const known = (HEADS[kind] ?? []).filter((why) => reason.startsWith(why)).sort((one, other) => other.length - one.length)[0]
+  // A prefix opens the entry it names — a quote, a parenthesis — and is no part of its reason.
+  return known !== undefined ? known.replace(/[\s("]+$/, "") : head(reason) || "reason unreadable"
+}
+
+/** The notes a staged result carries that no entry of its own explains, as a
+ *  table names them. The other two are read entry by entry: each edit that
+ *  staged nothing and each dropped entry is a reason of its own. */
+export const NOTE_LABELS = {
+  resent: "note: standing rules re-sent, already kept",
+  overTarget: "note: state above target",
+  archiveLong: "note: archive note long, twice its target",
+  restaged: "note: re-staged over the earlier call of the round",
+  builtOver: "note: built over the refused edit of the round",
+} as const satisfies Partial<Record<Note, string>>
+
+/** Why a call is counted in the table of reasons, each reason once: what it
+ *  staged nothing for, what it dropped, and the notes above it carries. */
+export function reasons(reading: Reading): string[] {
+  return [...new Set([...reading.why, ...reading.notes.flatMap((note) => note in NOTE_LABELS ? [NOTE_LABELS[note as keyof typeof NOTE_LABELS]] : [])])]
+}
+
+/** The drop note of a staged result: its entries, without the notes that may follow. */
+function dropNote(text: string): string {
+  const start = text.indexOf(TEXT.dropped)
+  if (start === -1) return ""
+  const rest = text.slice(start + TEXT.dropped.length)
+  const ends = [rest.indexOf(TEXT.archiveLong), rest.indexOf(TEXT.next)].filter((at) => at !== -1)
+  return rest.slice(0, ends.length ? Math.min(...ends) : rest.length).replace(/\.$/, "").trim()
+}
+
+/** A failed call's reason: its error type and the head of its message — an invalid-argument
+ *  error by the fields it names, their indices folded, so one schema path gathers across calls. */
+function failure(status: string, errorType: string, errorMessage: string, text: string): string | undefined {
+  if (!errorType && status !== "error") return undefined
+  const fields = [...new Set([...errorMessage.matchAll(/^- (.+?): (.+)$/gm)].map(([, path, problem]) => `${path!.replace(/\[\d+\]/g, "[]")}: ${problem}`))]
+  if (errorType === "tool.execution" && fields.length) return `failed: invalid arguments: ${fields.join("; ")}`
+  return `failed: ${[errorType, head(errorMessage || text)].filter(Boolean).join(": ") || "no error recorded"}`
+}
+
+/** Read one stored result: its text as the host joined its text parts, the call's status, and
+ *  the type and message of its error when it has one. */
+export function read(result: unknown, status: unknown, errorType: unknown = null, errorMessage: unknown = null): Reading {
+  const text = typeof result === "string" ? result : ""
+  const state = typeof status === "string" ? status : "", notes = NOTES.filter((note) => text.includes(TEXT[note]))
+  const type = typeof errorType === "string" ? errorType : "", message = typeof errorMessage === "string" ? errorMessage : ""
+  const failed = failure(state, type, message, text)
+  if (failed !== undefined) return { class: "failed", notes, why: [failed] }
+  if (STAGED.some((opening) => text.startsWith(opening))) {
+    const why: string[] = []
+    const at = text.indexOf(TEXT.editNotStaged)
+    if (at !== -1) why.push(`edit not staged: ${head(text.slice(at + TEXT.editNotStaged.length))}`)
+    const note = dropNote(text)
+    if (notes.includes("dropped") && !note) why.push("dropped: unreadable")
+    for (const { kind, reason } of dropped(note)) why.push(`dropped: ${kind}: ${dropReason(kind, reason)}`)
+    return { class: "staged", notes, why: [...new Set(why)] }
+  }
+  const rest = (opening: string) => text.slice(opening.length).replace(TEXT.untouched, "")
+  if (text.startsWith(OPEN.refused)) {
+    return rest(OPEN.refused).includes(TEXT.size) ? { class: "size", notes, why: [] }
+      : { class: "refused", notes, why: [`refused: ${head(rest(OPEN.refused)) || "no reason given"}`] }
+  }
+  for (const class_ of ["pending", "failed"] as const) {
+    if (text.startsWith(OPEN[class_])) return { class: class_, notes, why: [`${class_}: ${head(rest(OPEN[class_])) || "no reason given"}`] }
+  }
+  return { class: "unknown", notes, why: [`unknown: ${text ? head(text) : state || "no status"}`] }
+}
