@@ -12,7 +12,7 @@ import { memoryRpc } from "../src/memory-rpc.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { createController, install } from "../src/runtime.ts"
 import { BUILD, carriedNote } from "../src/memory.ts"
-import { createProjectStore, createStore } from "../src/store.ts"
+import { createProjectStore, createStore, rowCalls } from "../src/store.ts"
 import { ALSO_SHOWN } from "../src/recall.ts"
 
 // Node's dependency-free tests replace only Plugin.define, whose v2.3.2 implementation
@@ -4650,4 +4650,111 @@ test("search labels retained branch originals outside the active episode chain",
   for (const page of [Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
     assert.match(await h.controller.recall("s", { query: "active", page }), /positive safe integer/)
   }
+})
+
+// A row archived whole, as before 0.35, with its original under calls/.
+const legacy = (id) => ({ id, type: "assistant", content: [
+  { type: "tool", id: `${id}/call`, name: "read", state: { status: "completed", input: { path: id }, content: [{ type: "text", text: "o".repeat(100) }] } },
+] })
+const plantLegacy = (h, row) => {
+  h.storage.values.set(`sessions/s/rows/${encodeURIComponent(row.id)}`, JSON.stringify(row))
+  const [call] = rowCalls(row)
+  h.storage.values.set(`sessions/s/calls/${encodeURIComponent(call.id)}`, JSON.stringify(call))
+}
+// The sweep's scans are the only ones that page a session's rows by 200.
+const sweepScans = (h) => {
+  const scans = []
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (query) => { scans.push(query); return scan(query) }
+  return () => scans.filter((query) => query.limit === 200).length
+}
+const idleCosts = async (h, sweeps, rounds) => {
+  const perIdle = []
+  for (let round = 0; round < rounds; round++) {
+    h.storage.writes.length = 0
+    const before = sweeps()
+    await idle(h)
+    perIdle.push([sweeps() - before, h.storage.writes.filter((write) => write.key.startsWith("sessions/s/rows/")).length])
+  }
+  return perIdle
+}
+
+test("a session's legacy whole rows are stripped at its own round end, a bounded number of pages each", async () => {
+  const h = harness(), sweeps = sweepScans(h)
+  for (let index = 0; index < 2_050; index++) plantLegacy(h, legacy(`old/${String(index).padStart(4, "0")}`))
+  assert.deepEqual(await idleCosts(h, sweeps, 3), [[10, 2_000], [1, 50], [0, 0]], "ten pages, the rest, then nothing: a converged archive costs no scan")
+  const rows = [...h.storage.values.entries()].filter(([key]) => key.startsWith("sessions/s/rows/")).map(([, value]) => JSON.parse(value))
+  assert.equal(rows.length, 2_050)
+  assert.ok(rows.every((row) => !("content" in row.content[0].state)), "every whole row is stripped")
+  assert.equal([...h.storage.values.keys()].filter((key) => key.startsWith("sessions/s/calls/")).length, 2_050, "every original stays")
+})
+
+test("a page that strips nothing ends the pass, so a clean archive costs one page per idle until its cursor runs out", async () => {
+  const h = harness(), sweeps = sweepScans(h)
+  plantLegacy(h, legacy("a"))
+  plantLegacy(h, legacy("z"))
+  for (let index = 0; index < 400; index++) h.storage.values.set(`sessions/s/rows/c${String(index).padStart(3, "0")}`, JSON.stringify({ id: `c${index}`, type: "user", text: "clean" }))
+  assert.deepEqual(await idleCosts(h, sweeps, 3), [[2, 1], [1, 1], [0, 0]], "the pass stops at the first clean page and resumes there")
+})
+
+test("a sweep in flight when its session is deleted writes nothing after the tombstone and warns nobody", async (t) => {
+  const h = harness(), warnings = t.mock.method(console, "warn", () => {})
+  plantLegacy(h, legacy("a"))
+  const reached = deferred(), release = deferred(), get = h.storage.get.bind(h.storage)
+  let reads = 0
+  h.storage.get = async (key) => {
+    if (key === "sessions/s/rows/a" && ++reads === 2) { reached.resolve(); await release.promise }
+    return get(key)
+  }
+  const pending = idle(h)
+  await reached.promise
+  const mark = h.storage.writes.length
+  const deleted = h.controller.onDeleted("s")
+  release.resolve()
+  await Promise.all([pending, deleted])
+  assert.ok(!h.storage.writes.slice(mark).some((write) => write.key.startsWith("sessions/s/")), "nothing lands in the archive of a deleted session")
+  assert.ok(![...h.storage.values.keys()].some((key) => key.startsWith("sessions/s/")), "and the archive is cleared")
+  assert.ok(!warnings.mock.calls.some((call) => String(call.arguments[0]).includes("legacy row sweep")), "an aborted sweep is not a failure")
+})
+
+test("a failing sweep page is reported once per process and retried at the next round end", async (t) => {
+  const h = harness(), warnings = t.mock.method(console, "warn", () => {}), sweeps = sweepScans(h)
+  plantLegacy(h, legacy("a"))
+  h.storage.fail = (key) => key.startsWith("sessions/s/rows/")
+  await idle(h)
+  await idle(h)
+  const reported = () => warnings.mock.calls.filter((call) => String(call.arguments[0]).includes("legacy row sweep")).length
+  assert.equal(reported(), 1, "one notice per process")
+  assert.equal(sweeps(), 2, "each round end retries the page from its start")
+  assert.match(h.storage.values.get("sessions/s/rows/a"), /"content":\[\{"type":"text"/, "a failed strip leaves the row whole")
+  h.storage.fail = () => false
+  assert.deepEqual(await idleCosts(h, sweeps, 2), [[1, 1], [0, 0]], "the retry strips, and a converged archive is not scanned again")
+  assert.equal(reported(), 1)
+})
+
+test("a fork from a legacy parent re-arms the child's sweep: imported whole rows strip at the child's own round end", async () => {
+  const h = harness()
+  const whole = { id: "a1", type: "assistant", content: [
+    { type: "text", text: "parent step" },
+    { type: "tool", id: "a1/call", name: "read", state: { status: "completed", input: { path: "x" }, content: [{ type: "text", text: "legacy output" }] } },
+  ] }
+  const first = await compactRows(h, [user("u1", "parent original uniqueparent"), whole, running("c1")])
+  h.storage.values.set("sessions/s/rows/a1", JSON.stringify(whole)) // as before 0.35 archived it
+  const checkpoint = completed("c1", first)
+  const sessions = new Map([["s", [checkpoint]], ["c", [{ ...checkpoint, id: "copied-c1" }, user("c-u", "child-specific original")]]])
+  const infos = new Map([["s", {}], ["c", { fork: { sessionID: "s", boundary: { type: "through", messageID: "c1" } } }]])
+  h.ctx.session.context = async ({ sessionID }) => sessions.get(sessionID)
+  h.ctx.session.get = async ({ sessionID }) => owned(infos.get(sessionID))
+  const sweeps = sweepScans(h)
+  const idleChild = async () => { await h.controller.onIdle("c"); await setImmediate() }
+  await idleChild()
+  await idleChild()
+  assert.equal(sweeps(), 1, "a child with nothing to strip converges after one scan")
+  await h.controller.onFork("c")
+  assert.match(h.storage.values.get("sessions/c/rows/a1"), /legacy output/, "the import copies the parent's rows as they are")
+  await idleChild()
+  assert.equal(sweeps(), 2, "the import re-armed the sweep")
+  assert.doesNotMatch(h.storage.values.get("sessions/c/rows/a1"), /legacy output/, "the imported whole row is stripped at the child's round end")
+  assert.match(h.storage.values.get("sessions/s/rows/a1"), /legacy output/, "the parent's archive is its own to strip")
+  assert.equal(h.storage.values.get("sessions/c/calls/a1%2Fcall"), h.storage.values.get("sessions/s/calls/a1%2Fcall"), "the original came along")
 })

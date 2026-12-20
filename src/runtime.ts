@@ -159,6 +159,11 @@ const RECENT_TURNS = 10
 /** At most this many idle-backstop notices per execution: a model that stages a
  *  checkpoint and stops again after each nudge is not nudged without end. */
 const RESUME_LIMIT = 2
+/** Rows archived whole before 0.35 lose their output copies at a session's own round end.
+ *  Measured on the largest real archive, a page of 200 costs at most 85 ms, so a pass
+ *  is bounded by pages, and a page that strips nothing ends it. */
+const SWEEP_PAGES = 10
+const SWEEP_ROWS = 200
 
 /** Controller is independent of hook registration so fallback and concurrency can be tested. */
 export function createController(context: Plugin.Context) {
@@ -179,6 +184,10 @@ export function createController(context: Plugin.Context) {
     return entry
   }
   const windows = new Map<string, Promise<{ context: number; output: number; input?: number } | undefined>>()
+  // Where a session's legacy row sweep resumes: null once its rows are all compact, absent
+  // for a session never swept or re-armed because an inheritance added rows behind the cursor.
+  const sweeps = new Map<SessionID, string | null>()
+  let sweepWarned = false
   const transcripts = new Map<string, Transcript>()
   let transcriptChars = 0
   // Search documents are immutable per id: rows and calls are write-once, and an
@@ -315,6 +324,7 @@ export function createController(context: Plugin.Context) {
       // The import adds searchable rows, calls, and checkpoints to this archive.
       touchArchive(sessionID)
       await storeFor(sessionID).inherit(info.fork.sessionID, rows, snapshot)
+      sweeps.delete(sessionID) // The imported rows may be whole, wherever they sort.
     })()
     const entry = state(sessionID)
     entry.inheritance = work
@@ -1011,6 +1021,29 @@ export function createController(context: Plugin.Context) {
       await repayGate(sessionID, gate, after)
     }
   }
+  /** Strip the legacy whole rows of one session: a few pages from where its last pass
+   *  stopped. A page that strips nothing ends the pass, so a converged archive costs one
+   *  scan of clean rows per idle until its cursor runs out, and none after that. */
+  const sweepLegacy = async (id: SessionID, signal: AbortSignal): Promise<void> => {
+    const cursor = sweeps.get(id)
+    if (cursor === null) return
+    let after: string | null | undefined = cursor
+    try {
+      for (let page = 0; page < SWEEP_PAGES && !signal.aborted; page++) {
+        const result = await storeFor(id).sweepRows(after, SWEEP_ROWS, signal)
+        // Only a completed page moves the cursor: an aborted one that reached nothing from
+        // the start reports no next key, exactly as a completed last page does.
+        if (signal.aborted) return
+        if (result === null) { sweeps.set(id, null); return }
+        after = result.next ?? null
+        sweeps.set(id, after)
+        if (after === null || result.stripped === 0) return
+      }
+    } catch (error) {
+      // One notice per process: the cursor stays, so the next idle retries this page.
+      if (!signal.aborted && !sweepWarned) { sweepWarned = true; warn(`legacy row sweep for ${id}`, error) }
+    }
+  }
   const onIdle = async (sessionID: SessionID) => {
     const finished = sessions.get(sessionID)
     if (finished) finished.resumes = 0
@@ -1173,6 +1206,7 @@ export function createController(context: Plugin.Context) {
     } finally {
       sessions.delete(sessionID)
       dropIndex(sessionID)
+      sweeps.delete(sessionID)
       for (const key of [...transcripts.keys()]) if (key.startsWith(`${sessionID}\0`)) {
         transcriptChars -= transcripts.get(key)!.size
         transcripts.delete(key)
@@ -1609,7 +1643,7 @@ export function createController(context: Plugin.Context) {
     onPrompt: (event: SessionPrompt) => lifecycle.run(event.sessionID, () => onPrompt(event), undefined),
     onContext: (event: SessionContext) => lifecycle.run(event.sessionID, () => onContext(event), undefined),
     onCompaction: (event: SessionCompaction) => lifecycle.run(event.sessionID, () => exclusive(keyFor(event.sessionID, "cut"), () => onCompaction(event)), undefined),
-    onIdle: (id: SessionID) => lifecycle.run(id, () => onIdle(id), undefined),
+    onIdle: (id: SessionID) => lifecycle.run(id, async (signal) => { try { await onIdle(id) } finally { await sweepLegacy(id, signal) } }, undefined),
     onIdleHook: (event: SessionIdle) => lifecycle.run(event.sessionID, () => onIdleHook(event), undefined),
     onRoundEnded: (id: SessionID) => lifecycle.run(id, async () => onRoundEnded(id), undefined),
     onCompactionFinished: (id: string, failed = false) => lifecycle.run(id, async () => onCompactionFinished(id, failed), undefined),
@@ -1627,7 +1661,7 @@ export function createController(context: Plugin.Context) {
       for (const id of sessions.keys()) clearGuard(id)
       await lifecycle.dispose()
       await Promise.allSettled([...deletions])
-      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear()
+      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear(); sweeps.clear()
     },
   }
 }

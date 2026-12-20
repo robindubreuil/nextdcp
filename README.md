@@ -889,6 +889,10 @@ and backups accordingly.
   and the episode is marked with a recall gap. Conflicting tool-call IDs keep
   the first archived original. A completed tool output is stored once, under
   its call; a call that could not be saved leaves its row the only copy.
+  An archive written before 0.35 keeps those copies in its older rows until
+  each session's own round end strips them, ten pages of 200 rows per idle
+  and one warning per process should a page fail; a fork's import re-arms
+  the sweep for the rows it adds.
   Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
 - The memory budget is checked against the entire rendered state. A main edit

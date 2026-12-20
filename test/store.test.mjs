@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { adoptNative, noted, renderHandoff, resolveMemory } from "../src/memory.ts"
-import { createProjectStore, createStore } from "../src/store.ts"
+import { createProjectStore, createStore, rowCalls } from "../src/store.ts"
 import { renderWorking } from "../src/working.ts"
 
 class MemoryStorage {
@@ -211,6 +211,121 @@ test("the first complete original wins; conflicting rewrites are logged and reje
   assert.equal(await a.saveCall({ ...original, result: { type: "text", value: "different original" } }), false)
   assert.equal(reports.filter((message) => message.includes("Conflicting archived tool call id")).length, 3)
   assert.deepEqual(await a.getCall("call/1"), original)
+})
+
+// A row archived whole, as before 0.35 every row with a completed call was.
+const legacyRow = (id, calls = [`${id}/call`]) => ({ id, type: "assistant", content: calls.map((call) => ({
+  type: "tool", id: call, name: "read", state: { status: "completed", input: { path: "src/x" }, content: [{ type: "text", text: "complete output\n".repeat(2_000) }] },
+})) })
+const plant = (kv, id, value) => kv.set(`sessions/s/rows/${encodeURIComponent(id)}`, typeof value === "string" ? value : JSON.stringify(value))
+const rowWrites = (kv) => kv.writes.filter((write) => write.key.startsWith("sessions/s/rows/"))
+
+test("a legacy whole row is stripped once every one of its calls holds that output, and kept otherwise", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s", () => {})
+  const whole = legacyRow("e"), [call] = rowCalls(whole), partial = legacyRow("d", ["d/one", "d/two"])
+  assert.equal(await store.compactRow("missing"), "kept")
+  for (const id of ["a", "b", "c", "e"]) await plant(kv, id, legacyRow(id))
+  await plant(kv, "d", partial)
+  await store.saveCall({ ...rowCalls(legacyRow("b"))[0], name: "write" })
+  await store.saveCall(rowCalls(partial)[0])
+  kv.writes.length = 0
+  const get = kv.get.bind(kv)
+  kv.get = async (key) => { if (key.includes("/calls/")) throw new Error("unreadable"); return get(key) }
+  assert.equal(await store.compactRow("c"), "kept", "an unreadable call keeps the row whole")
+  kv.get = get
+  assert.equal(await store.compactRow("a"), "kept", "without its call the row keeps the only copy of the output")
+  assert.equal(await store.compactRow("b"), "kept", "a conflicting call keeps the row whole")
+  assert.equal(await store.compactRow("d"), "kept", "one unarchived call keeps every output of its row")
+  assert.equal(kv.writes.length, 0, "a kept row is never written")
+  await store.saveCall(call)
+  kv.writes.length = 0
+  assert.equal(await store.compactRow("e"), "stripped")
+  const stored = await store.getRow("e")
+  assert.deepEqual(JSON.parse(stored), { ...whole, content: [{ ...whole.content[0], state: { status: "completed", input: { path: "src/x" } } }] })
+  assert.equal(stored, JSON.stringify(JSON.parse(stored)), "a stripped row is stored as compact JSON")
+  assert.deepEqual(kv.writes.map((write) => write.key), ["sessions/s/rows/e"], "the strip writes the row and nothing else")
+  assert.equal(await store.compactRow("e"), "clean")
+  assert.deepEqual(await store.getCall(call.id), call, "the call is untouched")
+  await plant(kv, "f", { ...whole, id: "other" })
+  await plant(kv, "g", "{not json")
+  await plant(kv, "h", "[1]")
+  await plant(kv, "i", "null")
+  await plant(kv, "user", { id: "user", type: "user", text: "q" })
+  kv.writes.length = 0
+  for (const id of ["f", "g", "h", "i"]) assert.equal(await store.compactRow(id), "kept", `${id}: bad data never throws and never writes`)
+  assert.equal(await store.compactRow("user"), "clean", "a row without a completed call has nothing to strip")
+  assert.equal(kv.writes.length, 0, "kept and clean rows are never written")
+})
+
+test("a legacy row re-archived while its strip was being checked is left to the newer copy", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s", () => {})
+  const whole = legacyRow("a"), [call] = rowCalls(whole)
+  await plant(kv, "a", whole)
+  await store.saveCall(call)
+  const get = kv.get.bind(kv)
+  let reads = 0
+  kv.get = async (key) => key === "sessions/s/rows/a" && ++reads === 2 ? JSON.stringify({ ...whole, again: "archived" }) : get(key)
+  assert.equal(await store.compactRow("a"), "kept")
+  assert.equal(reads, 2, "the row is read again under the lock, right before the write")
+  assert.equal(rowWrites(kv).length, 1, "only the plant: nothing lands over the newer copy")
+})
+
+test("a strip in flight never lands over a newer archive of the same row", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s", () => {})
+  const whole = legacyRow("a"), [call] = rowCalls(whole)
+  await plant(kv, "a", whole)
+  await store.saveCall(call)
+  let release, reached
+  const gate = new Promise((resolve) => { release = resolve }), atGate = new Promise((resolve) => { reached = resolve })
+  const get = kv.get.bind(kv)
+  kv.get = async (key) => { if (key.includes("/calls/")) { reached(); await gate } return get(key) }
+  const strip = store.compactRow("a")
+  await atGate
+  const later = { type: "tool", id: "a/later", name: "read", state: { status: "completed", input: { path: "y" }, content: [{ type: "text", text: "later output" }] } }
+  const newer = { ...whole, content: [...whole.content, later] }
+  const archive = store.archiveRows([newer])
+  release()
+  assert.equal(await archive, true)
+  assert.equal(await strip, "stripped", "the strip saw the very copy it had checked")
+  const stored = JSON.parse(await store.getRow("a"))
+  assert.deepEqual(stored.content.map((part) => part.id), ["a/call", "a/later"], "the newer archive won")
+  assert.ok(stored.content.every((part) => !("content" in part.state)), "and it carries no output copy")
+  assert.deepEqual(await store.getCall("a/later"), rowCalls(newer)[1])
+  assert.deepEqual(await store.getCall(call.id), call, "the earlier call is intact")
+})
+
+test("a sweep compacts a session's whole rows page by page in key order and reports where it stopped", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s", () => {}), base = "sessions/s/rows/"
+  for (const id of ["a", "c", "e"]) {
+    const row = legacyRow(id)
+    await plant(kv, id, row)
+    assert.equal(await store.saveCall(rowCalls(row)[0]), true)
+  }
+  for (const id of ["b", "d"]) await plant(kv, id, { id, type: "user", text: "clean" })
+  kv.values.set(`${base}~%E0%A4%A`, "not json")
+  kv.writes.length = 0
+  assert.deepEqual(await store.sweepRows(undefined, 2), { next: `${base}b`, stripped: 1 })
+  assert.deepEqual(await store.sweepRows(`${base}b`, 2), { next: `${base}d`, stripped: 1 })
+  assert.deepEqual(await store.sweepRows(`${base}d`, 2), { next: undefined, stripped: 1 }, "a short final page carries no cursor")
+  assert.equal(await store.sweepRows(`${base}~%E0%A4%A`, 2), null, "nothing left to sweep")
+  assert.equal(kv.values.get(`${base}~%E0%A4%A`), "not json", "a key this plugin never wrote is left alone")
+  assert.equal(rowWrites(kv).length, 3, "each whole row was written exactly once")
+  assert.deepEqual(await store.sweepRows(undefined, 2), { next: `${base}b`, stripped: 0 }, "a converged archive strips nothing")
+  assert.equal(await createStore(kv, "other").sweepRows(undefined, 2), null, "one session's sweep never sees another's rows")
+  const scan = kv.scan.bind(kv)
+  kv.scan = async (query) => ({ entries: [{ key: `${base}a`, value: "{}" }], next: query.after })
+  await assert.rejects(store.sweepRows(`${base}a`, 2), /did not advance/)
+  kv.scan = async () => ({ entries: [{ key: "sessions/other/rows/x", value: "{}" }] })
+  await assert.rejects(store.sweepRows(undefined, 2), /Invalid storage scan entry/)
+  kv.scan = scan
+  await plant(kv, "a", legacyRow("a"))
+  const controller = new AbortController(), get = kv.get.bind(kv)
+  kv.get = async (key) => { if (key.includes("/calls/")) controller.abort(); return get(key) }
+  assert.deepEqual(await store.sweepRows(undefined, 2, controller.signal), { next: `${base}a`, stripped: 1 }, "an abort lets the row in flight finish and stops before the next one")
+  const dead = new AbortController()
+  dead.abort()
+  assert.deepEqual(await store.sweepRows(`${base}e`, 2, dead.signal), { next: `${base}e`, stripped: 0 }, "a signal aborted beforehand reports the cursor it was given")
+  assert.equal(await store.sweepRows(`${base}~%E0%A4%A`, 2, dead.signal), null)
 })
 
 test("empty tool content and bad calls do not block later calls or rows", async () => {
