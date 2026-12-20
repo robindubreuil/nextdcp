@@ -887,7 +887,9 @@ and backups accordingly.
   later native checkpoint adopted without an archived cut discloses a recall gap.
 - Individual archive failures are logged and skipped; other items are saved
   and the episode is marked with a recall gap. Conflicting tool-call IDs keep
-  the first archived original. Failure to save essential checkpoint metadata
+  the first archived original. A completed tool output is stored once, under
+  its call; a call that could not be saved leaves its row the only copy.
+  Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
 - The memory budget is checked against the entire rendered state. A main edit
   above the ~1000 target commits whole, noted once in the tool result, with no

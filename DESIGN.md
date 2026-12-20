@@ -72,8 +72,8 @@ Path segments below are encoded; project keys use the session's actual
 ```text
 sessions/<sessionID>/
   owner                         projectID, Location, subagent flag
-  rows/<rowID>                  original persisted row as compact JSON
-  calls/<callID>                complete tool input/result, first original wins
+  rows/<rowID>                  persisted row as compact JSON; a completed tool's output is left to its call
+  calls/<callID>                complete tool input/result, first original wins; the only copy of a completed output
   pending/<checkpointID>        parent, ordered row IDs, archive status, reserved E ID
   checkpoints/<checkpointID>    parent, episode note, author, working state or native summary, the span's user sources
   users-backfill                archived user sources from before checkpoints recorded theirs; written once, on demand
@@ -113,8 +113,11 @@ The replacement therefore accounts for the final assistant reply and newly compl
 tool work, including material OpenCode will also retain as recent context.
 
 Save a pending boundary first. Archive this cut and its completed parent
-checkpoint, not the whole old history again. Store full rows and index complete
-or error tool results by call ID. Process individual failures independently;
+checkpoint, not the whole old history again. Store rows and index complete or
+error tool results by call ID. A completed tool's output is stored once, under
+its call: the row keeps its own copy only when one of its calls could not be
+saved, and a rendered page whose call original cannot be read names a recall gap
+instead of showing an empty output. Process individual failures independently;
 conflicting calls keep the first original and mark the cut incomplete. Essential
 boundary-storage failure falls back to native compaction. Partial archive failure
 instead marks the episode with a recall gap.

@@ -619,7 +619,11 @@ function toolPart(part: Record<string, unknown>, layer: Layer, resolve: Resolve 
   if (original) body = callOutput(original, outputFiles)
   else {
     const error = state.status === "error" ? object(state.error) ? text(state.error.message) : text(state.error) : ""
-    const output = ["completed", "error"].includes(text(state.status)) ? toolContent(state.content, outputFiles) : ""
+    // The archive stores a completed call's row without its output once the call original is
+    // saved. Reaching here means that original cannot be read: a gap, not an empty output.
+    const output = text(state.status) === "completed" && !Array.isArray(state.content)
+      ? `[Tool output unavailable: its call original cannot be read; recall gap ${shortId(id)}]`
+      : ["completed", "error"].includes(text(state.status)) ? toolContent(state.content, outputFiles) : ""
     body = render([{ text: error }, { text: output }], "\n", outputFiles)
   }
   const files: RecallFile[] = []

@@ -42,10 +42,21 @@ test("archive-first preparation saves the cut and completed parent and indexes c
   const input = rows(), pending = await store.prepareArchive(input)
   assert.deepEqual(pending, { id: "new/checkpoint", parent: "old/checkpoint", rowIDs: ["user/one", "assistant"], archived: true })
   assert.deepEqual(await store.getPending("new/checkpoint"), pending)
-  for (const row of input.slice(0, -1)) {
-    assert.deepEqual(JSON.parse(await store.getRow(row.id)), row)
+  for (const row of input.slice(0, 2)) {
+    assert.deepEqual(JSON.parse(await store.getRow(row.id)), row, "a row without a completed call is stored whole")
     assert.equal(await store.getRow(row.id), JSON.stringify(row), "rows are stored as compact JSON")
   }
+  const archived = JSON.parse(await store.getRow("assistant"))
+  assert.equal(await store.getRow("assistant"), JSON.stringify(archived), "a stripped row is stored as compact JSON")
+  assert.deepEqual(archived.content[0], input[2].content[0], "reasoning stays")
+  for (const index of [1, 2]) {
+    const state = { ...input[2].content[index].state }
+    delete state.content
+    assert.deepEqual(archived.content[index], { ...input[2].content[index], state }, "a completed call's output is left to its call original")
+  }
+  assert.deepEqual(archived.content.slice(3), input[2].content.slice(3), "an error keeps its text; a running part is untouched")
+  assert.deepEqual({ ...archived, content: input[2].content }, input[2], "every other field stays")
+  assert.deepEqual(input[2].content[1].state.content, [{ type: "text", text: "complete output\n".repeat(2_000) }], "the caller's live row keeps its output for the handoff transcript")
   assert.deepEqual((await store.getCall("read/1")).input, { path: "src/x" })
   assert.equal((await store.getCall("read/1")).result.value, "complete output\n".repeat(2_000))
   assert.deepEqual((await store.getCall("hosted%2")).result, { type: "content", value: input[2].content[2].state.content })
@@ -217,6 +228,16 @@ test("empty tool content and bad calls do not block later calls or rows", async 
   assert.ok(await store.getRow("after"))
   assert.ok(reports.some((message) => message.includes("Unable to archive tool call bad")))
   assert.ok(reports.some((message) => message.includes("Conflicting archived tool call id empty")))
+  assert.equal(await store.getRow("first"), undefined, "a row that cannot be encoded is not stored half way")
+  assert.ok(reports.some((message) => message.includes("Unable to archive row first")))
+  assert.deepEqual(JSON.parse(await store.getRow("second")), items[1], "a conflicting call keeps the row's own original")
+
+  const refused = new MemoryStorage(), other = createStore(refused, "s")
+  refused.fail = (key) => key.endsWith("/calls/empty")
+  const kept = { id: "kept", type: "assistant", content: [tool("empty", {}, [{ type: "text", text: "only copy" }]), tool("fine", {}, [{ type: "text", text: "saved" }])] }
+  assert.equal(await other.archiveRows([kept]), false)
+  assert.deepEqual(JSON.parse(await other.getRow("kept")), kept, "a call the storage refuses leaves the row its only copy")
+  assert.equal((await other.getCall("fine")).result.value, "saved")
 })
 
 test("episode IDs are monotonic under concurrent callers, isolated by session, and retryable", async () => {

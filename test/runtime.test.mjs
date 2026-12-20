@@ -194,7 +194,9 @@ test("compaction archives every original before generation and recall retrieves 
   const generate = h.ctx.session.generate
   h.ctx.session.generate = async (input) => {
     assert.equal((await h.store.getPending("c1")).archived, true)
-    for (const row of h.state.rows.slice(0, -1)) assert.deepEqual(JSON.parse(await h.store.getRow(row.id)), row)
+    const [question, answer] = h.state.rows.slice(0, -1)
+    assert.deepEqual(JSON.parse(await h.store.getRow(question.id)), question)
+    assert.deepEqual(JSON.parse(await h.store.getRow(answer.id)), { ...answer, content: [{ ...answer.content[0], state: { status: "completed", input: { path: "file.ts" } } }] }, "a completed call's output is archived once, under its call")
     assert.equal((await h.store.getCall("tool-1")).result.value, "complete output")
     return generate(input)
   }
@@ -2777,7 +2779,7 @@ test("new or changed evidence at the actual cut regenerates instead of committin
       assert.doesNotMatch(result.summary, /STALE_MAIN_EDIT/, change)
       assert.match(await h.storage.get("sessions/s/model/warning"), /compactor will regenerate from the actual cut/, change)
     }
-    if (change === "changed-result") assert.match(await h.store.getRow("read"), /CHANGED_TOOL_FINDING/)
+    if (change === "changed-result") assert.equal((await h.store.getCall("read-1")).result.value, "CHANGED_TOOL_FINDING", "the archive holds the evidence as it stood at the cut")
   }
 })
 

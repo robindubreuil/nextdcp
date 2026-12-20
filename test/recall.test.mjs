@@ -463,6 +463,30 @@ test("layer matrix: conversation renders runnable tags, tools the originals, ful
   for (const text of [conversation, tools, full]) assert.doesNotMatch(text, /hidden reasoning/, "reasoning is never rendered")
 })
 
+test("a row archived without a completed call's output renders the call original, or names the gap", () => {
+  const tool = (id, state) => ({ type: "tool", id, name: "read", state })
+  const stripped = { id: "a1", type: "assistant", content: [
+    tool("call-1", { status: "completed", input: { path: "a.ts" } }),
+    tool("call-2", { status: "completed", input: { path: "b.ts" }, content: [] }),
+    tool("call-3", { status: "error", input: { path: "c.ts" }, error: "boom" }),
+  ] }
+  const rows = [{ id: "a1", text: JSON.stringify(stripped) }]
+  const gap = "[Tool output unavailable: its call original cannot be read; recall gap call-1]"
+  const call = (id) => id === "call-1" ? { id, name: "read", input: { path: "a.ts" }, result: { type: "text", value: "original from calls/" } } : undefined
+
+  const resolved = formatTranscript("E1", rows, { layer: "tools", call })
+  assert.ok(resolved.includes('[Tool read {"path":"a.ts"}]:\noriginal from calls/'), "the output comes from the call original")
+  assert.doesNotMatch(resolved, /unavailable/, "a readable original shows no gap")
+  for (const options of [{ layer: "tools", call: () => undefined }, { layer: "full" }, { layer: "full", call: () => undefined }]) {
+    const text = formatTranscript("E1", rows, options)
+    assert.ok(text.includes(`[Tool read {"path":"a.ts"}]:\n${gap}`), "a missing original is a named gap, not an empty output")
+    assert.equal(text.split("Tool output unavailable").length - 1, 1, "a live empty output and an error are not gaps")
+    assert.ok(text.includes("boom"), "an error part keeps its error text")
+  }
+  const live = formatTranscript("E1", [{ id: "a1", text: JSON.stringify({ ...stripped, content: [tool("call-9", { status: "completed", input: {}, content: [] })] }) }], { layer: "tools" })
+  assert.doesNotMatch(live, /unavailable/, "a live empty output renders empty")
+})
+
 test("conversation tags identify heavy calls without carrying them; originals stay one hop away", () => {
   const script = `#!/usr/bin/env python3\n` + Array.from({ length: 120 }, (_, i) => `print("step ${i} of the hand rolled script")`).join("\n")
   const rows = [

@@ -87,25 +87,51 @@ export function exclusive<T>(key: string, work: () => Promise<T>): Promise<T> {
   return result.finally(() => { if (queues.get(key) === tail) queues.delete(key) })
 }
 
+/** A tool part rows convert to a call: identified, named, with an object state. */
+type CallablePart = { id: string; name: string; state: Record<string, unknown> }
+const callablePart = (part: unknown): CallablePart | undefined =>
+  object(part) && part.type === "tool" && typeof part.id === "string" && typeof part.name === "string" && object(part.state) ? part as CallablePart : undefined
+
 // Match v2's conversion of completed rows to provider tool results, while retaining errors too.
+// A completed part without `content` is one the archive stored through `withoutToolOutput`:
+// its id still leads to the original under `calls/`, but the empty result mapped here is no
+// original, so a call is saved from a live row only.
 export function rowCalls(row: Row): ArchivedCall[] {
   if (row.type !== "assistant") return []
   const calls: ArchivedCall[] = []
   for (const part of row.content ?? []) {
-    if (!object(part) || part.type !== "tool" || typeof part.id !== "string" || typeof part.name !== "string" || !object(part.state)) continue
-    const state = part.state
+    const tool = callablePart(part)
+    if (!tool) continue
+    const state = tool.state
     if (state.status === "completed") {
       const content = Array.isArray(state.content) ? state.content : []
       const single = content.length === 1 ? content[0] : undefined
       const result = content.length === 0 ? { type: "text", value: "" } : object(single) && single.type === "text" && typeof single.text === "string"
         ? { type: "text", value: single.text }
         : { type: "content", value: content }
-      calls.push({ id: part.id, name: part.name, input: state.input, result })
+      calls.push({ id: tool.id, name: tool.name, input: state.input, result })
     } else if (state.status === "error") {
-      calls.push({ id: part.id, name: part.name, input: state.input, result: { type: "error", value: { error: state.error, content: state.content ?? [] } } })
+      calls.push({ id: tool.id, name: tool.name, input: state.input, result: { type: "error", value: { error: state.error, content: state.content ?? [] } } })
     }
   }
   return calls
+}
+
+/** A copy of the row without the output of its completed tool calls. Their originals under
+ *  `calls/` are the only copy anything reads: search documents and every rendered page take
+ *  a call's output from there, so the row's own copy was 56 % of all row bytes stored for
+ *  nothing. An error keeps its text, a pending part has no output yet. Never the caller's
+ *  object: the live row still feeds the handoff transcript. */
+function withoutToolOutput(row: Row): Row {
+  if (row.type !== "assistant" || !Array.isArray(row.content)) return row
+  let content: unknown[] | undefined
+  for (const [index, part] of row.content.entries()) {
+    const tool = callablePart(part)
+    if (!tool || tool.state.status !== "completed" || !Array.isArray(tool.state.content)) continue
+    content ??= [...row.content]
+    content[index] = { ...tool, state: Object.fromEntries(Object.entries(tool.state).filter(([name]) => name !== "content")) }
+  }
+  return content ? { ...row, content } : row
 }
 
 /** A project-scoped, JSON-only wrapper: records shared by every session of this
@@ -326,14 +352,18 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
         continue
       }
       seen.add(row.id)
-      try { await storage.set(key("rows", row.id), encode(row)) } catch (error) {
-        report(`Unable to archive row ${row.id}`, error)
-        complete = false
-      }
+      // Calls first, the row second: a row is stored without its completed tool output only
+      // once every one of its calls is in the archive, else whole, so no failed call costs
+      // the last copy of an output.
+      let whole = false
       try {
-        for (const call of rowCalls(row)) if (!await saveCall(call)) complete = false
+        for (const call of rowCalls(row)) if (!await saveCall(call)) { whole = true; complete = false }
       } catch (error) {
         report(`Unable to index calls in row ${row.id}`, error)
+        whole = true
+      }
+      try { await storage.set(key("rows", row.id), encode(whole ? row : withoutToolOutput(row))) } catch (error) {
+        report(`Unable to archive row ${row.id}`, error)
         complete = false
       }
     }
