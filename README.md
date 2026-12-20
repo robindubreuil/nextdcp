@@ -402,7 +402,12 @@ checkpoint_now({
   them, naming each: `N standing rules re-sent — already kept ("…" → "…"; "…"
   re-sends "…" (same proof, near wording); quote the user's words of the new
   rule to make it stand); send only new rules.` The cut's note carries the same
-  fragment after `Re-sent as standing:`. To shorten one or gather
+  fragment after `Re-sent as standing:`. The heading over the kept rules
+  (`already kept across cuts — send only new rules`), the schema's `constraints`
+  description and the tool description say it before the call is made: rules
+   already kept across cuts need no re-send, and `constraints` is the one list
+  omission does not replace — `lists replace; for constraints, omission drops
+  none`. To shorten one or gather
   near-duplicates, send the new formulation with
   `replaces: ["exact standing rule", …]`; a target also resolves by its text up
   to case and punctuation, or as the one standing rule it is near — several near
@@ -463,9 +468,22 @@ checkpoint_now({
   entire merged state is measured: under ~1k tokens, without history or detail
   that files or `recall` restore, is the target; above it the result asks for
   reference detail to move into a file; above `memory.budget` (default 2k) the edit
-  is **not admitted**, and the refusal names the repair — move the detail, then
-  re-send, or send `{}` for compactor generation. The result reports what the edit
-  became — item counts, estimated size, its lanes by status (`Lanes: 3 (1 done,
+  is **not admitted**, and the refusal names the overshoot and where to cut —
+  `above the 2000 ceiling by ~160: cut at least ~160, more rather than less — a
+  second refusal re-sends the whole edit; heaviest: state ~900 (31 items),
+  constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather
+  near-duplicates with replaces ("…" ≈ "…"); retire only what the user withdrew,
+  quoting their words), archive note ~400` — every section of at least a
+  twentieth of the ceiling (~100 tokens at the default), heaviest first, at most
+  three, the rules with the levers the main model alone holds — then the repair:
+  move the detail, then re-send, or send `{}` for compactor generation. The
+  compactor's repair prompt names the same sections with the rules **kept
+  whole** — a generated gather is refused by name — and without the re-send
+  clause: a second failure there is accepted over the ceiling, never refused, and
+  the next context is told how far over. The result
+  reports what the edit became — item counts, estimated size (past three quarters
+  of the ceiling with its headroom: `~1873 tokens, ~127 under the 2000 ceiling`),
+  its lanes by status (`Lanes: 3 (1 done,
   1 active, 1 pending).`), what it did to the objective and the lanes, each
   admitted rule, the standing rules it re-sent (`2 standing rules re-sent —
   already kept; send only new rules.`, each wording named, a rewording with the
@@ -736,7 +754,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
-| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the repair; above the ~1000 target it commits whole, noted in the tool result, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; above the ~1000 target it commits whole, noted in the tool result without regeneration, and past three quarters of the ceiling every size named to the model carries the headroom. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless, and so is a failed step that leaves scheduled work undone — a staged cut not applied, a crossing not repaid, a deferred compaction not resumed, a continuation notice not delivered. Each says what is undone and what the next build or prompt does instead; a deleted session's cancelled work is not reported. |
 
 If the model's window is unavailable, the plugin does not guess it: the
@@ -924,8 +942,8 @@ and backups accordingly.
 - The memory budget is checked against the entire rendered state. A main edit
   above the ~1000 target commits whole, noted once in the tool result, with no
   generation; one above the budget is not admitted, its refusal naming the repair,
-  and a staged edit that outgrows the budget by its cut is refused the same way
-  and regenerated.
+  and a staged edit that outgrows the budget by its cut is refused with the
+  overshoot alone, and regenerated.
   When generation is required, the plugin gets at most two attempts; unsupported-input checks
   conservatively consume an attempt too. Native host fallback can make its own
   request afterward. Constraints are never truncated to make the budget pass. When

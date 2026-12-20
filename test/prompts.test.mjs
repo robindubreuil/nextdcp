@@ -16,8 +16,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // with them lives where it costs nothing until a cut (compactor prompt, digest, cut note).
   // 0.34.4: one language for the checkpoint — replyLanguage and the English rule in three field
   // descriptions cost 44 more (1,193 measured against 1,149 at 0.34.3); the cap moves to 1,200.
+  // 0.36.0: kept rules are said to be kept where the model reads them — the tool description
+  // names constraints as the one list omission does not replace, and the field's description
+  // says to send only new ones (1,216 measured against 1,194 at 0.35.3); the cap moves to 1,220.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1200, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1220, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -51,7 +54,9 @@ test("always-present tool instructions stay small without hiding recall addressi
   // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
   assert.match(CHECKPOINT_INPUT.properties.archive.description, /Required: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
   assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required\), then only changed fields; omissions carry forward, lists replace\./)
+  // 0.36.0: lists replace, the standing rules excepted — omission drops none. Said without "never
+  // re-send": the next sentence allows a merge through replaces, which sends kept rules again.
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required\), then only changed fields; omissions carry forward, lists replace; for constraints, omission drops none\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
   // A rule is the model's formulation; the user's words behind it are proof. The tool description states
   // the policy, the field descriptions the shapes, and nothing twice.
@@ -59,7 +64,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   // is required of everything but a restatement and a merge of several rules, which prove themselves.
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Standing rules persist, reworded or not: send only new ones, or a merge through replaces; unproven entries are dropped and reported\./)
   const rules = CHECKPOINT_INPUT.properties.working.properties.constraints
-  assert.equal(rules.description, "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.")
+  assert.equal(rules.description, "Standing user rules only — what must still hold once this task ends; already kept across cuts, so send only new ones; task steps, facts and one-off feedback go in state/next.")
   assert.deepEqual(rules.items.required, ["rule"], "a merge of several standing rules is its own proof and sends no quote")
   assert.equal(rules.items.properties.rule.description, "Your formulation: one imperative of at most ~20 words, self-contained.")
   assert.equal(rules.items.properties.quote.description, "The user's words that state it (archived messages count); merging several rules needs none.")

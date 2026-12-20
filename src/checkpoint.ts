@@ -106,7 +106,7 @@ export const CHECKPOINT_INPUT = {
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
         items: entry(["lane", "status"], { lane: text, status: text, doneWhen: text, evidence: text }) },
-      constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; task steps, facts and one-off feedback go in state/next.",
+      constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; already kept across cuts, so send only new ones; task steps, facts and one-off feedback go in state/next.",
         items: entry(["rule"], {
           rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },
           quote: { ...text, description: "The user's words that state it (archived messages count); merging several rules needs none." },

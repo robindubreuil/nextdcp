@@ -182,7 +182,7 @@ test("a native head renders its carried state under the host's conclusions; the 
   const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [{ id: "E3", why: "the agreed design" }] }
   const adopted = adoptNative(row("native", "compaction", "completed", { summary: "Native summary" }), "E2", undefined, { episode: ep("E1", "prior"), working: prior })
   const memory = resolveMemory("native", new Map([["native", { ...adopted, parent: null }]]))
-  const state = "## Current working state\nObjective: Continue the rollout\n\nUser constraints:\n- Keep the build green.\n\nReferences:\n- E3: the agreed design"
+  const state = "## Current working state\nObjective: Continue the rollout\n\nUser constraints (already kept across cuts — send only new rules):\n- Keep the build green.\n\nReferences:\n- E3: the agreed design"
   // The row was adopted without a plugin boundary: its history was not archived.
   const tail = "Older episodes and exact evidence: recall id=catalog; search: recall(query). Some original history was not archived; recall reports these gaps."
   assert.equal(renderHandoff(memory), `${state}\n\nConclusions of the last cut (E2):\nNative summary\n\n${tail}\n\nLast cut: ${carriedNote("E1")}`)

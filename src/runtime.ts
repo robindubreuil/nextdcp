@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, withRefusalsOf, type Handoff, type HandoffBase, type Rule } from "./working.ts"
+import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
 import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
@@ -31,8 +31,9 @@ type Gate = Round & { checkpoint: string | null; growth: number }
 type Admission = { readonly status: "requested" | "already-pending" | "not-admitted" | "failed"; readonly reason: string }
 type Thermostat = { readonly bounds: BudgetBounds; readonly entry: ThermostatEntry | undefined }
 type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff }
-/** A handoff measured as the cut would store it: its summary, size and generator. */
-type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly generator?: string }
+/** A handoff measured as the cut would store it: its summary, size, the sections
+ *  that size is made of, and its generator. */
+type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly sections: readonly Section[]; readonly generator?: string }
 type Memory = ReturnType<typeof resolveMemory>
 /** The working-state target of a main-authored edit, in estimated tokens; the
  *  memory budget above it is a ceiling admission refuses, never a cap it trims. */
@@ -45,6 +46,12 @@ const RULE_TARGET = 200
  *  same step. Nothing is refused: the note shows whole either way. */
 const NOTE_LONG = 300
 const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
+/** The distance to the ceiling, named once a size is past three quarters of
+ *  it and silent below: the ceiling stays out of sight while the state is
+ *  small. Under it the state stands; over it only a generated one can — an
+ *  edit is refused there — and then the finding is for the next edit. */
+const headroom = (size: number, budget: number): string => size * 4 < budget * 3 ? "" :
+  size === budget ? `at the ${budget} ceiling` : `~${Math.abs(size - budget)} ${size > budget ? "over" : "under"} the ${budget} ceiling`
 /** The rule texts of a list that may still hold the bare strings of an older record. */
 const ruleTexts = (rules: readonly (string | Rule)[]): string[] => rules.map((item) => asRule(item).rule)
 const quoted = (items: readonly string[]): string => items.map((item) => `"${item}"`).join("; ")
@@ -65,7 +72,7 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
   const weight = tokens(ruleTexts(constraints).join("\n"))
   const resent = handoff.resent ?? [], resentCount = new Set(resent.map((item) => item.standing)).size
   const pairs = nearDuplicates(constraints).map(([one, other]) => `"${one}" ≈ "${other}"`)
-  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens.` +
+  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}.` +
     (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
     (findings.length ? ` ${findings.join(" ")}` : "") +
     (atCut ? ` State at the cut: ${atCut}.` : "") +
@@ -74,12 +81,12 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
     (handoff.restored?.length ? ` Restored on the user's newer words: ${quoted(handoff.restored)}.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
     (size > target ? ` Above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
-    (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
+    (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
 }
 /** The cut's size finding for the summary it leaves behind: nothing under the target. */
 const sizeFinding = (size: number, budget: number): string => {
   const target = Math.min(STATE_TARGET, budget)
-  return size > target ? `The working state is ~${size} tokens, above the ~${Math.round(target / 1_000)}k target: ${DETAIL}.` : ""
+  return size > target ? `The working state is ~${size} tokens, above the ~${target < 1_000 ? `${target}-token` : `${Math.round(target / 1_000)}k`} target${headroom(size, budget) ? ` (${headroom(size, budget)})` : ""}: ${DETAIL}.` : ""
 }
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
@@ -861,8 +868,8 @@ export function createController(context: Plugin.Context) {
       let chosen: Settled | undefined
       const prior: HandoffBase = existing // a checkpoint's shape already: its working state, or only its constraints
       const settle = (handoff: Handoff, generator?: string): Settled => {
-        const { rendered, size } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
-        return { handoff, summary: rendered, size, ...(generator ? { generator } : {}) }
+        const { rendered, size, sections } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
+        return { handoff, summary: rendered, size, sections, ...(generator ? { generator } : {}) }
       }
       let author: Checkpoint["author"] = "compactor"
       const proposal = staged?.proposal
@@ -880,6 +887,8 @@ export function createController(context: Plugin.Context) {
             (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, archived, true))
           // Re-judged at the cut under the cut's own limits. The staged edit is a
           // main model's: a drifting note or an oversized state refuses it outright.
+          // Bare, without the sections: the text reaches the next context beside a
+          // state generated in its place, where its advice would be stale.
           const settled = settle(anchored(handoff))
           if (settled.size > memoryBudget) throw new HandoffError(budgetFailure(settled.size, memoryBudget))
           if (handoff.refused.length) await warnCycle(`The staged checkpoint edit lost entries at the cut: ${refusedNote(handoff.refused)}.`)
@@ -904,7 +913,7 @@ export function createController(context: Plugin.Context) {
         // spend the repair on the defect when the lost rules left one.
         if (drifting(result) || settled.size > memoryBudget) {
           candidates.push(settled)
-          throw new HandoffError(drifting(result) ? languageFailure(result.noteDrift === true, result.proseDrift ?? []) : budgetFailure(settled.size, memoryBudget))
+          throw new HandoffError(drifting(result) ? languageFailure(result.noteDrift === true, result.proseDrift ?? []) : budgetFailure(settled.size, memoryBudget, settled.sections))
         }
         chosen = settled
       }
@@ -1664,10 +1673,15 @@ export function createController(context: Plugin.Context) {
       const existing = await memoryAt(sessionID, rows, checkpoint)
       const handoff = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
         new Set(existing.catalog.keys()), archived)))
-      const { size } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).body)
+      const { size, sections } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).body)
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
-      if (size > memoryBudget) throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling; ${DETAIL}, then re-send, or send {} for compactor generation`)
+      // The author is the main model, so the heaviest sections come with the levers
+      // it alone holds over the standing rules.
+      if (size > memoryBudget) {
+        const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(handoff.working.constraints))
+        throw new HandoffError(`the merged state is ~${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}, then re-send, or send {} for compactor generation`)
+      }
       notes = ` ${digest(handoff, size, memoryBudget, base?.working?.constraints ?? existing.constraints, base?.working ?? existing.working)}`
       if (handoff.refused.length) notes += ` Dropped from the edit: ${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)

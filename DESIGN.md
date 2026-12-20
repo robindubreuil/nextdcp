@@ -176,7 +176,9 @@ of a readable episode chain.
 `checkpoint_now` accepts `archive`, partial `working` fields, and optional
 `retire: [{ constraint, quote }]`. Its base is the **latest canonical working state**,
 including earlier main-authored edits, not a frozen compactor seed. Omitted fields
-carry forward; present lists replace their predecessors. Standing rules remain
+carry forward; present lists replace their predecessors, `constraints` excepted —
+omission drops none of its rules, as the tool description, the field's
+description and the heading over the kept rules all say. Standing rules remain
 protected until explicitly retired with new-user evidence or gathered by a
 main-authored edit. Each rule the author sends is judged on its own (section 4):
 a formulation `{ rule, quote }` whose quote resolves to user text — the new cut's
@@ -203,8 +205,17 @@ compactor seeding. `{}` always chooses generation. No obsolete `keep` input or
 once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
 merged state is measured against the size target — past the `memory.budget`
-ceiling it is not admitted, and the refusal names the repair. The result carries a
-digest of what the edit became — item counts, estimated size, its lanes by status,
+ceiling it is not admitted, and the refusal names the overshoot and where to cut:
+at least the overshoot, more rather than less — a second refusal re-sends the
+whole edit — out of the heaviest sections, each of at least a twentieth of the
+ceiling (lanes, constraints, state, next, references, the archive note), at most
+three, the rules with the levers the main model alone holds — gather
+near-duplicates with `replaces`, retire only what the user withdrew, quoting
+their words. The compactor's repair prompt names the same sections with the
+rules kept whole and no re-send clause: a second failure there is accepted over
+the ceiling. The result carries a digest of what the edit became — item counts,
+estimated size (past three quarters of the ceiling, with the headroom: `~127
+under the 2000 ceiling`), its lanes by status,
 what it did to the objective and the lanes and the lane boundary it leaves for the
 cut (section 4), each admitted
 rule, the rules a gather replaced (`Replaced: "old", … → "new"`) — and, past the
@@ -260,7 +271,9 @@ retiredConstraints: exact old rule + verbatim new-user evidence (cumulative alon
 One prompt serves every cut. When the prior working state is structured, the
 handoff may hold only the changed fields: present lists replace whole fields,
 omitted fields carry forward, and the merged whole receives the same validation
-as a full handoff. A stateless compaction model receives the prior state with
+as a full handoff. Kept rules are the one thing the handoff need not carry again:
+the heading over them, the field's description and the tool description say so,
+and omission drops no rule of `constraints`. A stateless compaction model receives the prior state with
 rule texts alone, never their proofs; it proposes new rules and may neither
 restate nor gather standing ones — a gather is refused by name, every rule stands.
 It is asked to copy the objective unchanged from the previous state, one sentence
@@ -603,6 +616,20 @@ near-duplicate pairs in the digest. Replaying the 271 calls through the new
 parser reports 2,395 entries as re-sent, refuses 260 and admits 25, where the
 old one admitted 39. The same caveat applies.
 
+A fifth look at the same corpus (mine.out, mine2.out, mine4.out) found where the
+re-sends come from: 1,445 checkpoints re-sent kept rules — 11,438 rule
+instances, 54% of all rule instances sent, ~453K output tokens — and 1,322 of
+them (91%) were the first checkpoint after a cut, 36% of all first-after-cut
+checkpoints, a mean of 2.8 re-sent of 5.0 rules sent. There the model reads the
+kept rules under a bare `User constraints:` heading, in the list format it must
+re-send whole, while the additions-only contract lived only in the tool
+description; copying the list back is the safe reading under both. Hence, since
+0.36.0, the heading says `already kept across cuts — send only new rules`, the
+field's description says the same, and the tool description names
+`constraints` as the exception to `lists replace`. The measure is the share of
+first-after-cut checkpoints that still re-send, read with mine4.mjs on
+checkpoints authored after the install.
+
 The formulated rule's drops exposed the next loss across the whole local
 database: 3,374 checkpoint records, 25 cuts with drops, 60 dropped entries. Nine
 rule texts do locate in a user message (two exactly, seven loosely only) — real
@@ -670,18 +697,28 @@ see; reminders fired against a maintained list cause performative churn
 (Claude Code #56415, #40573); and the list is still lost at the cut (Codex
 #38931, Claude Code #8544, #979). Between cuts the live conversation already
 holds the plan. The always-on set — the `recall` and `checkpoint_now`
-descriptions and the schema — moved from 998 to 1,135 estimated tokens, its cap
-from 1,000 to 1,150 for the schema alone: every policy sentence that can wait
+descriptions and the schema — moved from 998 to 1,135 estimated tokens and its cap
+from 1,000 to 1,150 with lanes, and stands at 1,216 against 1,220 with 0.36.0:
+every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
 the idle notice). A future plan-tool proposal re-reads this paragraph first.
 For a **valid main-authored edit**, exceeding the target is noted in the tool
 result — with the digest of counts, size and pinned rules — and the edit
 commits whole: no truncation and no generation merely to
-shrink it. Past the ceiling it is not admitted, with the repair named (move
+shrink it. Past the ceiling it is not admitted, with the overshoot, how much to
+cut — at least that much, more rather than less, for a second refusal re-sends
+the whole edit — its heaviest sections, at most three, each of at least a
+twentieth of the ceiling, with a lever for
+the rules — and the repair named (move
 reference detail into a file, then re-send, or send `{}` for compactor
 generation); a staged edit that revalidates over the ceiling at the cut is
-refused the same way, and the compactor regenerates. For **compactor
+refused with the overshoot alone — its text reaches the next context beside a
+state generated in its place, where section advice would be stale — and the
+compactor regenerates once, its repair prompt naming the same sections with the
+rules kept whole and no re-send clause: a second failure there is accepted over
+the ceiling. Past three quarters of the ceiling, every size named to the
+model — the digest and the size finding — names the headroom too. For **compactor
 generation**, when neither attempt stands the valid candidates are ranked — in
 budget and in English before one that is not, then the one that
 dropped the fewest lost rules, then the shortest — and the best commits, with a

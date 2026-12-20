@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, sectionAdvice, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
+import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
 
 const constraint = "Do not disturb the active plugin."
@@ -188,6 +189,63 @@ test("budget counts the entire rendered state; the overage report is exact and c
   assert.equal(budgetFailure(size, size - 1), `Working state exceeds its budget (${size} > ${size - 1} estimated tokens); active constraints were not truncated`)
 })
 
+test("the state renders from one table byte for byte, each section is weighed on the bytes the next context reads, and a refusal names the heaviest with the levers its author holds", () => {
+  // 0.36.0: the heading over the kept rules says they are kept — the list format read as one to send back whole.
+  const lane = { lane: "Design", status: "active", doneWhen: "reviews settle" }, pair = ["Ask before publishing.", "Ask before publishing anything."]
+  assert.deepEqual(nearDuplicates(pair), [pair], "the fixture is a pair the digest and a refusal would name")
+  const value = working({ lanes: [lane], constraints: pair, references: [{ id: "E1", why: "Earlier design decision" }] })
+  const note = episodeNote("Title: Recall fixes\nConclusions that matter.").body
+  assert.equal(renderWorking(value, "E2", false, note), "## Current working state\nObjective: Implement bounded working memory\n\n" +
+    "Lanes:\n- active: Design — done when: reviews settle\n\n" +
+    "User constraints (already kept across cuts — send only new rules):\n- Ask before publishing.\n- Ask before publishing anything.\n\n" +
+    "State:\n- Development is isolated.\n\nNext:\n- Run isolated tests.\n\nReferences:\n- E1: Earlier design decision\n\n" +
+    "Conclusions of the last cut (E2):\nConclusions that matter.\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).")
+  const { rendered, size, sections } = measureWorking(value, "E2", false, note)
+  assert.equal(rendered, renderWorking(value, "E2", false, note))
+  assert.equal(size, Math.round(rendered.length / 4))
+  assert.deepEqual(sections, [
+    { name: "lanes", size: tokens(block("Lanes", [laneLine(lane)])), holds: "1 lane" },
+    { name: "constraints", size: tokens(block("User constraints (already kept across cuts — send only new rules)", pair)), holds: "2 rules" },
+    { name: "state", size: tokens(block("State", ["Development is isolated."])), holds: "1 item" },
+    { name: "next", size: tokens(block("Next", ["Run isolated tests."])), holds: "1 step" },
+    { name: "references", size: tokens(block("References", ["E1: Earlier design decision"])), holds: "1 reference" },
+    { name: "archive note", size: tokens("Conclusions that matter."), holds: "" },
+  ], "every non-empty section in reading order, by the field's name; an empty list is no section")
+  assert.deepEqual(measureWorking(working(), "E2").sections.map((section) => section.name), ["state", "next"], "no lanes, rules, references or note: nothing weighed for them")
+  // A list's weight is what its rendering costs: the list alone grows an empty state by its weight, give or take
+  // the rounding of either. The note's weight is its body alone — its Title line and heading are no lever.
+  const empty = { ...working(), state: [], next: [] }, bare = measureWorking(empty, "E2").size
+  assert.deepEqual(measureWorking(empty, "E2").sections, [], "no list, no section")
+  for (const section of sections.filter((item) => item.name !== "archive note")) {
+    const alone = measureWorking({ ...empty, [section.name]: value[section.name] }, "E2")
+    assert.ok(Math.abs(alone.size - bare - section.size) <= 1, `${section.name}: ${section.size} tokens are the bytes rendered (${alone.size - bare} added)`)
+  }
+  // Heavy is at least a twentieth of the budget — 100 at the default ceiling — heaviest first, at most three:
+  // five sections clear the floor here and the two lightest of them go unnamed.
+  const weigh = (name, size, holds = "") => ({ name, size, holds })
+  assert.deepEqual(heavySections([weigh("b", 100), weigh("c", 99), weigh("f", 101), weigh("a", 300), weigh("e", 150), weigh("d", 200)], 2_000).map((section) => section.name), ["a", "d", "e"])
+  assert.deepEqual(heavySections([weigh("c", 99)], 2_000), [], "under the floor nothing is named, at any budget")
+  assert.deepEqual(heavySections([weigh("c", 6)], 100), [weigh("c", 6)], "the floor scales with the ceiling: at 100, five tokens are heavy")
+  const rules = weigh("constraints", 700, "16 rules"), state = weigh("state", 900, "31 items"), steps = weigh("next", 120, "4 steps"), archive = weigh("archive note", 400)
+  const margin = "cut at least ~160, more rather than less"
+  assert.equal(sectionAdvice(2_160, 2_000, [weigh("state", 40, "1 item")], true), "", "nothing heavy: no advice, and both texts stay as they were")
+  assert.equal(budgetFailure(2_160, 2_000, [weigh("state", 40, "1 item")]), "Working state exceeds its budget (2160 > 2000 estimated tokens); active constraints were not truncated")
+  assert.equal(budgetFailure(2_160, 2_000), "Working state exceeds its budget (2160 > 2000 estimated tokens); active constraints were not truncated", "bare where no state is named")
+  assert.equal(sectionAdvice(2_160, 2_000, [rules, archive, steps, state], true, [pair]),
+    `${margin} — a second refusal re-sends the whole edit; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces ("Ask before publishing." ≈ "Ask before publishing anything."); retire only what the user withdrew, quoting their words), archive note ~400`,
+    "the main model's edit: three at most, each with what it holds, the rules with the two levers it alone holds and the pair to gather")
+  assert.equal(sectionAdvice(2_160, 2_000, [rules, state], true),
+    `${margin} — a second refusal re-sends the whole edit; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)`,
+    "no pair to gather: the gather is not named")
+  assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole)`,
+    "under generation the rules are kept whole — a gather is refused there — and no re-send is at stake: a second failure is accepted")
+  assert.equal(budgetFailure(2_160, 2_000, [rules, state]),
+    `Working state exceeds its budget (2160 > 2000 estimated tokens): ${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole); active constraints were not truncated`)
+})
+
+/** The bytes a list renders to, as the state's table writes them: heading, then a bullet a line. */
+const block = (heading, lines) => `\n\n${heading}:\n${lines.map((line) => `- ${line}`).join("\n")}`
+
 test("malformed or incomplete responses fail closed without leaking output", () => {
   for (const response of ["", "not JSON secret-token", "{}", raw({ extra: "ignored?" }), raw({ archive: "" }), raw({ archive: "x", working: [] })]) {
     assert.throws(() => parseHandoff(response, undefined, [], ids), (error) => !error.message.includes("secret-token"))
@@ -288,7 +346,7 @@ test("a version is one word: a dot between two digits does not split it, so two 
 test("the state renders its lanes second, one line each — status and name, then the commitment while open or the receipt once done — and no block without lanes", () => {
   const lanes = [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs"), lane("Release", "done")]
   const rendered = renderWorking(working({ lanes, constraints: [constraint] }), "E2")
-  assert.match(rendered, /^## Current working state\nObjective: Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nUser constraints:\n- Do not disturb the active plugin\./)
+  assert.match(rendered, /^## Current working state\nObjective: Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nUser constraints \(already kept across cuts — send only new rules\):\n- Do not disturb the active plugin\./)
   assert.ok(measureWorking(working({ lanes }), "E2").size > measureWorking(working(), "E2").size, "lanes count toward the budget")
   assert.doesNotMatch(renderWorking(working(), "E2"), /Lanes/, "a state without lanes renders no heading")
 })
@@ -559,7 +617,7 @@ test("a formulated rule is admitted on its proof alone: the user's pinned span a
   assert.deepEqual(parsed.working.constraints, [{ rule: MODULES, quote: span, messageID: "u1" }])
   assert.deepEqual([parsed.replaced, parsed.refused], [[], []])
   const rendered = renderWorking(parsed.working, "E2")
-  assert.match(rendered, /\n\nUser constraints:\n- Use Go modules for every service\.\n\nState:/)
+  assert.match(rendered, /\n\nUser constraints \(already kept across cuts — send only new rules\):\n- Use Go modules for every service\.\n\nState:/)
   assert.doesNotMatch(rendered, /For this project|go modules/, "the proof is kept, never shown")
   for (const rows of [[], [{ id: "s", type: "system", text: span }], [{ id: "u", type: "user", text: "Review it.", skills: [{ text: span }] }]]) {
     const refused = parseHandoff(edit, structured(working()), rows, ids)

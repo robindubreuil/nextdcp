@@ -1199,7 +1199,31 @@ test("an over-budget handoff commits the shortest valid artifact with a warning 
   assert.doesNotMatch(result.summary, /x{20}/, "the shorter first attempt beats the padded repair")
   assert.equal(h.state.prompts.length, 2, "attempt 0 is strict; the repair carries the exact overage")
   assert.match(h.state.prompts[1], /previous attempt failed: Working state exceeds its budget/)
+  // The state that stands is over the ceiling — accepted as the least defective handoff — and the next
+  // context is told so: the finding is for the next edit, which alone can bring it back under.
+  assert.match(result.summary, new RegExp(`Last cut: The working state is ~${measured} tokens, above the ~${measured - 2}-token target \\(~2 over the ${measured - 2} ceiling\\): move reference detail`))
   assert.ok(h.state.warnings.some((item) => String(item.data?.message ?? "").includes("accepted the shortest valid handoff")))
+})
+
+test("a repair prompt names the heaviest sections with the levers its author holds: under generation the rules are kept whole", async () => {
+  const rules = Array.from({ length: 12 }, (_, at) => `Release step ${at + 1} stays in the checklist, with the reason it exists and the name of its owner.`)
+  const h = harness({ memory: { budget: 400 } })
+  await h.controller.registerModels()
+  // Twelve rules weigh ~250 tokens and the state ~150: over a 400 ceiling together, the rules alone the heaviest.
+  // The repair is a complete replacement — it carries the twelve rules itself, proved by the same user message.
+  h.state.rows = [user("u1", rules.join(" ")), running("c1")]
+  const asRules = () => rules.map((rule) => ({ rule, quote: rule }))
+  h.state.queue = [
+    { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: asRules(), state: [`${"verified state ".repeat(40)}END`] } },
+    { ...h.state.handoff, working: { ...h.state.handoff.working, constraints: asRules(), state: ["Short."] } },
+  ]
+  const result = await compactRows(h, h.state.rows)
+  assert.match(result.summary, /Release step 12/, "the repair stands, the rules carried forward whole")
+  assert.equal(h.state.prompts.length, 2, "the repair is the last attempt")
+  assert.match(h.state.prompts[1], /previous attempt failed: Working state exceeds its budget \(\d+ > 400 estimated tokens\): cut at least ~\d+, more rather than less; heaviest: (?:[^;]+, )?constraints ~\d+ \(12 rules, kept whole\)(?:, [^;]+)?; active constraints were not truncated\. Produce a complete valid replacement, not a patch/,
+    "the overshoot and the heaviest sections, the rules as no lever at all for this author")
+  const [, failure] = h.state.prompts[1].match(/previous attempt failed: (.+?)\. Produce a complete valid replacement/)
+  assert.doesNotMatch(failure, /replaces|retire only|re-sends the whole edit/, "no lever is named that the author lacks, and no reason that is not its own: a generated gather is refused, and a second failure is accepted, not refused")
 })
 
 test("a shorter over-budget repair wins the same contest", async () => {
@@ -2965,8 +2989,11 @@ test("an edit past the memory ceiling is refused with its repair and stages noth
   h.state.rows = [user("u1", "work")]
   const input = { archive: `Title: Large edit\n${"coldnote ".repeat(600)}`, working: { ...h.state.handoff.working, state: [`${"😀".repeat(2_100)}${"verified state ".repeat(3_000)}END`] } }
   const { output } = await publishCheckpoint(h, input)
-  assert.match(output, /^Not admitted: the merged state is ~\d+ tokens, above the 100 ceiling; move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
-  assert.ok(!output.includes("coldnote") && !output.includes("verified state"), "the refusal names the size, never the payload")
+  assert.match(output, /^Not admitted: the merged state is ~\d+ tokens, above the 100 ceiling by ~\d+: cut at least ~\d+, more rather than less — a second refusal re-sends the whole edit; heaviest: state ~\d+ \(1 item\), archive note ~\d+, next ~\d+ \(1 step\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/,
+    "the overshoot, then the heaviest three sections by weight — at a twentieth of the ceiling even one step is heavy")
+  const [, by, cut] = output.match(/ceiling by ~(\d+): cut at least ~(\d+)/)
+  assert.equal(cut, by, "the cut asked is the overshoot")
+  assert.ok(!output.includes("coldnote") && !output.includes("verified state"), "the refusal names sizes, never the payload")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "the refusal is the tool result, never a warning")
   assert.match(await h.controller.checkpointNow({}, toolContext), /^Prepared:/, "nothing was staged by a refused edit")
   assert.ok(!JSON.stringify(CHECKPOINT_INPUT).includes("maxLength"), "no arbitrary edit-string cap is advertised")
@@ -3021,6 +3048,11 @@ test("a compactor state above the target carries its size finding into the next 
   const rerendered = event()
   await h.controller.onCompaction(rerendered)
   assert.equal(rerendered.result.summary, result.summary, "the finding is re-rendered from the record alone")
+  // Past three quarters of the ceiling the finding carries the headroom; below it, as above, it does not.
+  // 300 × 12 characters beside the state render to ~1.6k tokens: past three quarters of the 2k ceiling, under it.
+  const roomy = await cut(`Title: Wider conclusions\n${"conclusion ".repeat(300)}`)
+  assert.match(roomy.result.summary, /\n\nLast cut: The working state is ~1[5-9]\d{2} tokens, above the ~1k target \(~\d+ under the 2000 ceiling\): move reference detail \(tables, payloads, geometry\) into a file and keep its path\.$/)
+  assert.doesNotMatch(result.summary, /under the \d+ ceiling/)
 })
 
 test("malformed edits are refused before admission, and a first seed needs the objective or {}", async () => {
@@ -4271,8 +4303,45 @@ test("the edit's result reports the merged state's counts, size and admitted rul
   const above = await publishCheckpoint(h, sized(300), true, later(2))
   assert.match(above.output, /~1\d{3} tokens\. 1 standing rule re-sent — already kept \("kiss" → "Keep it simple, KISS\."\); send only new rules\. Above the ~1k target: move reference detail \(tables, payloads, geometry\) into a file and keep its path\. Continue with/)
   const over = await publishCheckpoint(h, sized(600), true, later(3))
-  assert.match(over.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling; move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
+  assert.match(over.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling by ~\d+: cut at least ~\d+, more rather than less — a second refusal re-sends the whole edit; heaviest: state ~2\d{3} \(1 item\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/,
+    "the heaviest section is named with its weight; a one-rule list under a hundred tokens is not worth a word")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "size is a fact in the result; the one refusal is too, never a warning")
+})
+
+test("the edit's digest names its headroom past three quarters of the ceiling and is silent below; a state exactly at the ceiling is said to be at it", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  const sized = (repeat) => edit({ ...h.state.handoff.working, state: [`Fact ${"verified detail ".repeat(repeat)}`] })
+  const later = (step) => ({ ...toolContext, messageID: `assistant-${step}`, id: `checkpoint-${step}` })
+  const small = await publishCheckpoint(h, sized(1))
+  assert.match(small.output, /~\d+ tokens\. Continue with/)
+  assert.doesNotMatch(small.output, /ceiling/, "below three quarters the ceiling stays out of sight while the state is small")
+  // 360 × 16 characters render to ~1.5k estimated tokens: past three quarters of the 2k ceiling, under it.
+  const near = await publishCheckpoint(h, sized(360), true, later(2))
+  assert.match(near.output, /~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling\. Above the ~1k target/, "past three quarters, the size comes with its headroom")
+  const [, size, under] = near.output.match(/~(\d+) tokens, ~(\d+) under the 2000 ceiling\./)
+  assert.equal(Number(size) + Number(under), 2000, "the headroom is the distance to the ceiling")
+  assert.match(await h.controller.checkpointNow(sized(360), later(3)), /Prepared:/, "the headroom is a fact in the result, never a refusal")
+  // The ceiling itself admits: the same edit under a ceiling set to its own size.
+  const exact = harness({ idle: false, budget: false, memory: { budget: Number(size) } })
+  exact.state.rows = [user("u1", "work")]
+  const at = await publishCheckpoint(exact, sized(360))
+  assert.match(at.output, new RegExp(`, ~${size} tokens, at the ${size} ceiling\\.`), "admitted at the ceiling, and said to be at it")
+})
+
+test("an edit past the ceiling names the rules with the levers the main model alone holds: the pair to gather, a retire on the user's words", async () => {
+  const h = harness({ idle: false, budget: false })
+  const plain = "Always ask before publishing.", scoped = "Always ask before publishing to npm."
+  const steps = Array.from({ length: 10 }, (_, at) => `Release step ${at + 1} stays in the checklist, with the reason it exists and the name of its owner.`)
+  const first = [...steps, plain], asRules = (many) => many.map((rule) => ({ rule, quote: rule }))
+  h.state.rows = [user("u1", first.join(" ")), user("u2", scoped)]
+  await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules([...first, scoped]) }))
+  const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
+  // 600 × 16 characters render to ~2.4k estimated tokens: past the ceiling, with twelve standing rules beside them.
+  const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules([...first, scoped]), state: [`Fact ${"verified detail ".repeat(600)}`] }), true, later)
+  assert.match(output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling by ~\d+: cut at least ~\d+, more rather than less — a second refusal re-sends the whole edit; heaviest: state ~2\d{3} \(1 item\), constraints ~\d+ \(12 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces \("Always ask before publishing\." ≈ "Always ask before publishing to npm\."\); retire only what the user withdrew, quoting their words\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/,
+    "the heaviest sections in order, the rules as no lever to omission, then the two levers their author holds")
+  assert.doesNotMatch(output, /kept whole|obsolete|withdraw/, "the author is the main model, and a retire is the user's act, never the author's judgement")
 })
 
 test("the edit's result counts its lanes by status and states the lane boundary it leaves for the cut; a re-stage names a reworded objective, open lanes that left and a lane marked done unproven", async () => {
@@ -4346,7 +4415,7 @@ test("rule text alone past ~200 tokens is said once, in the edit's result, with 
   const heavy = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(rules) }), true, later)
   assert.match(heavy.output, new RegExp(`12 constraints \\(admitted: "Release step 9 .*"; "Release step 12 [^"]*"\\), ~\\d+ tokens\\. ` +
     `8 standing rules re-sent — already kept; send only new rules\\. ` +
-    `Constraints alone are ~${weight(rules)} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces\\. Continue with`),
+    `Constraints alone are ~${weight(rules)} tokens: add only rules that outlive this task, and gather near-duplicates with replaces\\. Continue with`),
     "only the new rules are admitted, the eight sent back are named re-sent, yet the weight named is that of all of them — no pair named, for each step adds its number")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "weight is a fact in the result, never a warning")
 })
@@ -4366,7 +4435,7 @@ test("past the rule target, the result names the near-duplicate pairs to gather 
   const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules([...first, scoped]) }), true, later)
   const weight = tokens([...first, scoped].join("\n"))
   assert.match(output, new RegExp(`12 constraints \\(admitted: "${scoped}"\\), ~\\d+ tokens\\. 11 standing rules re-sent — already kept; send only new rules\\. ` +
-    `Constraints alone are ~${weight} tokens: keep only rules that outlive this task, and gather near-duplicates with replaces \\("${plain}" ≈ "${scoped}"\\)\\. Continue with`),
+    `Constraints alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces \\("${plain}" ≈ "${scoped}"\\)\\. Continue with`),
     "the pair is named where the weight is; the numbered steps pair with nothing")
 })
 
@@ -4570,7 +4639,7 @@ test("a native cut's working state rides the tail of every proceeding build", as
   const opening = await build(h)
   assert.deepEqual(opening.system, [])
   assert.equal(opening.appended.length, 1, "exactly one message: the stable half under its frame")
-  const carriedState = `${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints:\n- Always ask before publishing.\n`
+  const carriedState = `${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints (already kept across cuts — send only new rules):\n- Always ask before publishing.\n`
   assert.ok(opening.appended[0].startsWith(carriedState), `the stable half under its frame:\n${opening.appended[0]}`)
   assert.doesNotMatch(opening.appended[0], /Continue the task|\nNext:|\nState:/, "state and next start empty: the native summary carries the conclusions")
   assert.equal(opening.request.messages.at(-1).role, "user")
@@ -4615,7 +4684,7 @@ test("the carried notice never counts toward the gate, and is skipped when it al
   assert.equal(fits.before, ceiling - 1_500)
   assert.equal(fits.appended.length, 2, "the headroom warning, then the carried state last")
   assert.match(fits.appended[0], /^\[Checkpoint headroom/)
-  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints:\n- ${rule}\n`))
+  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints (already kept across cuts — send only new rules):\n- ${rule}\n`))
   assert.ok(requestTokens(fits.request) <= ceiling)
   const carried = tokens(fits.appended[1]), reminder = tokens(fits.appended[0])
   assert.ok(carried > 500 && reminder < 200, `${carried} and ${reminder} tokens`)

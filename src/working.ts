@@ -343,15 +343,68 @@ const titled = (note: string): string => {
  *  everything older — the only always-on archive context. A pointer alone did not
  *  work: models rarely fetched the note it named, yet wrote their real findings
  *  there, so the latest note rides with the state instead of waiting for a fetch. */
+const block = (heading: string, lines: readonly string[]): string => lines.length ? `\n\n${heading}:\n${lines.map((line) => `- ${line}`).join("\n")}` : ""
+/** The rendered lists of a working state, in the order the next context reads
+ *  them. One table drives the rendering and the section weights a refusal
+ *  names, so a weight is measured on the bytes the model will see: `heading` is
+ *  the line it renders under, `name` the field the author sends, `item` what
+ *  one entry is called. */
+const LISTS = [
+  { heading: "Lanes", name: "lanes", item: "lane", items: (working: WorkingMemory) => lanesOf(working).map(laneLine) },
+  // The one heading that says its policy: kept rules read here as a list to send back whole, and were.
+  { heading: "User constraints (already kept across cuts — send only new rules)", name: "constraints", item: "rule", items: (working: WorkingMemory) => working.constraints.map((item) => asRule(item).rule) },
+  { heading: "State", name: "state", item: "item", items: (working: WorkingMemory) => working.state },
+  { heading: "Next", name: "next", item: "step", items: (working: WorkingMemory) => working.next },
+  { heading: "References", name: "references", item: "reference", items: (working: WorkingMemory) => working.references.map((ref) => `${ref.id}: ${ref.why}`) },
+] as const
 export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
-  const section = (name: string, items: readonly string[]) => items.length ? `\n\n${name}:\n${items.map((item) => `- ${item}`).join("\n")}` : ""
   // Objective first, the lanes second: the broader objective and the current lane are the first lines read.
-  return `## Current working state\nObjective: ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") + section("Lanes", lanesOf(working).map(laneLine)) +
-    section("User constraints", working.constraints.map((item) => asRule(item).rule)) + section("State", working.state) +
-    section("Next", working.next) + section("References", working.references.map((ref) => `${ref.id}: ${ref.why}`)) +
+  return `## Current working state\nObjective: ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") +
+    LISTS.map(({ heading, items }) => block(heading, items(working))).join("") +
     (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
     `\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).` +
     (gap ? " Some original history was not archived; recall reports these gaps." : "")
+}
+
+/** One section of a working state by weight, as the author of one over the
+ *  ceiling reads it: the field's name, its weight, and how many items it holds. */
+export type Section = { readonly name: string; readonly size: number; readonly holds: string }
+/** The weight of every non-empty section, on the bytes the next context reads.
+ *  Chrome — the objective, kept verbatim, the tail line, the headings around the
+ *  note — is attributed to none: an overshoot is measured on the whole, never
+ *  as a sum of sections, and none of it is a lever. */
+export function sectionsOf(working: WorkingMemory, conclusions?: string): readonly Section[] {
+  const counted = (size: number, item: string) => `${size} ${item}${size === 1 ? "" : "s"}`
+  return [
+    ...LISTS.flatMap(({ heading, name, item, items }) => { const lines = items(working), size = tokens(block(heading, lines)); return size ? [{ name, size, holds: counted(lines.length, item) }] : [] }),
+    ...(conclusions?.trim() ? [{ name: "archive note", size: tokens(conclusions.trim()), holds: "" }] : []),
+  ]
+}
+/** The sections a refusal names: at least a twentieth of the budget — 100
+ *  tokens at the default ceiling, and never one too small to reach an
+ *  overshoot — heaviest first, at most three. */
+export const heavySections = (sections: readonly Section[], budget: number): readonly Section[] =>
+  sections.filter((section) => section.size >= budget / 20).sort((one, other) => other.size - one.size).slice(0, 3)
+/** The standing rules as an author over the ceiling reads them. Kept rules are
+ *  no lever to omission, so the line says how they do shrink: a main model's
+ *  edit gathers near-duplicates and retires on the user's words; a generated
+ *  handoff may neither — only the main model may replace a standing rule — so
+ *  there they are kept whole, and no lever is named that the author lacks. */
+const rulesLine = (section: Section, replace: boolean, pairs: readonly (readonly [string, string])[]): string =>
+  `constraints ~${section.size} (${section.holds}` + (replace
+    ? ` — omitting the kept ones shrinks nothing${pairs.length ? `; gather near-duplicates with replaces (${pairs.map(([one, other]) => `"${one}" ≈ "${other}"`).join("; ")})` : ""}; retire only what the user withdrew, quoting their words`
+    : ", kept whole") + ")"
+/** What to cut, for the author of a state over the ceiling: at least the
+ *  overshoot, out of the heaviest sections, and more rather than less — the
+ *  tool's count is exact and the author's is not. A main model's edit
+ *  (`replace`) hears why the margin pays: it re-sends the whole edit when
+ *  refused again. Nothing when no section is heavy. */
+export const sectionAdvice = (size: number, budget: number, sections: readonly Section[], replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
+  const heavy = heavySections(sections, budget)
+  if (!heavy.length) return ""
+  const line = (section: Section) => section.name === "constraints" ? rulesLine(section, replace, pairs)
+    : `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
+  return `cut at least ~${size - budget}, more rather than less${replace ? " — a second refusal re-sends the whole edit" : ""}; heaviest: ` + heavy.map(line).join(", ")
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
@@ -898,12 +951,18 @@ export const handoffShell = (handoff: Handoff): string =>
   JSON.stringify({ archive: handoff.archive, working: handoff.working, retiredConstraints: handoff.retiredConstraints })
 
 /** Count the entire rendered working state — headings, preserved constraints,
- *  references, the last cut's conclusions and gap notices — in budget units. */
-export function measureWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): { readonly rendered: string; readonly size: number } {
+ *  references, the last cut's conclusions and gap notices — in budget units,
+ *  and weigh its sections for a refusal. */
+export function measureWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string):
+  { readonly rendered: string; readonly size: number; readonly sections: readonly Section[] } {
   const rendered = renderWorking(working, through, gap, conclusions)
-  return { rendered, size: tokens(rendered) }
+  return { rendered, size: tokens(rendered), sections: sectionsOf(working, conclusions) }
 }
 
-/** The canonical over-budget failure, carried verbatim into the repair prompt. */
-export const budgetFailure = (size: number, budget: number): string =>
-  `Working state exceeds its budget (${size} > ${budget} estimated tokens); active constraints were not truncated`
+/** The canonical over-budget failure, carried verbatim into the repair prompt.
+ *  Its author generates the state: the standing rules are kept whole, and no
+ *  sections are named when none is heavy (`sections` is the settled state's). */
+export const budgetFailure = (size: number, budget: number, sections: readonly Section[] = []): string => {
+  const advice = sectionAdvice(size, budget, sections, false)
+  return `Working state exceeds its budget (${size} > ${budget} estimated tokens)${advice ? `: ${advice}` : ""}; active constraints were not truncated`
+}
