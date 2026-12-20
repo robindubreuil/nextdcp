@@ -127,6 +127,11 @@ plugin install keeps its files to itself, so for the command alone run
 `npm install -g 'github:robindubreuil/nextdcp#semver:>=0.27.0'`; it needs Node
 22.18+ on `PATH`, and re-running it installs the newest tag in the range;
 `ocq --version` names the build on `PATH`, the nextdcp version it ships with.
+A system-wide Node keeps npm's global prefix to itself (`npm config get
+prefix`): where that directory is not yours to write to, add `--prefix
+~/.local` and keep `~/.local/bin` on `PATH`. The command and the plugin
+update separately: starting opencode re-resolves the range and the server
+loads what was resolved, while `/reload` loads the previous resolution again.
 
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
