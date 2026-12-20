@@ -1406,11 +1406,14 @@ export function createController(context: Plugin.Context) {
       const graduated = !scope && layer === "full" ? await graduatedDocuments() : []
       const corpus: readonly SearchDocument[] = scope ? documents.filter((document) => document.episodes?.includes(scope)) : graduated.length ? [...documents, ...graduated] : documents
       if (!corpus.length) return "Nothing is archived to search yet."
-      const hits = search(query, corpus, MAX_SEARCH_HITS, layer), at = page ?? 1, start = (at - 1) * SEARCH_PAGE_HITS
+      // At the full depth the page's hits and the pointer probe are one search — its limit
+      // is applied last — so the unbounded ranking is computed once and sliced for the page.
+      const ranked = layer === "full" ? search(query, corpus, Number.MAX_SAFE_INTEGER, layer) : undefined
+      const hits = ranked ? ranked.slice(0, MAX_SEARCH_HITS) : search(query, corpus, MAX_SEARCH_HITS, layer), at = page ?? 1, start = (at - 1) * SEARCH_PAGE_HITS
       // An identifier on no page of this session may live in a graduated note, which has no
       // layer home and ranks at the full depth alone: only then does a narrower probe widen.
       const locate = async (): Promise<PointerFound> => {
-        const found = pointers(query, corpus, layer, hits)
+        const found = pointers(query, corpus, layer, hits, ranked)
         return found.absent.length && !scope && layer !== "full" ? pointers(query, [...documents, ...await graduatedDocuments()], layer, hits) : found
       }
       if (start >= hits.length) return at === 1 ? formatMiss(await locate(), scope) : "No more search results."

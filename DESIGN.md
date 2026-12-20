@@ -1015,9 +1015,11 @@ fetchable address of a page holding it whole with a short excerpt
 needs no fetch. The rarest identifier comes first; a merged hit stands for its
 copies. Identifiers past the lines are counted, and one on no archived page is
 said to be absent, so a miss at one depth never reads as a miss everywhere.
-One unbounded full-depth probe of the corpus finds them; only an identifier
+One unbounded search of every layer finds them: at the full depth it is the
+page's own search, ranked once and cut for the page and for the pointer
+lines alike, and at a narrower depth its own probe; only an identifier
 absent from every page of the session may live in a graduated note, so only
-then does a narrower-layer probe widen to the notes.
+then does the probe widen to the notes.
 
 An optional query-only `episode: "E57"` filters by active episode provenance before
 ranking. Dialogue and archive notes belong to their episode; row/call originals

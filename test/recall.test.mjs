@@ -410,6 +410,24 @@ test("a step's reasoning ranks by its settled tail alone, so a hit's page is the
   assert.equal(thinkingDocument("E3", { text: none, echoes: bare }), undefined, "an episode without reasoning yields no document and joins no corpus")
 })
 
+test("a reasoning block is counted whole only where its length leaves 1,000 tokens possible", () => {
+  // The second echo ends at 95 (an 83-char header and a 12-char label) plus the tail's start in the body.
+  const tailOf = (body) => {
+    const echoes = []
+    formatTranscript("E9", [{ id: "a1", text: JSON.stringify({ id: "a1", type: "assistant", content: [{ type: "reasoning", text: body }] }) }], { layer: "thinking", echoes })
+    return echoes[1][1] - 95
+  }
+  // Up to 4,001 units the estimate decides: a block within the budget ranks whole, one past it does not.
+  assert.equal(tailOf("a".repeat(4_001)), 0, "4,001 plain characters round to 1,000 tokens")
+  assert.equal(tailOf("漢".repeat(1_000)), 0, "1,000 wide characters are 1,000 tokens")
+  assert.equal(tailOf("漢".repeat(1_001)), 1, "1,001 wide characters are over the budget at a 401-unit length")
+  // Past 4,001 units the length alone settles it, whatever the script.
+  assert.equal(tailOf("a".repeat(4_002)), 2)
+  assert.equal(tailOf("é" + "a".repeat(4_001)), 2)
+  assert.equal(tailOf("𩬁".repeat(2_001)), 2_002, "a supplementary wide character is two units and one token: 1,000 of them are the tail")
+  assert.equal(tailOf("𩬁".repeat(2_001) + "a") % 2, 0, "a tail that lands inside a pair starts after it")
+})
+
 test("layer matrix: conversation renders runnable tags, tools the originals, full interleaves both", () => {
   const rows = [
     { id: "u1", type: "user", text: "exact user question", time: { created: 1 } },
@@ -815,6 +833,18 @@ test("a place already past the first page of hits is named lower in this result,
   assert.equal(hits.length, SEARCH_PAGE_HITS + 1)
   assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "E5 page 1", true]])
   assert.equal(formatPointers(found), `- "beta-2" lower in this result — recall id=E5 page 1: alpha beta-2`)
+})
+
+test("at the full depth the page's own search is the pointer probe: given its unbounded ranking, pointers() searches nothing and finds the same", () => {
+  const corpus = ["E1", "E2", "E3", "E4", "E5"].map((id) => ({ id, text: id === "E5" ? "alpha beta-2" : "alpha", layer: "conversation" }))
+  const ranked = search("alpha beta-2", corpus, Number.MAX_SAFE_INTEGER)
+  // A search applies its limit last: the page's hits are a slice of the unbounded ranking.
+  assert.deepEqual(ranked.slice(0, MAX_SEARCH_HITS), search("alpha beta-2", corpus, MAX_SEARCH_HITS))
+  const hits = corpus.map((document, at) => ({ id: document.id, page: 1, score: 1 - at / 10, snippet: document.text }))
+  const found = pointers("alpha beta-2", corpus, "full", hits)
+  assert.deepEqual(found.places.map((place) => place.target), ["E5 page 1"])
+  assert.deepEqual(pointers("alpha beta-2", corpus, "full", hits, ranked), found)
+  assert.deepEqual(pointers("alpha beta-2", corpus, "full", hits, []).absent, ["beta-2"], "a given ranking is used as is")
 })
 
 test("an original comes before reasoning and a note is last: tool output, the conversation, thinking, then an archive note", () => {

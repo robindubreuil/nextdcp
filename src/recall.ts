@@ -112,9 +112,12 @@ const high = (unit: number) => unit >= 0xd800 && unit <= 0xdbff
 const low = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff
 const splitsPair = (text: string, index: number) => index > 0 && index < text.length && high(text.charCodeAt(index - 1)) && low(text.charCodeAt(index))
 /** Where a reasoning block's settled tail begins: the shortest suffix estimated at
- *  THINKING_TAIL_TOKENS or more. A block within the budget is all tail. */
+ *  THINKING_TAIL_TOKENS or more. A block within the budget is all tail. Past
+ *  4 * THINKING_TAIL_TOKENS + 1 characters a block is over the budget whatever its script:
+ *  the estimate is never under a quarter of the length (a CJK character counts for more,
+ *  and 4,001 plain characters round to 1,000 tokens), so that length is never counted. */
 function tailStart(body: string): number {
-  if (tokens(body) <= THINKING_TAIL_TOKENS) return 0
+  if (body.length <= 4 * THINKING_TAIL_TOKENS + 1 && tokens(body) <= THINKING_TAIL_TOKENS) return 0
   let start = body.length
   while (start > 0 && tokens(body.slice(start)) < THINKING_TAIL_TOKENS) start = Math.max(0, start - 100)
   if (splitsPair(body, start)) start--
@@ -220,8 +223,16 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const termSet = new Set(terms)
   const corpus = homes.flatMap((document) => {
     const pages = pagesOf(document).map((parsed, index) => ({ id: document.id, page: index + 1, text: document.text,
-      parsed, counts: new Map<string, number>(), note: !!document.note, thinking: !!document.thinking, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: document.outsideChain, echoes: document.echoes ?? [] }))
-    for (const item of pages) for (const word of item.parsed) if (termSet.has(word.text)) item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
+      parsed, counts: new Map<string, number>(), matched: undefined as Word[] | undefined, weighted: undefined as Word[] | undefined,
+      note: !!document.note, thinking: !!document.thinking, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: document.outsideChain, echoes: document.echoes ?? [] }))
+    // The words carrying a query term are gathered as they are counted, in page order: a
+    // draft then needs no second pass over the page, and only a page bearing a term allocates.
+    for (const item of pages) for (const word of item.parsed) if (termSet.has(word.text)) {
+      item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
+      item.matched ??= []
+      item.matched.push(word)
+      if (incidental.size && !incidental.has(word.text)) { item.weighted ??= []; item.weighted.push(word) }
+    }
     return pages
   })
   const average = corpus.reduce((sum, item) => sum + item.parsed.length, 0) / corpus.length || 1
@@ -261,10 +272,11 @@ export function search(query: string, documents: readonly SearchDocument[], limi
     return matched.length ? 4 * (matched.reduce((sum, at) => sum + rarity[at], 0) / rarityTotal) ** 2 : 0
   }
   const drafts = corpus.flatMap((item): Draft[] => {
-    const { id, page, text, parsed, counts, note, thinking, boost, graduated, outsideChain, echoes } = item
+    const { id, page, text, parsed, counts, matched, weighted, note, thinking, boost, graduated, outsideChain, echoes } = item
     const { starts, found } = located.get(item) ?? unlocated // pages bearing a query term alone were located
     const identifierMatches = found.filter((match) => match !== undefined)
-    const weighed = incidental.size && !identifierMatches.length ? (term: string) => !incidental.has(term) : () => true
+    const weighIncidental = incidental.size > 0 && !identifierMatches.length
+    const weighed = weighIncidental ? (term: string) => !incidental.has(term) : () => true
     let score = 0
     for (const term of terms) {
       const count = counts.get(term) ?? 0
@@ -273,7 +285,7 @@ export function search(query: string, documents: readonly SearchDocument[], limi
       score += idf * (count * (k + 1)) / (count + k * (1 - b + b * parsed.length / average))
     }
     if (score === 0) return []
-    const matches = parsed.filter((word) => termSet.has(word.text) && weighed(word.text))
+    const matches = weighIncidental ? weighted ?? [] : matched ?? []
     const window = new Map<string, number>()
     let left = 0, coverage = 0, best = -1, index = matches[0].index, end = index, span = Infinity
     for (let right = 0; right < matches.length; right++) {
@@ -383,8 +395,11 @@ export type PointerFound = {
  *  needs no fetch. One unbounded probe of every layer finds each identifier anywhere. A merged
  *  hit stands for its copies and carries their identifiers in union, so a place is the concrete
  *  page that literally holds the identifier, kept page first, and only a kept page that holds
- *  one literally shows it; a note is a summary and comes last. */
-export function pointers(query: string, corpus: readonly SearchDocument[], layer: Layer, hits: readonly SearchHit[]): PointerFound {
+ *  one literally shows it; a note is a summary and comes last. `ranked` is that probe's own
+ *  result, `search(query, corpus, MAX_SAFE_INTEGER, "full")`, when the caller has run it
+ *  already — at the full depth it is the caller's search too, whose limit is applied last —
+ *  and is searched for again only when absent. */
+export function pointers(query: string, corpus: readonly SearchDocument[], layer: Layer, hits: readonly SearchHit[], ranked?: readonly SearchHit[]): PointerFound {
   const identifiers = identifiersOf(query)
   // A thinking page and a conversation page of one episode share its id, and hold
   // different bytes: a page is its layer and its id together.
@@ -405,11 +420,11 @@ export function pointers(query: string, corpus: readonly SearchDocument[], layer
   // ahead of reasoning, and a note is a summary, never an original: it comes after every
   // home that holds one.
   const priority: readonly Pointer["home"][] = layer === "full" ? ["tools", "conversation", "thinking", "note"] : [layer, "tools", "conversation", "thinking", "note"]
-  const ranked = [...below, ...search(query, corpus, Number.MAX_SAFE_INTEGER, "full")]
+  const order = [...below, ...(ranked ?? search(query, corpus, Number.MAX_SAFE_INTEGER, "full"))]
   const located = missing.map((needle) => {
     const candidates: (Omit<Pointer, "identifiers" | "target" | "outsideChain" | "excerpt"> & { readonly id: string; readonly page: number; readonly at: number; readonly document: SearchDocument })[] = []
     const seen = new Set<string>()
-    for (const hit of ranked) {
+    for (const hit of order) {
       if (!hit.identifiers?.includes(needle.raw)) continue
       for (const at of [hit, ...(hit.also ?? [])]) {
         // A copy listed under a hit is a page of the hit's own layer.
