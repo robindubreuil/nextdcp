@@ -3062,6 +3062,21 @@ test("a state in the zone carries its distance and heaviest sections into the ne
   assert.equal(Number(size) + Number(under), 2000, "the distance is to the ceiling")
 })
 
+test("a state in the zone with heavy rules weighs the author's sections alone: the note carries no lever and never the rules", async () => {
+  const rules = Array.from({ length: 12 }, (_, at) => `Release step ${at + 1} stays in the checklist, with the reason it exists and the name of its owner.`)
+  const h = harness()
+  // Twelve rules weigh ~250 tokens beside the state and the note: all three heavy, the rules between them.
+  h.state.handoff.working.constraints = rules.map((rule) => ({ rule, quote: rule }))
+  h.state.handoff.working.state = [`${"verified state ".repeat(280)}END`]
+  h.state.handoff.archive = `Title: Wider conclusions\n${"conclusion ".repeat(50)}`
+  h.state.rows = [user("u1", rules.join(" ")), running("c1")]
+  const result = await compactRows(h, h.state.rows)
+  assert.match(result.summary, /\n\nLast cut: The working state is ~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling; heaviest: state ~\d+ \(1 item\), archive note ~\d+\.$/,
+    "the note names the author's heavy sections by weight; the rules are no lever to aim and give their place to a lighter section the author can move")
+  assert.doesNotMatch(result.summary, /constraints ~|retire only|replaces|kept whole/, "the note rides every cut of a long session: no constant lever there")
+  assert.match(result.summary, /Release step 12/, "the rules themselves ride whole")
+})
+
 test("malformed edits are refused before admission, and a first seed needs the objective or {}", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]

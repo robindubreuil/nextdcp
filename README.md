@@ -616,10 +616,11 @@ done under that name until a plan names it again. `recall id=catalog objective
 E<n>` opens one objective's episodes, `catalog E<n>` one note, `catalog all` every
 note. A cut that found something ends its summary
 with **`Last cut: …`**: a state past three quarters of the ceiling, whichever
-author wrote it — its distance to the ceiling and its heaviest sections, as the
-refusal names them (`The working state is ~1873 tokens, ~127 under the 2000
-ceiling; heaviest: …`, and the cut clause when a generated state stands over the
-ceiling) — entries dropped at the cut (an unproven
+author wrote it — its distance to the ceiling and the heavy sections its next
+author can shorten, by weight alone (`The working state is ~1873 tokens, ~127
+under the 2000 ceiling; heaviest: …`; the rules are left out, being no lever to
+aim — a retire is the user's act, and a gather needs a pair only a refusal names
+— and the cut clause when a generated state stands over the ceiling) — entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did
 to the objective and the lanes (`Objective reworded — was: "…"`, open lanes that
 left the plan, a lane marked done without evidence) and the lane boundary it left
@@ -850,7 +851,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
-| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; under it the edit commits whole at any size, its size stated in the tool result as a fact and never a finding, without regeneration; past three quarters of the ceiling every size named to the model carries the headroom, and the cut's note names the heaviest sections too. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; under it the edit commits whole at any size, its size stated in the tool result as a fact and never a finding, without regeneration; past three quarters of the ceiling every size named to the model carries the headroom, and the cut's note names the heaviest sections the author can shorten, by weight — the rules apart, their levers being a refusal's. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless, and so is a failed step that leaves scheduled work undone — a staged cut not applied, a crossing not repaid, a deferred compaction not resumed, a continuation notice not delivered. Each says what is undone and what the next build or prompt does instead; a deleted session's cancelled work is not reported. |
 
 If the model's window is unavailable, the plugin does not guess it: the

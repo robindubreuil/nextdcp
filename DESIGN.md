@@ -630,7 +630,10 @@ staging result, 14 started from a state already past three quarters of the
 budget, its distance printed on that result. The note was a constant and the
 distance alone stopped nothing, so 0.43.0 drops the target — under the ceiling a
 size is a fact — and the zone line moved to where the next edit's author reads
-it: the cut's note names the distance and the heaviest sections. The same
+it: the cut's note names the distance and the heaviest sections. A third
+review of the same dump took the rules out of that line (0.43.1): it rode
+every cut of the long sessions at a fixed weight — ~553 through one session's
+eleven refusals — and its levers named a pair in none of eighteen. The same
 caveat applies.
 
 Verbatim-only rules exposed the next loss in a third sample: 41 sessions, 25
@@ -767,8 +770,11 @@ compactor regenerates once, its repair prompt naming the same sections with the
 rules kept whole and no re-send clause: a second failure there is accepted over
 the ceiling. Past three quarters of the ceiling, every size named to the
 model — the digest and the cut's note — names the headroom too, and the cut's
-note, for either author, the heaviest sections — the refusal's `heaviest:` line,
-levers included — so the next edit's author can aim a cut before it overshoots;
+note, for either author, the heavy sections the next edit's author can shorten,
+by weight alone — the refusal's `heaviest:` line with the rules left out and no
+lever, since the note rides every cut of a long session and there the rules led
+it at a weight that never moved (0.43.1) — so the next edit's author can aim a
+cut before it overshoots;
 a generated state that stands over the ceiling carries the cut clause there as
 well. For **compactor
 generation**, when neither attempt stands the valid candidates are ranked — in
@@ -787,7 +793,8 @@ wrote the record, and the record carries it too, since `ocq state` reads
 records and a row's metadata dies with its row; `version` is the record format,
 not the build. A record without `build` predates 0.35.0. The record also carries `note`, what the
 cut itself found — the state's size, its distance to the ceiling and its
-heaviest sections once past three quarters of it, whichever author wrote it,
+heaviest sections the author can shorten once past three quarters of it,
+whichever author wrote it,
 entries dropped at the cut, what the cut
 did to the objective and the lanes and the lane boundary it left (section 4), a
 staged edit left unused, a note reduced. The summary ends with it (`Last cut: …`), so

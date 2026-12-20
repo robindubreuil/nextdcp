@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
@@ -239,8 +239,13 @@ test("the state renders from one table byte for byte, each section is weighed on
     "no pair to gather: the gather is not named")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole)`,
     "under generation the rules are kept whole — a gather is refused there — and no re-send is at stake: a second failure is accepted")
-  // A cut's note names the list a refusal would: the same line, the cut clause apart.
+  // A refusal names the rules with their levers, read once where a cut is demanded.
   assert.equal(weightsLine([rules, state], 2_000, true), "heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)")
+  // A cut's note weighs what the next edit's author can move, by weight alone: the rules are left out, since
+  // the line rides every cut and the rules led it at a weight that never moved, crowding out a section it can.
+  assert.equal(noteWeights([rules, archive, steps, state], 2_000), "heaviest: state ~900 (31 items), archive note ~400, next ~120 (4 steps)")
+  assert.equal(noteWeights([rules, state], 2_000), "heaviest: state ~900 (31 items)")
+  assert.equal(noteWeights([rules], 2_000), "", "the rules alone heavy: no line — nothing there to aim a cut at")
   assert.equal(weightsLine([weigh("state", 40, "1 item")], 2_000, true), "", "nothing heavy: no line")
   assert.equal(budgetFailure(2_160, 2_000, [rules, state]),
     `Working state exceeds its budget (2160 > 2000 estimated tokens): ${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole); active constraints were not truncated`)

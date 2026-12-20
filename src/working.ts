@@ -395,15 +395,19 @@ const rulesLine = (section: Section, replace: boolean, pairs: readonly (readonly
   `constraints ~${section.size} (${section.holds}` + (replace
     ? ` — omitting the kept ones shrinks nothing${pairs.length ? `; gather near-duplicates with replaces (${pairs.map(([one, other]) => `"${one}" ≈ "${other}"`).join("; ")})` : ""}; retire only what the user withdrew, quoting their words`
     : ", kept whole") + ")"
-/** The heaviest sections on one line — `heaviest: …` — or nothing when no
- *  section is heavy: the same list for a refusal and for a cut's note. */
-export const weightsLine = (sections: readonly Section[], budget: number, replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
-  const heavy = heavySections(sections, budget)
-  if (!heavy.length) return ""
-  const line = (section: Section) => section.name === "constraints" ? rulesLine(section, replace, pairs)
-    : `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
-  return `heaviest: ${heavy.map(line).join(", ")}`
-}
+const weight = (section: Section): string => `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
+const heaviest = (heavy: readonly Section[], line: (section: Section) => string): string => heavy.length ? `heaviest: ${heavy.map(line).join(", ")}` : ""
+/** A refusal's `heaviest: …` line, or nothing when no section is heavy: the
+ *  rules as their author can shrink them. Read once, where a cut is demanded. */
+export const weightsLine = (sections: readonly Section[], budget: number, replace: boolean, pairs: readonly (readonly [string, string])[] = []): string =>
+  heaviest(heavySections(sections, budget), (section) => section.name === "constraints" ? rulesLine(section, replace, pairs) : weight(section))
+/** A cut's note's `heaviest: …` line: the heavy sections by weight alone, the
+ *  rules left out. The note rides every cut of a long session, and there the
+ *  rules' levers were a constant — never a pair to gather, a retire the user's
+ *  act — leading the line at a weight its author cannot move, and crowding out
+ *  a section it can. Their weight rides the digest's nudge instead. */
+export const noteWeights = (sections: readonly Section[], budget: number): string =>
+  heaviest(heavySections(sections.filter((section) => section.name !== "constraints"), budget), weight)
 /** What to cut, for the author of a state over the ceiling: at least the
  *  overshoot, and more rather than less — the tool's count is exact and the
  *  author's is not. */

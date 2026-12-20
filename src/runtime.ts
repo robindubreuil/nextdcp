@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, sectionAdvice, weightsLine, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
+import { anchored, asRule, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, refusedNote, resentNote, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
@@ -85,11 +85,12 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
  *  the next edit's author reads the summary, never the result a staging digest
  *  lived in — a digest's distance was shown before 14 of 16 near misses and
  *  stopped none. Past three quarters of the ceiling it names the distance and
- *  where the weight sits; over it, what to cut. Nothing below the zone. */
+ *  where the weight sits that the next edit's author can move, the rules apart;
+ *  over it, what to cut. Nothing below the zone. */
 const sizeFinding = (size: number, budget: number, sections: readonly Section[]): string => {
   const distance = headroom(size, budget)
   if (!distance) return ""
-  const weights = weightsLine(sections, budget, true)
+  const weights = noteWeights(sections, budget)
   return `The working state is ~${size} tokens, ${distance}${size > budget ? `: ${cutClause(size, budget)}` : ""}${weights ? `; ${weights}` : ""}.`
 }
 // The working state covers the whole cut and originals stay recallable, so no
