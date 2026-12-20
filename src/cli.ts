@@ -3,7 +3,7 @@
 //
 //   ocq sessions [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 //   ocq messages [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-//   ocq calls    [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq calls    [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 //   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
 //   ocq cuts     [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 //   ocq state    [session|all] [--limit N | --all] [--json]
@@ -49,14 +49,14 @@ const USAGE = `ocq — read-only inspector for the local OpenCode session databa
 usage:
   ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
   ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-  ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+  ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
   ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
 
   <session>  a full or shortened ses_ id, or a slug prefix; omitted, the
              session ocq runs in (OPENCODE_SESSION_ID)
-  all        every session, for cuts and state
+  all        every session, for calls, cuts and state
   --db PATH  database to inspect (default: the live opencode.db)
   --version  print the version of the nextdcp build this ocq ships with and exit
 
@@ -65,14 +65,17 @@ chars/4 estimator, not provider counts — providers do not store
 per-message usage in the database. Assistant parts live in session_part
 for current rows and inline in the message JSON for older ones; both are
 shown the same way. 'ocq calls' lists tool calls — filter by --name to
-follow one tool across a session, then 'ocq show <session> <seq> --part N'
-for a call's full input and output.
+follow one tool across a session, or pass all to sweep every session's,
+newest first with SESSION first (--seq numbers one session's rows, so it
+is refused there) — then 'ocq show <session> <seq> --part N' for a call's
+full input and output.
 
 --limit (default 30) keeps the rows nearest the present: the first N of a
-listing ranked newest or largest first (sessions, cuts all, state all), and
-the latest N of one read oldest first (messages, calls, a session's cuts; a
-session's state, 1 by default), up to the end --seq names (:B, A:B); a start
-with no end (A, A:) takes the first N from there.
+listing ranked newest or largest first (sessions, calls all, cuts all,
+state all), and the latest N of one read oldest first (messages, a
+session's calls, a session's cuts; a session's state, 1 by default), up to
+the end --seq names (:B, A:B); a start with no end (A, A:) takes the first
+N from there.
 
 'ocq cuts' lists compaction rows with their author: main (the session
 model wrote the state), compactor (a selected compaction model), legacy
@@ -504,21 +507,42 @@ function messagesCommand(args: readonly string[], options: Options, database: Da
 
 // --- calls ----------------------------------------------------------------------
 
-// Tool calls of one session across both storage eras: session_part rows, and
-// the inline content of assistant rows written before the host split the table.
-// The first two placeholders are the session id, once per era; name and status
-// are extracted so the filters run in SQL without loading the calls' payloads.
-const CALLS = `SELECT m.seq, p.ordinal, p.time_created, p.time_updated, p.data,
-       json_extract(p.data, '$.name') AS name, json_extract(p.data, '$.state.status') AS status
-     FROM session_part p JOIN session_message m ON m.id = p.message_id
-     WHERE m.session_id = ? AND p.type = 'tool'
-     UNION ALL
-     SELECT m.seq, j.key, m.time_created, m.time_updated, j.value,
-       json_extract(j.value, '$.name'), json_extract(j.value, '$.state.status')
-     FROM session_message m, json_each(m.data, '$.content') j
-     WHERE m.session_id = ? AND m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'`
+// Tool calls across both storage eras: session_part rows, and the inline
+// content of assistant rows written before the host split the table. An era
+// names where a call's row lives, which rows are calls, and the columns a call
+// is read by: its session, ordinal, timestamps and payload.
+type Era = { from: string; call: string; session: string; ordinal: string; times: string; payload: string }
 
-type CallRow = { seq: number; ordinal: number; time_created: number; time_updated: number; data: unknown; name: unknown; status: unknown }
+const ERAS: readonly Era[] = [
+  {
+    from: "session_part p JOIN session_message m ON m.id = p.message_id", call: "p.type = 'tool'", session: "p.session_id",
+    ordinal: "p.ordinal", times: "p.time_created, p.time_updated", payload: "p.data",
+  },
+  {
+    from: "session_message m, json_each(m.data, '$.content') j", call: "m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'",
+    session: "m.session_id", ordinal: "j.key", times: "m.time_created, m.time_updated", payload: "j.value",
+  },
+]
+
+/** One SELECT over every era, each reading the same columns under the same
+ *  conditions; the scope's values are bound once per era. */
+const overEras = (select: (era: Era, index: number) => string, scope: (era: Era) => string) =>
+  ERAS.map((era, index) => `SELECT ${select(era, index)} FROM ${era.from} WHERE ${era.call} AND ${scope(era)}`).join(" UNION ALL ")
+
+/** The list filters over calls, and the JSON path each reads. */
+const CALL_FILTERS = [["name", "$.name"], ["status", "$.state.status"]] as const
+
+/** Where a call's row lives: its era, then the message and the ordinal that
+ *  locate it there. A message written by both eras is read by both. */
+type CallWhere = { era: number; message_id: string; ordinal: number }
+
+const callKey = (row: CallWhere) => `${row.era}:${row.message_id}:${row.ordinal}`
+
+/** What locates a call and times it. The payload is read for the rows shown
+ *  only: a sweep would otherwise carry every call's input and output into memory. */
+type CallKey = CallWhere & { session_id: string; seq: number; time_created: number; time_updated: number }
+
+type CallPayload = CallWhere & { data: unknown }
 
 type Call = {
   seq: number; ordinal: number; id: string | null; name: string; status: string; ms: number
@@ -527,15 +551,15 @@ type Call = {
 
 /** Metered as the plugin meters a row: the arguments as a tool call, the result
  *  as the host converts it for the provider. A running call has no result yet. */
-function toCall(row: CallRow): Call {
-  const parsed = rawJson(row.data), part = object(parsed) ? parsed : {}
+function toCall(key: CallKey, data: unknown): Call {
+  const parsed = rawJson(data), part = object(parsed) ? parsed : {}
   const state = object(part.state) ? part.state : {}
   const call = rowCalls({ id: "", type: "assistant", content: [part] })[0]
   const name = typeof part.name === "string" ? part.name : "?"
   return {
-    seq: row.seq, ordinal: row.ordinal, id: typeof part.id === "string" ? part.id : null, name,
-    status: typeof row.status === "string" ? row.status : "?",
-    ms: row.time_updated - row.time_created, created: row.time_created,
+    seq: key.seq, ordinal: key.ordinal, id: typeof part.id === "string" ? part.id : null, name,
+    status: typeof state.status === "string" ? state.status : "?",
+    ms: key.time_updated - key.time_created, created: key.time_created,
     input: state.input ?? null, output: state.content ?? null, error: state.error ?? null,
     inTokens: partTokens({ type: "tool-call", name, input: state.input } as Part),
     outTokens: call ? partTokens({ type: "tool-result", ...call } as Part) : 0,
@@ -543,31 +567,58 @@ function toCall(row: CallRow): Call {
 }
 
 function callsCommand(args: readonly string[], options: Options, database: Database) {
-  if (args.length > 1) fail("calls takes at most one session reference")
-  const id = ownSession(args, "calls", database)
-  const where: string[] = [], params: SQLInputValue[] = [id, id], bind = binder(params)
-  for (const [option, column] of [["name", "name"], ["status", "status"]] as const) {
-    const entries = list(options, option)
-    if (entries !== undefined) where.push(`${column} IN (${entries.map((entry) => bind(entry)).join(",")})`)
-  }
+  if (args.length > 1) fail('calls takes at most one session reference, or "all"')
+  const every = args[0] === "all"
+  // A sweep is newest first across sessions that each number their own rows.
+  if (every && value(options, "seq") !== undefined) fail("--seq numbers one session's rows and cannot narrow calls all — name the session instead")
+  const id = every ? undefined : ownSession(args, "calls", database)
+  // What narrows the calls before they are counted and cut: conditions inside
+  // each era, then filters over the columns extracted for them.
+  const scoped: SQLInputValue[] = [], narrow = binder(scoped)
+  const inside: ((era: Era) => string)[] = []
   const grep = value(options, "grep")
-  if (grep !== undefined) where.push(`data LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\'`)
+  if (grep !== undefined) inside.push((era) => `${era.payload} LIKE ${narrow(`%${escapeLike(grep)}%`)} ESCAPE '\\'`)
+  if (id !== undefined) inside.push((era) => `${era.session} = ${narrow(id)}`)
+  const filters = CALL_FILTERS.filter(([option]) => list(options, option) !== undefined)
+  // The eras are composed first: their values are bound as their text is
+  // read, once per era, before the values of the filters wrapped around them.
+  const calls = overEras((era, index) => [
+    `${index} AS era`, `${era.session} AS session_id, m.id AS message_id, m.seq`, `${era.ordinal} AS ordinal`, era.times,
+    ...filters.map(([column, path]) => `json_extract(${era.payload}, '${path}') AS ${column}`),
+  ].join(", "), (era) => inside.map((condition) => condition(era)).join(" AND ") || "1")
+  const where: string[] = [], params = [...scoped], bind = binder(params)
+  for (const [option] of filters) {
+    const entries = list(options, option)!
+    where.push(`${option} IN (${entries.map((entry) => bind(entry)).join(",")})`)
+  }
   seqFilter(options, where, bind)
-  const rows = database
-    .prepare(`SELECT * FROM (${CALLS}) ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq, ordinal`)
-    .all(...params) as unknown as CallRow[]
-  const calls = bounded(rows, options, "last").map(toCall)
+  const keys = database
+    .prepare(`SELECT * FROM (${calls})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${every ? "time_created DESC, session_id, seq DESC, ordinal DESC" : "seq, ordinal"}`)
+    .all(...params) as unknown as CallKey[]
+  const kept = bounded(keys, options, every ? "first" : "last")
+  // The payloads of the rows kept, each under its key: a sweep's order is not
+  // the statement's, and a part appended to a kept message between the two
+  // reads must not surface. A key whose payload was not read is dropped.
+  const ids = JSON.stringify([...new Set(kept.map((key) => key.message_id))])
+  const payloads = new Map((database
+    .prepare(overEras((era, index) => `${index} AS era, m.id AS message_id, ${era.ordinal} AS ordinal, ${era.payload} AS data`, () => "m.id IN (SELECT value FROM json_each(?))"))
+    .all(ids, ids) as unknown as CallPayload[]).map((row) => [callKey(row), row.data]))
+  const shown = kept.flatMap((key) => {
+    const data = payloads.get(callKey(key))
+    return data === undefined ? [] : [{ key, call: toCall(key, data) }]
+  })
   if (options.json === true) {
-    console.log(JSON.stringify(calls, null, 2))
+    console.log(JSON.stringify(shown.map(({ key, call }) => every ? { session: key.session_id, ...call } : call), null, 2))
     return
   }
+  const now = Date.now()
   printTable(
-    ["SEQ", "ORD", "NAME", "STATUS", "MS", "IN", "OUT", "INPUT"],
-    calls.map((call) => [
-      String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
-      compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body,
+    [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", "STATUS", "MS", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
+    shown.map(({ key, call }) => [
+      ...(every ? [key.session_id] : []), String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
+      compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body, ...(every ? [since(call.created, now)] : []),
     ]),
-    [true, true, false, false, true, true, true, false],
+    [...(every ? [false] : []), true, true, false, false, true, true, true, false, ...(every ? [false] : [])],
   )
 }
 

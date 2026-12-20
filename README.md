@@ -131,7 +131,7 @@ plugin install keeps its files to itself, so for the command alone run
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-ocq calls     [session] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
@@ -152,7 +152,12 @@ Providers do not store per-message usage in the database, so estimates are
 the honest ceiling available. `calls` lists one session's tool calls in
 order with status, duration, estimated in/out tokens and the call's input,
 filtered in SQL by `--name`, `--status`, `--grep` (over the call's stored
-JSON) and `--seq`; `show <session> <seq> --part N` then prints one call's
+JSON) and `--seq`. `calls all` sweeps every session's the same way, newest
+first, with `SESSION` first and a `session` field in `--json`, which makes
+a question about one tool across the whole database one line — `ocq calls
+all --name checkpoint_now --json` — for two to three seconds over a 5 GB
+database (`--seq` numbers one session's rows, so it is refused there).
+`show <session> <seq> --part N` then prints one call's
 full input and output. `show` prints a message as labeled blocks (text,
 reasoning, tool input/output, compaction summary and recent transcript) with
 `--max-chars` clipping, or a single part with `--part N`; `--json` returns
@@ -192,8 +197,9 @@ record.
 
 `--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
 present: the first N of a listing ranked newest or largest first (`sessions`,
-`cuts all`, `state all`), and the latest N of one read oldest first
-(`messages`, `calls`, a session's cuts, a session's `state`), up to the end
+`calls all`, `cuts all`, `state all`), and the latest N of one read oldest
+first (`messages`, a session's `calls`, a session's cuts, a session's
+`state`), up to the end
 `--seq` names (`:B`, `A:B`). A `--seq` that names a
 start and no end (`A`, `A:`) anchors there instead — the first N from that
 row, where the reading goes forward — since its latest rows would be the

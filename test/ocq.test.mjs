@@ -409,6 +409,55 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   assert.deepEqual(json(db, "calls", "empty"), [])
 })
 
+test("calls all sweeps every session's calls, newest first, and reads each row's payload under its key", async (t) => {
+  const { db } = await fixture(t)
+  // A call in the subagent's session timed like ses_alpha0001's first read: the
+  // session id then orders two sessions' rows.
+  const { DatabaseSync } = await import("node:sqlite")
+  const writer = new DatabaseSync(db)
+  writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_t9", "ses_sub0005", "assistant", 23, 2600, 2600, JSON.stringify({ time: { created: 2600 }, content: [] }))
+  writer.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run("msg_t9", "ses_sub0005", 0, "tool", "call_t9", 2600, 2600, tool("call_t9", "tied", { status: "completed" }))
+  writer.close()
+  // Both storage eras, every session, newest first; one message's calls by seq then ordinal, descending.
+  const sweep = (...args) => json(db, "calls", "all", ...args).map((call) => `${call.session.slice(4, 9)}:${call.seq}.${call.ordinal}`)
+  assert.deepEqual(sweep(), [
+    "alpha:0.0", "beta0:2.1", "sub00:21.0", "sub00:20.0", "alpha:1.4", "alpha:1.3", "alpha:1.2", "sub00:23.0", "beta0:1.2", "beta0:1.1",
+    "sub00:3.2", "sub00:3.1", "sub00:3.0", "sub00:1.3", "sub00:1.2", "sub00:1.1", "sub00:1.0",
+  ])
+  assert.deepEqual(sweep("--name", "read,shell", "--status", "error"), ["alpha:1.4"], "the list filters combine over a sweep")
+  assert.deepEqual(sweep("--grep", "b.ts"), ["alpha:1.3", "beta0:1.2", "beta0:1.1"], "a text is searched across sessions and both eras")
+  const truncated = run(db, "calls", "all", "--name", "read", "--limit", "2", "--json")
+  assert.equal(truncated.status, 0)
+  assert.match(truncated.err, /^ocq: showing 2 of 4 — pass --all or --limit N\n$/, "the filters narrow before the cut, and the newest rows are kept")
+  assert.deepEqual(JSON.parse(truncated.out).map((call) => [call.session, call.seq, call.ordinal]), [["ses_beta0002", 2, 1], ["ses_alpha0001", 1, 3]])
+  // A sweep's row is the session's row with its session first: the inline and the part era both read their payload back.
+  for (const [slug, seq, ordinal] of [["beta-two", 1, 1], ["beta-two", 2, 1]]) {
+    const row = json(db, "calls", slug).find((call) => call.seq === seq && call.ordinal === ordinal)
+    const swept = json(db, "calls", "all").find((call) => call.session === "ses_beta0002" && call.seq === seq && call.ordinal === ordinal)
+    assert.deepEqual(swept, { session: "ses_beta0002", ...row })
+  }
+  assert.equal(Object.keys(json(db, "calls", "all")[0])[0], "session")
+  const table = lines(run(db, "calls", "all", "--all").out)
+  assert.match(table[0], /^SESSION\s+SEQ\s+ORD\s+NAME\s+STATUS\s+MS\s+IN\s+OUT\s+INPUT\s+TIME$/)
+  assert.equal(table.length, 18, "header plus every call")
+  assert.deepEqual(cells(table[1]).slice(0, 6), ["ses_alpha0002", "0", "0", "shell", "running", "0ms"])
+  assert.match(run(db, "calls", "all", "--seq", "5").err, /--seq numbers one session's rows and cannot narrow calls all — name the session instead/)
+  assert.match(run(db, "calls", "all", "all").err, /calls takes at most one session reference, or "all"/)
+  assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "calls", "all", "--json", "--all").out).map((call) => call.session).slice(0, 2),
+    ["ses_alpha0002", "ses_beta0002"], "the own session is a reference only: all still sweeps every session")
+  // A message both eras wrote is read by both: a key carries its era, so a row never shows another era's payload at its ordinal.
+  const again = new DatabaseSync(db)
+  again.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_t8", "ses_sub0005", "assistant", 24, 2500, 2500, JSON.stringify({
+    time: { created: 2500 }, content: [{ type: "tool", id: "call_i8", name: "both", state: { status: "completed", input: { era: "inline" }, content: [] } }],
+  }))
+  again.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run("msg_t8", "ses_sub0005", 0, "tool", "call_p8", 2500, 2500, tool("call_p8", "both", { status: "completed", input: { era: "part" } }))
+  again.close()
+  for (const reference of ["all", "ses_sub0005"]) {
+    assert.deepEqual(json(db, "calls", reference, "--name", "both").map((call) => `${call.id} ${JSON.stringify(call.input)}`).sort(),
+      ["call_i8 {\"era\":\"inline\"}", "call_p8 {\"era\":\"part\"}"], `${reference}: each row reads the payload of its own era`)
+  }
+})
+
 test("cuts name who authored every compaction row", async (t) => {
   const { db } = await fixture(t)
   const table = lines(run(db, "cuts", "cut-four", "--all").out)
