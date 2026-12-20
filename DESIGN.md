@@ -124,6 +124,17 @@ conflicting calls keep the first original and mark the cut incomplete. Essential
 boundary-storage failure falls back to native compaction. Partial archive failure
 instead marks the episode with a recall gap.
 
+A staged cut applied at its call-time boundary ends its episode at the call; the
+work after it rides live beside the summary. OpenCode folds that tail into the cut
+row's recent text and never lists it as rows again, so the cut archives it raw — the
+last moment it is in hand — and names it as `kept` on its pending and its record.
+The next episode opens with it, each row once where the host still lists a copy, the
+context copy winning; its user sources ride with the staged cut's record as well, so
+a rule quoted from the tail is provable before the next cut owns it. A tail row held
+nowhere stays among the ids and is disclosed as a recall gap. A record from before
+0.35.3 names no tail: its next episode declares the gap only when the parent's row
+names a `keepID`, since such a tail was never archived and no later cut can read it.
+
 Reserve the episode ID in the pending record. Native fallback adoption can reuse
 that reservation. Failed cycles and reverted branches can still leave gaps in the
 visible catalog; IDs are addresses, not a count of successful episodes.
@@ -643,7 +654,7 @@ The normal working-state target is at most about 1,000 estimated tokens;
 headings, constraints, references, the riding conclusions, and gap disclosure. A working
 state sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail
 beside it; a staged cut applied at its call-time boundary instead names the row
-after it, keeping that newer work live. System instructions, tool schemas, and
+after it, keeping that newer work live, and archives it for the next episode. System instructions, tool schemas, and
 later conversation are **additional**.
 
 Lanes live in that block and nowhere else, which is the whole of their cost. The
@@ -1057,6 +1068,10 @@ not original quotations, and are indexed as the exact
 `catalog E<n> page N` bytes they point to.
 Archived call/row evidence outside the active episode chain is labeled
 as such, including potentially reverted work; it remains directly fetchable.
+A staged cut's kept tail is no reverted work: until the next cut owns it, its
+call outputs are indexed as in-chain from the cut's `kept` list, and its
+dialogue — homed in an episode's conversation — is not indexed in that window;
+it rides live in the context instead.
 
 A default fetch returns up to 30,000 characters; larger originals disclose the
 remaining pages, each at most 6,000 characters. Explicit pages fetch one page;

@@ -1996,6 +1996,238 @@ test("a staged edit survives a final reply: the deferred cut lands at the staged
   assert.deepEqual((await h.store.getCheckpoint("c1")).working.next, ["Verify the staged edit"])
 })
 
+/** A step of a kept tail whose call output is a needle: an archived row loses a completed
+ *  call's output to its call original, so the needle tells the archive from the context. */
+const tailStep = (id, output = "tail-call-output-needle") => ({ id, type: "assistant", content: [
+  { type: "tool", id: `${id}-call`, name: "read", state: { status: "completed", input: { path: "x" }, content: [{ type: "text", text: output }] } },
+] })
+
+test("a staged cut archives its kept tail raw, records it on its pending, and the next episode opens with it", async () => {
+  const h = harness()
+  const shortRule = "Please keep the code review short."
+  const source = `${shortRule} Keep it simple, KISS.`
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), user("u2", source), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  assert.equal(first.metadata.keepID, "step-next")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant"], "the staged episode still ends at its boundary")
+  assert.deepEqual((await h.store.getPending("c1")).kept, ["step-next", "u2"], "the tail riding live beside the summary is recorded, in order")
+  assert.equal(JSON.parse(await h.store.getRow("u2")).text, source, "archived raw at the cut: the last moment the tail is in hand")
+  assert.equal((await h.store.getCall("step-next-call")).result.value, "tail-call-output-needle", "a completed call's output homes in its call original, as for any archived row")
+  // The host folds the tail into the cut row's recent text and stops listing it as rows.
+  h.state.rows = [completed("c1", first)]
+  assert.match(await h.controller.recall("s", { id: "step-next-call" }), /tail-call-output-needle/, "before the next cut a tail call's output is fetchable by call id")
+  // A plain user row renders empty by id, as anywhere: its words home in an episode's
+  // conversation, and no episode owns the tail until the next cut. The words ride live
+  // in the context meanwhile: the documented window, closed by the next cut.
+  assert.doesNotMatch(await h.controller.recall("s", { query: "code review short" }), /code review short/, "the window: the tail's dialogue is searchable once the next cut owns it")
+  const staged = await h.controller.recall("s", { id: "E1" })
+  assert.match(staged, /work before the staged boundary/)
+  assert.doesNotMatch(staged, /code review short|tail-call-output-needle/, "not the staged episode it rode beside")
+
+  h.state.rows.push(assistant("step-later", "later work"), running("c2"))
+  h.state.queue = [{ ...h.state.handoff, working: { ...h.state.handoff.working, constraints: ["keep code review short"] } }]
+  const second = await compactRows(h, h.state.rows)
+  const next = await h.store.getCheckpoint("c2")
+  assert.equal(next.parent, "c1")
+  assert.deepEqual(next.episode.rowIDs, ["step-next", "u2", "step-later"], "the next episode opens with the parent's kept tail")
+  assert.equal(next.episode.gap, undefined, "a tail archived at the cut is no gap")
+  assert.deepEqual(next.users, [{ id: "u2", text: source }], "and proves the tail's user sources")
+  assert.deepEqual(next.working.constraints, [stored(shortRule, "u2")], "a rule quoted from the tail is located like any other")
+  h.state.rows = [completed("c2", second)]
+  const episode = await h.controller.recall("s", { id: "E2" })
+  assert.match(episode, /code review short/, "the tail's dialogue is the next episode's")
+  assert.match(episode, /recall id=step-next-call/, "its call renders by reference, as any archived call")
+  assert.match(await h.controller.recall("s", { id: "step-next-call" }), /tail-call-output-needle/, "and the original is fetched by call id")
+  assert.match(await h.controller.recall("s", { query: "code review short" }), /recall id=E2 page 1/, "search finds it there")
+  assert.doesNotMatch(await h.controller.recall("s", { id: "E1" }), /code review short/)
+})
+
+test("a rule quoted from the kept tail is provable while the tail rides beside the staged summary", async () => {
+  const h = harness({ idle: false, budget: false })
+  const shortRule = "Please keep the code review short."
+  const source = `${shortRule} Keep it simple, KISS.`
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), user("u2", source), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  assert.deepEqual((await h.store.getCheckpoint("c1")).users.map((item) => item.id), ["u1", "u2"],
+    "a staged cut records the sources riding beside its summary: its window stays provable")
+  h.state.rows = [completed("c1", first)]
+  const { output } = await publishCheckpoint(h, edit({ constraints: ["keep code review short"] }))
+  assert.match(output, /edit staged — Merged state: 0 state, 1 next, 1 constraints \(admitted: "Please keep the code review short\."\), ~\d+ tokens\./,
+    "the tail's message still proves its rule")
+  const second = await compactRows(h, [...h.state.rows, running("c2")])
+  assert.equal(second.metadata.nextdcp.author, "main", "the staged edit is reused at the cut")
+  assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(shortRule, "u2")], "pinned to its message")
+  assert.deepEqual((await h.store.getCheckpoint("c2")).episode.rowIDs, ["step-next", "u2", "assistant"], "the tail opens this episode; the publication row closes it")
+})
+
+test("a host that keeps returning the tail beside the cut row counts each row once, the context copy winning", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  // The tail returns after the compaction row, reworded since the cut.
+  h.state.rows = [completed("c1", first), assistant("step-next", "contextcopyneedle"), assistant("step-later", "later work"), running("c2")]
+  const second = await compactRows(h, h.state.rows)
+  assert.ok(second)
+  assert.deepEqual((await h.store.getCheckpoint("c2")).episode.rowIDs, ["step-next", "step-later"], "once each, in order")
+  h.state.rows = [completed("c2", second)]
+  const episode = await h.controller.recall("s", { id: "E2" })
+  assert.match(episode, /contextcopyneedle/, "the context copy wins over the archived one by id")
+  assert.doesNotMatch(episode, /tail-call-output-needle/, "the copy no longer held the call")
+})
+
+test("a stateless compactor reads the next cycle's kept tail with its call outputs, never as gaps", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), user("u2", "Continue the task."), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  addCheap(h)
+  await saveModel(h, { mode: "specific", model: cheap })
+  const second = await compactRows(h, [completed("c1", first), assistant("step-later", "later work"), running("c2")])
+  assert.equal(second.metadata.nextdcp.author, "compactor")
+  const prompt = h.state.stateless.at(-1).prompt
+  assert.match(prompt, /Continue the task\./, "the tail opens the transcript the compactor reads")
+  assert.match(prompt, /tail-call-output-needle/, "the tail's completed call renders its archived original")
+  assert.doesNotMatch(prompt, /Tool output unavailable/, "no gap is declared for an output that is in hand")
+  assert.doesNotMatch(prompt, /work before the staged boundary/, "the staged episode itself stays its own")
+})
+
+test("a kept tail is searchable while it rides beside the staged summary, and is no reverted branch", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  h.state.rows = [completed("c1", first)]
+  const found = await h.controller.recall("s", { query: "tail-call-output-needle" })
+  assert.match(found, /tail-call-output-needle/)
+  assert.doesNotMatch(found, /outside the active episode chain/, "the tail opens the next episode: it is no evidence of a reverted branch")
+})
+
+test("a lost pending is no lost tail: the record names the kept rows, and no later episode inherits a gap", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), user("u2", "said beside the staged summary"), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  assert.deepEqual((await h.store.getCheckpoint("c1")).kept, ["step-next", "u2"], "the record names the tail its pending does")
+  h.state.rows = [completed("c1", first)]
+  h.storage.values.delete("sessions/s/pending/c1")
+  assert.doesNotMatch(await h.controller.recall("s", { query: "tail-call-output-needle" }), /outside the active episode chain/,
+    "search reads the tail from the record too")
+  const second = await compactRows(h, [completed("c1", first), user("u3", "the next episode"), running("c2")])
+  assert.ok(second)
+  const next = await h.store.getCheckpoint("c2")
+  assert.deepEqual(next.episode.rowIDs, ["step-next", "u2", "u3"], "the tail still opens the next episode from the archive")
+  assert.equal(next.episode.gap, undefined, "no misfired gap: the parent's row names a tail its record holds")
+  assert.deepEqual(next.users, [{ id: "u2", text: "said beside the staged summary" }, { id: "u3", text: "the next episode" }], "and proves the tail's source")
+})
+
+test("a recorded kept row that is missing from the archive stays in the next episode's rows and declares its gap", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), user("u2", "the tail's user wording"), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  h.storage.values.delete("sessions/s/rows/u2")
+  const second = await compactRows(h, [completed("c1", first), user("u3", "the next episode"), running("c2")])
+  assert.ok(second)
+  const next = await h.store.getCheckpoint("c2")
+  assert.deepEqual(next.episode.rowIDs, ["step-next", "u2", "u3"], "the id stays: recall says what is missing rather than silently shrinking the episode")
+  assert.equal(next.episode.gap, true, "a tail row held nowhere is the gap it is")
+  assert.deepEqual(next.users, [{ id: "u3", text: "the next episode" }], "an unreadable source proves nothing")
+  h.state.rows = [completed("c2", second)]
+  assert.match(await h.controller.recall("s", { id: "E2" }), /Unavailable archived row/)
+})
+
+test("a staged cut from before kept tails were recorded declares its unarchived tail as the next episode's gap; a plain older cut needs nothing", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.rows.push(tailStep("step-next"), user("u2", "said beside the staged summary"), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  // As 0.35.2 left it: neither pending nor record names a tail, and the tail was never archived.
+  const { kept, ...older } = await h.store.getPending("c1")
+  assert.deepEqual(kept, ["step-next", "u2"])
+  h.storage.values.set("sessions/s/pending/c1", JSON.stringify(older))
+  const { kept: recorded, ...olderRecord } = await h.store.getCheckpoint("c1")
+  assert.deepEqual(recorded, ["step-next", "u2"])
+  h.storage.values.set("sessions/s/checkpoints/c1", JSON.stringify(olderRecord))
+  for (const key of ["sessions/s/rows/step-next", "sessions/s/rows/u2", "sessions/s/calls/step-next-call"]) h.storage.values.delete(key)
+  const second = await compactRows(h, [completed("c1", first), user("u3", "the next episode"), running("c2")])
+  assert.ok(second)
+  const next = await h.store.getCheckpoint("c2")
+  assert.deepEqual(next.episode.rowIDs, ["u3"], "nothing can bring the lost tail back")
+  assert.equal(next.episode.gap, true, "and the episode says so")
+  assert.doesNotMatch(await h.controller.recall("s", { id: "E1" }), /said beside the staged summary/)
+
+  // A plain cut of an older build kept no tail: its next cycle is simply the rows after its compaction row.
+  const plain = harness()
+  const seed = await compactRows(plain, [user("u1", "an older build's episode"), running("c1")])
+  assert.equal((await plain.store.getPending("c1")).kept, undefined)
+  await compactRows(plain, [completed("c1", seed), user("u2", "the next episode"), running("c2")])
+  assert.deepEqual((await plain.store.getCheckpoint("c2")).episode.rowIDs, ["u2"])
+  assert.equal((await plain.store.getCheckpoint("c2")).episode.gap, undefined)
+})
+
+test("a cut that falls back to native keeps the staged tails: its own archived and recorded, its parent's opening the adopted episode", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, false)
+  h.state.failGenerate = h.state.failStateless = true
+  h.state.rows.push(tailStep("step-next"), user("u2", "the tail's user wording"), running("c1"))
+  const staged = event()
+  await h.controller.onCompaction(staged)
+  assert.equal(staged.result, undefined, "every generation failed: the cut is the host's")
+  h.state.failGenerate = h.state.failStateless = false
+  assert.deepEqual((await h.store.getPending("c1")).kept, ["step-next", "u2"], "archived and recorded before any generation was attempted")
+  assert.ok(await h.store.getRow("u2"))
+  const cut = await compactRows(h, [native("c1"), user("u3", "the next episode"), running("c2")])
+  assert.ok(cut)
+  assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant"], "the adopted staged episode still ends at its boundary")
+  assert.deepEqual((await h.store.getCheckpoint("c2")).episode.rowIDs, ["step-next", "u2", "u3"], "the next episode opens with the tail")
+  h.state.rows = [completed("c2", cut)]
+  assert.match(await h.controller.recall("s", { id: "E2" }), /the tail's user wording/)
+
+  const k = harness()
+  k.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(k, {}, false)
+  k.state.rows.push(tailStep("step-next"), user("u2", "the tail's user wording"), running("c1"))
+  const first = await compactRows(k, k.state.rows)
+  k.state.failGenerate = k.state.failStateless = true
+  const failed = event()
+  k.state.rows = [completed("c1", first), user("u3", "the next episode"), running("c2")]
+  await k.controller.onCompaction(failed)
+  assert.equal(failed.result, undefined)
+  k.state.failGenerate = k.state.failStateless = false
+  k.state.rows = [completed("c1", first), native("c2"), user("u4", "later work"), running("c3")]
+  assert.ok(await compactRows(k, k.state.rows))
+  assert.deepEqual((await k.store.getCheckpoint("c2")).episode.rowIDs, ["step-next", "u2", "u3"], "an adopted native record names the whole cycle, as a handoff would have")
+  assert.deepEqual((await k.store.getCheckpoint("c2")).users.map((source) => source.id), ["u2", "u3"], "and proves its user sources")
+  assert.match(await k.controller.recall("s", { id: "E2" }), /the tail's user wording/)
+  assert.deepEqual((await k.store.getCheckpoint("c3")).episode.rowIDs, ["u4"])
+})
+
+test("the staged cut's own cycle excludes its kept tail; the next cycle counts it once", async (t) => {
+  t.mock.method(console, "warn", () => {})
+  t.mock.method(console, "info", () => {})
+  const shape = (thermostat) => (({ cycles, span }) => ({ cycles, span }))(thermostat["provider/model"])
+  const h = harness()
+  h.state.rows = [user("u1", "work before the staged boundary")]
+  await publishCheckpoint(h, {}, true)
+  h.state.rows.push(tailStep("step-next"), user("u2", "said beside the staged summary"), running("c1"))
+  const first = await compactRows(h, h.state.rows)
+  assert.deepEqual(shape(await awaitThermostat(h, 1)), { cycles: 1, span: 1 }, "one assistant turn: the staged cut's cycle ends at its boundary")
+  await compactRows(h, [completed("c1", first), user("u3", "the next episode"), running("c2")])
+  assert.deepEqual(shape(await awaitThermostat(h, 2)), { cycles: 2, span: 1 }, "the tail's turn belongs to the next cycle, counted once")
+})
+
 test("a hold whose boundary left this cycle never blocks a fresh call", async () => {
   // A revert rewound the transcript past the call; the next round is other work.
   const reverted = harness({ idle: false, budget: false })

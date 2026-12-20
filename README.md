@@ -523,7 +523,9 @@ summary, where a warning row never does.
 **Not admitted**, or **Failed**. Prepared means the cut is **staged at this step
 boundary**, not yet committed: the model's next action decides when it lands. Tool
 work that continues the round applies the staged cut at its call-time boundary — the
-episode ends at the call itself, and newer work rides live beside the summary. A
+episode ends at the call itself, and newer work rides live beside the summary. That
+work is archived raw at the cut, the last moment it is in hand, since OpenCode
+stops listing it as rows once the cut lands; it opens the next episode. A
 final reply keeps the context intact; the cut then lands at the user's next message,
 still at the staged boundary and with its edit — **unless the state still lists
 `next` steps or an open lane**: a turn that stops right after a staged checkpoint,
@@ -816,7 +818,11 @@ at context in view. Words crossing page boundaries remain
 searchable, including common CJK substrings. Rendered opaque addresses use full
 IDs; unambiguous input prefixes are still accepted. Searchable tool/row originals
 outside the active checkpoint chain are labeled as such (for example after a
-revert), not silently presented as current-branch evidence. A query's `layer`
+revert), not silently presented as current-branch evidence. The rows a staged
+cut keeps live beside its summary belong to the next episode, which does not
+exist until the next cut: their tool outputs are searchable meanwhile and are
+not labeled off-chain, while their dialogue becomes searchable only once that
+cut owns it — until then it rides live in the context. A query's `layer`
 selects the depth: `conversation` (default), `tools`, `thinking` (tails alone),
 or `full` (everything). Provider metadata is never rendered. Past model reasoning
 is fetched whole with `recall({ id: "E16", layer: "thinking" })`, which returns only
@@ -830,7 +836,10 @@ state replaces the whole cut, so it sets `metadata.keepID: null` and OpenCode
 keeps no verbatim recent tail beside it (the host tail walks back to the latest
 user message regardless of `compaction.keep.tokens` and would duplicate the
 state). A staged checkpoint applied at its call-time boundary instead keeps any
-newer work live beside the summary. Native fallbacks keep OpenCode's tail.
+newer work live beside the summary: the cut archives it and names it as `kept`
+on its pending and its record, and the next episode opens with it. A staged
+cut from before 0.35.3 archived no tail, so the episode after it declares a
+recall gap. Native fallbacks keep OpenCode's tail.
 
 Ending a successful turn counts the final retained assistant reply, reasoning
 and tool data,
@@ -873,7 +882,8 @@ remains to prevent stale instances from recreating the archive.
 Forks copy their inherited checkpoint chain and original rows/tool calls
 into independent storage. Copied checkpoint IDs are matched against the
 parent's history at the fork boundary. Historical boundaries are reconstructed
-from ordered archive cuts when the parent has compacted or reverted since.
+from ordered archive cuts, a staged cut's kept tail following its span, when
+the parent has compacted or reverted since.
 Episode IDs stay stable; new IDs cannot
 collide with inherited ones. Import uses the awaited current-host fork hook,
 after host rows are copied and before the fork returns, with a retry on
@@ -898,7 +908,9 @@ and backups accordingly.
   Unsupported background preparation is refused with an explicit warning; a
   later native checkpoint adopted without an archived cut discloses a recall gap.
 - Individual archive failures are logged and skipped; other items are saved
-  and the episode is marked with a recall gap. Conflicting tool-call IDs keep
+  and the episode is marked with a recall gap. A kept-tail row missing from
+  the archive stays in the next episode's rows and is disclosed the same way.
+  Conflicting tool-call IDs keep
   the first archived original. A completed tool output is stored once, under
   its call; a call that could not be saved leaves its row the only copy.
   An archive written before 0.35 keeps those copies in its older rows until

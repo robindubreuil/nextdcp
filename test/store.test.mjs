@@ -172,6 +172,41 @@ test("fork snapshots use ordered archive cuts, not the parent's latest checkpoin
   await assert.rejects(store.forkSnapshot({ messageID: "unknown", type: "through" }, live), /Fork boundary/)
 })
 
+test("a staged cut's kept tail follows its span in fork snapshots and is imported with its chain", async () => {
+  const kv = new MemoryStorage(), parent = createStore(kv, "parent"), child = createStore(kv, "child")
+  const u1 = { id: "u1", type: "user", text: "first" }, work = { id: "call-row", type: "assistant", content: [{ type: "text", text: "the staged episode's work" }] }
+  const step = { id: "kept-1", type: "assistant", content: [{ type: "text", text: "tail work" }] }, said = { id: "kept-2", type: "user", text: "said beside the staged summary" }
+  const c1 = { id: "c1", type: "compaction", status: "completed", summary: "first" }
+  const history = [u1, work, step, said, { ...c1, status: "running" }]
+  const pending = await parent.prepareArchive(history, ["u1", "call-row"], ["kept-1", "kept-2"])
+  assert.deepEqual(pending, { id: "c1", parent: null, rowIDs: ["u1", "call-row"], archived: true, kept: ["kept-1", "kept-2"] })
+  assert.equal(JSON.parse(await parent.getRow("kept-2")).text, "said beside the staged summary", "archived raw at the cut")
+  await assert.rejects(parent.prepareArchive(history, ["u1", "call-row"], ["kept-1"]), /Compaction boundary changed/)
+  await parent.saveCheckpoint({ id: "c1", parent: null, episode: { id: "E1", summary: "first", rowIDs: ["u1", "call-row"] } })
+  for (const [messageID, type, ids] of [
+    ["call-row", "through", ["u1", "call-row"]],
+    ["kept-1", "before", ["u1", "call-row"]], ["kept-1", "through", ["u1", "call-row", "kept-1"]],
+    ["kept-2", "through", ["u1", "call-row", "kept-1", "kept-2"]],
+    ["c1", "through", ["u1", "call-row", "kept-1", "kept-2", "c1"]],
+  ]) assert.deepEqual((await parent.forkSnapshot({ messageID, type }, [])).map((row) => row.id), ids, `${type} ${messageID}`)
+  kv.values.set("sessions/parent/pending/c1", JSON.stringify({ ...pending, kept: [7] }))
+  await assert.rejects(parent.forkSnapshot({ messageID: "kept-1", type: "through" }, []), /Invalid archived fork boundary/)
+  kv.values.set("sessions/parent/pending/c1", JSON.stringify(pending))
+
+  await child.inherit("parent", [c1], [c1])
+  assert.deepEqual(await child.getPending("c1"), pending, "the staging rides with the chain")
+  for (const id of ["u1", "call-row", "kept-1", "kept-2"]) assert.equal(JSON.parse(await child.getRow(id)).id, id, `${id} is copied under its id`)
+  assert.deepEqual(resolveMemory("c1", await child.chain("c1")).episodes.map((episode) => episode.id), ["E1"])
+})
+
+test("a kept tail's user sources ride with the staged cut and with the episode that owns them, each once in memory", () => {
+  const first = { id: "u1", text: "work before the staged boundary" }, tail = { id: "u2", text: "said beside the staged summary" }
+  const staged = { id: "c1", parent: null, episode: { id: "E1", summary: "first", rowIDs: ["u1"] }, users: [first, tail] }
+  const owner = { id: "c2", parent: "c1", episode: { id: "E2", summary: "second", rowIDs: ["u2"] }, users: [tail] }
+  assert.deepEqual(resolveMemory("c2", new Map([["c1", staged], ["c2", owner]])).users, [first, tail])
+  assert.deepEqual(resolveMemory("c1", new Map([["c1", staged]])).users, [first, tail])
+})
+
 test("a hidden native checkpoint retains its original summary without fabricating raw rows", async () => {
   const kv = new MemoryStorage(), store = createStore(kv, "hidden-native")
   const pending = await store.prepareArchive([{ id: "u1", type: "user", text: "original" }, { id: "c1", type: "compaction", status: "running" }])

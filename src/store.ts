@@ -433,20 +433,24 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     return { next: page.next, stripped }
   }
   const getPending = (id: string) => get<Pending>(key("pending", id))
-  const prepareArchive = async (rows: readonly Row[], rowIDs?: readonly string[]): Promise<Pending> => {
+  /** `rowIDs` is a staged cut's own span (the planned cut otherwise) and `kept` the tail
+   *  it leaves live beside its summary. The same cut prepared twice must name the same
+   *  boundary; a record older than kept tails names none, which equals none. */
+  const prepareArchive = async (rows: readonly Row[], rowIDs?: readonly string[], kept?: readonly string[]): Promise<Pending> => {
     // An explicit span is the model's own call-time cut: its episode ends there even
     // when newer rows already ride the conversation.
     const planned = planCut(rows)
     const cut = rowIDs ? { ...planned, rowIDs: [...rowIDs] } : planned
     const previous = await getPending(cut.checkpoint)
-    if (previous && (previous.parent !== cut.parent || JSON.stringify(previous.rowIDs) !== JSON.stringify(cut.rowIDs))) throw new Error("Compaction boundary changed")
+    if (previous && (previous.parent !== cut.parent || JSON.stringify(previous.rowIDs) !== JSON.stringify(cut.rowIDs) ||
+        JSON.stringify(previous.kept ?? []) !== JSON.stringify(kept ?? []))) throw new Error("Compaction boundary changed")
     const pending: Pending = { id: cut.checkpoint, parent: cut.parent, rowIDs: cut.rowIDs, archived: false,
-      ...(previous?.episode ? { episode: previous.episode } : {}) }
+      ...(previous?.episode ? { episode: previous.episode } : {}), ...(kept?.length ? { kept: [...kept] } : {}) }
     await put(key("pending", pending.id), pending)
     // Historical rows keep their content: a legacy row at most loses an output copy its
-    // calls hold identically. Re-save only this cut and its completed parent
-    // (which was still running when the preceding cut was archived).
-    const needed = new Set([...cut.rowIDs, ...(cut.parent ? [cut.parent] : [])])
+    // calls hold identically. Re-save only this cut, its kept tail and its completed
+    // parent (which was still running when the preceding cut was archived).
+    const needed = new Set([...cut.rowIDs, ...(kept ?? []), ...(cut.parent ? [cut.parent] : [])])
     const complete = await archiveRows(rows.filter((row) => needed.has(row.id)))
     if (!complete) return pending
     const archived = { ...pending, archived: true }
@@ -508,7 +512,8 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     return result
   }
   /** Reconstruct only the checkpoint and tail at a historical fork boundary.
-   * Pending cuts retain chronological row IDs, even after compaction or revert.
+   * Pending cuts retain chronological row IDs, even after compaction or revert. A
+   * staged cut's kept tail follows its span and precedes its cut row, as written.
    */
   const forkSnapshot = async (boundary: { readonly messageID: string; readonly type: "before" | "through" }, live: readonly Row[]): Promise<readonly Row[]> => {
     const index = live.findIndex((row) => row.id === boundary.messageID)
@@ -516,12 +521,14 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     const cuts = (await all("pending")).map(({ id, value }) => {
       const cut = decode<Pending>(value, key("pending", id))
       if (!cut || cut.id !== id || !Array.isArray(cut.rowIDs) || !cut.rowIDs.every((rowID) => typeof rowID === "string") ||
-          (cut.parent !== null && typeof cut.parent !== "string")) throw new Error("Invalid archived fork boundary")
+          (cut.parent !== null && typeof cut.parent !== "string") ||
+          (cut.kept !== undefined && (!Array.isArray(cut.kept) || !cut.kept.every((rowID) => typeof rowID === "string")))) throw new Error("Invalid archived fork boundary")
       return cut
     })
     const cut = cuts.find((cut) => cut.id === boundary.messageID) ?? cuts.find((cut) => cut.rowIDs.includes(boundary.messageID))
+      ?? cuts.find((cut) => cut.kept?.includes(boundary.messageID))
     if (!cut) throw new Error("Fork boundary is unavailable in the parent history and archive")
-    const ids = [...(cut.parent ? [cut.parent] : []), ...cut.rowIDs, cut.id]
+    const ids = [...(cut.parent ? [cut.parent] : []), ...cut.rowIDs, ...(cut.kept ?? []), cut.id]
     const end = ids.indexOf(boundary.messageID) + (boundary.type === "through" ? 1 : 0)
     const snapshot: Row[] = []
     for (const id of ids.slice(0, end)) {
@@ -590,7 +597,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
         if (!await getCheckpoint(id)) await saveCheckpoint({ ...record, id, parent: record.parent === null ? null : aliases.get(record.parent) ?? record.parent })
       }
       if (boundary) {
-        for (const rowID of boundary.rowIDs) rowIDs.add(rowID)
+        for (const rowID of [...boundary.rowIDs, ...(boundary.kept ?? [])]) rowIDs.add(rowID)
         if (!await getPending(id)) await put(key("pending", id), { ...boundary, id, parent: boundary.parent === null ? null : aliases.get(boundary.parent) ?? boundary.parent })
       }
       active = record ? record.parent : boundary?.parent ?? null

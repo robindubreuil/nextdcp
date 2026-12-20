@@ -44,12 +44,19 @@ export type Checkpoint = {
    *  cut, a staged edit left unused. It rides into the next context with the
    *  summary, where a warning row never reaches the model. */
   readonly note?: string
+  /** The rows a staged cut kept live beside its summary, oldest first: archived at the
+   *  cut, they open the next episode. The same list its pending holds, written with the
+   *  record so a lost pending loses no tail. A record without it kept none, or predates it. */
+  readonly kept?: readonly string[]
 }
 /** Every key a record's top level can hold: what a reader may find stored, bound to the type. */
 export const RECORD_FIELDS: Record<keyof Checkpoint, true> = {
-  id: true, parent: true, episode: true, author: true, build: true, working: true, constraints: true, retiredConstraints: true, users: true, generator: true, note: true,
+  id: true, parent: true, episode: true, author: true, build: true, working: true, constraints: true, retiredConstraints: true, users: true, generator: true, note: true, kept: true,
 }
-export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string }
+/** A cut prepared before its record exists. `rowIDs` are its own span. `kept` names the
+ *  rows a staged cut left live beside its summary, oldest first: archived at the cut —
+ *  the last moment they are in hand — they open the next episode. */
+export type Pending = { readonly id: string; readonly parent: string | null; readonly rowIDs: readonly string[]; readonly archived: boolean; readonly episode?: string; readonly kept?: readonly string[] }
 
 /** The episode ends at the selected checkpoint (default: running), not at native compaction's retained-tail cut. */
 export function planCut(rows: readonly Row[], checkpoint?: string): { checkpoint: string; parent: string | null; rowIDs: string[] } {
@@ -83,6 +90,7 @@ export function adoptNative(row: Row, episodeID: string, pending?: Pending, inhe
       ? { working: carried(inherited.working), note: carriedNote(inherited.episode.id) }
       : inherited?.constraints?.length ? { constraints: inherited.constraints } : {}),
     ...(inherited?.retiredConstraints?.length ? { retiredConstraints: inherited.retiredConstraints } : {}),
+    ...(pending?.kept?.length ? { kept: pending.kept } : {}),
     users,
   }
 }
@@ -140,8 +148,10 @@ export function resolveMemory(current: string | null, records: ReadonlyMap<strin
     /** The rules still retired at the current checkpoint, from the whole lineage, each once. */
     retired: [...uniqueRetired.values()],
     atCut,
-    /** The chain's user sources, oldest first; complete only when every record brought its own. */
-    users: lineage.flatMap((record) => record.users ?? []),
+    /** The chain's user sources, oldest first, each once: a kept tail's ride with the
+     *  staged cut that archived them and again with the episode that owns them. Complete
+     *  only when every record brought its own. */
+    users: [...new Map(lineage.flatMap((record) => record.users ?? []).map((source) => [JSON.stringify(source), source])).values()],
     usersComplete: lineage.every((record) => record.users !== undefined) }
 }
 
