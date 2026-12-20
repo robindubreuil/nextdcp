@@ -40,8 +40,8 @@ export type Checkpoint = {
   readonly users?: readonly UserSource[]
   /** The stateless model that generated the working state, when one did. */
   readonly generator?: string
-  /** What the cut itself found — a state past its target, entries dropped at the
-   *  cut, a staged edit left unused. It rides into the next context with the
+  /** What the cut itself found — a state in the zone past three quarters of its
+   *  ceiling, entries dropped at the cut, a staged edit left unused. It rides into the next context with the
    *  summary, where a warning row never reaches the model. */
   readonly note?: string
   /** The rows a staged cut kept live beside its summary, oldest first: archived at the

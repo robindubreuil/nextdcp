@@ -43,7 +43,7 @@ Paused after ~${k(growth)} tokens since the last checkpoint${near === undefined 
 
 export const CHECKPOINT_NOW_DESCRIPTION = `Stage a checkpoint as the ONLY tool in your step: at a mid-task pause after stating conclusions, before more token-consuming research or validation. Apply ready edits before checkpointing — a cut evicts the file contents they need — and never checkpoint to close a finished task. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input.
 {} lets the compactor write the state; it already has the conversation and prior state, no recap needed. Authoring it yourself is cheapest and keeps your reasoning across the cut: archive first (required), then only changed fields; omissions carry forward, lists replace; for constraints, omission drops none. A later call in the same round continues on the earlier edit, a size-refused one too. Standing rules persist, reworded or not: send only new ones, or a merge through replaces; unproven entries are dropped and reported.
-Keep only what the next decision needs, ideally under ~1k tokens (soft: never truncate essentials): no history, finished work, re-injected instructions, or detail that files or recall restore. Admission is not completion: Prepared means staged, not committed.`
+Keep only what the next decision needs, never truncating essentials: no history, finished work, re-injected instructions, or detail that files or recall restore. Admission is not completion: Prepared means staged, not committed.`
 
 /** Appended last on every build over a native cut, which kept the host's summary
  *  but none of the working state. Request-scoped: never a system part, which would

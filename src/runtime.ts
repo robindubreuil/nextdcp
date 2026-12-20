@@ -4,7 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
+import { anchored, asRule, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, refusedNote, resentNote, sectionAdvice, weightsLine, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
@@ -36,9 +36,6 @@ type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidenc
  *  that size is made of, and its generator. */
 type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly sections: readonly Section[]; readonly generator?: string }
 type Memory = ReturnType<typeof resolveMemory>
-/** The working-state target of a main-authored edit, in estimated tokens; the
- *  memory budget above it is a ceiling admission refuses, never a cap it trims. */
-const STATE_TARGET = 1_000
 /** Standing rules alone past this are mostly task steps and restatements: said
  *  once, in the tool result, where the author can gather them. */
 const RULE_TARGET = 200
@@ -60,12 +57,13 @@ const mergedNote = (merged: NonNullable<Handoff["merged"]>): string => merged.ma
 /** What an edit became: the merged state's counts and size, its lanes by status,
  *  what it did to the objective and the lanes — a reworded objective, open lanes
  *  that left, a lane marked done unproven — the lane boundary it left for the cut,
- *  each admitted rule with its proof pinned to the user's words, the standing
- *  rules it re-sent and gathered, and — past the target — where reference detail
- *  belongs instead of the state. `was` is the state the edit replaces. */
+ *  each admitted rule with its proof pinned to the user's words, and the standing
+ *  rules it re-sent and gathered. `was` is the state the edit replaces. The size
+ *  stands as a fact: a result lives one or two requests, so what a large state
+ *  should shed is said where the next edit's author reads it — the cut's note. */
 const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"]): string => {
   const { state, next, constraints } = handoff.working
-  const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule)), target = Math.min(STATE_TARGET, budget)
+  const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule))
   const lanes = lanesOf(handoff.working)
   const spread = (["done", "active", "pending"] as const).flatMap((status) => { const count = lanes.filter((lane) => lane.status === status).length; return count ? [`${count} ${status}`] : [] })
   const findings = laneFindings(was, handoff.working), atCut = laneBoundary(handoff.working)
@@ -81,13 +79,18 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
     (handoff.merged?.length ? ` Lanes merged by name: ${mergedNote(handoff.merged)}.` : "") +
     (handoff.restored?.length ? ` Restored on the user's newer words: ${quoted(handoff.restored)}.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
-    (size > target ? `${TEXT.overTarget}${Math.round(target / 1_000)}k target: ${DETAIL}.` : "") +
     (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
 }
-/** The cut's size finding for the summary it leaves behind: nothing under the target. */
-const sizeFinding = (size: number, budget: number): string => {
-  const target = Math.min(STATE_TARGET, budget)
-  return size > target ? `The working state is ~${size} tokens, above the ~${target < 1_000 ? `${target}-token` : `${Math.round(target / 1_000)}k`} target${headroom(size, budget) ? ` (${headroom(size, budget)})` : ""}: ${DETAIL}.` : ""
+/** The cut's zone line for the summary it leaves behind, for either author:
+ *  the next edit's author reads the summary, never the result a staging digest
+ *  lived in — a digest's distance was shown before 14 of 16 near misses and
+ *  stopped none. Past three quarters of the ceiling it names the distance and
+ *  where the weight sits; over it, what to cut. Nothing below the zone. */
+const sizeFinding = (size: number, budget: number, sections: readonly Section[]): string => {
+  const distance = headroom(size, budget)
+  if (!distance) return ""
+  const weights = weightsLine(sections, budget, true)
+  return `The working state is ~${size} tokens, ${distance}${size > budget ? `: ${cutClause(size, budget)}` : ""}${weights ? `; ${weights}` : ""}.`
 }
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
@@ -987,7 +990,7 @@ export function createController(context: Plugin.Context) {
       // One an earlier attempt dropped stays named unless the repair proved it. An entry
       // quoting the prompt being admitted (`queued`) is no such loss: the user's message
       // enters the context beside the summary, and the next cut holds it as a row.
-      const { handoff: stood, summary, size, generator } = chosen
+      const { handoff: stood, summary, size, sections, generator } = chosen
       const handoff = withRefusalsOf(stood, candidates.map((item) => item.handoff).filter((one) => one !== stood))
       if (author === "compactor") {
         const dropped = handoff.refused.filter((item) => item.kind === "constraint" && !item.queued)
@@ -998,11 +1001,12 @@ export function createController(context: Plugin.Context) {
       // The cut's findings ride into the next context with the summary, since a
       // warning row never reaches the model: what to shed, what was dropped, what
       // the cut did to the objective and the lanes, the lane boundary it left —
-      // a fact about the cut that stays true — and when the staged edit gave way
-      // to generation.
+      // a fact about the cut that stays true — the state's distance to the
+      // ceiling and its heaviest sections once in the zone, for either author —
+      // and when the staged edit gave way to generation.
       const atCut = laneBoundary(handoff.working)
       const note = [
-        author === "compactor" ? sizeFinding(size, memoryBudget) : "",
+        sizeFinding(size, memoryBudget, sections),
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
         ...laneFindings(prior.working, handoff.working),
         atCut ? `State at the cut: ${atCut}.` : "",

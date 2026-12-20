@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, sectionAdvice, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
@@ -239,6 +239,9 @@ test("the state renders from one table byte for byte, each section is weighed on
     "no pair to gather: the gather is not named")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole)`,
     "under generation the rules are kept whole — a gather is refused there — and no re-send is at stake: a second failure is accepted")
+  // A cut's note names the list a refusal would: the same line, the cut clause apart.
+  assert.equal(weightsLine([rules, state], 2_000, true), "heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)")
+  assert.equal(weightsLine([weigh("state", 40, "1 item")], 2_000, true), "", "nothing heavy: no line")
   assert.equal(budgetFailure(2_160, 2_000, [rules, state]),
     `Working state exceeds its budget (2160 > 2000 estimated tokens): ${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole); active constraints were not truncated`)
 })

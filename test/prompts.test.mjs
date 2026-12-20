@@ -24,8 +24,10 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.40.0: a constraint item is a union, the entry first and a bare string second — the
   // restated standing lists models already sent and the host refused (82 calls in 4,934,
   // each a wasted round trip); 1,228 measured, the cap moves to 1,230.
+  // 0.43.0: the ~1k target leaves the description — under the ceiling a size is a fact, and the
+  // zone line is the cut's note's; 1,220 measured, the cap moves to 1,220.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1230, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1220, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -38,7 +40,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /at a mid-task pause after stating conclusions, before more token-consuming research or validation\. Apply ready edits before checkpointing — a cut evicts the file contents they need — and never checkpoint to close a finished task\. Then CONTINUE with your next tool call; end the turn only when the task is complete or you need user input/)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /finish your reply|steered by it/, "this wording made models end their turn after a staged checkpoint")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round continues on the earlier edit, a size-refused one too\./)
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /never truncating essentials: no history/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
   assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state.")
@@ -82,7 +84,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.equal(sentRule.properties.quote.description, "The user's words that state it (archived messages count); merging several rules needs none.")
   assert.equal(sentRule.properties.replaces.description, "Exact standing rules it gathers.")
   assert.equal(sentRule.properties.replaces.items.type, "string", "a gather names standing rules by their exact text")
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens \(soft: never truncate essentials\): no history, finished work, re-injected instructions, or detail that files or recall restore/)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /never truncating essentials: no history, finished work, re-injected instructions, or detail that files or recall restore/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /unverified/i, "the rule is said once, in the field it governs")
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /your formulation|archived messages count|gather standing ones/, "the shapes live in the field descriptions, never twice")

@@ -204,8 +204,9 @@ the objective is required; the other fields start empty, or `{}` requests
 compactor seeding. `{}` always chooses generation. No obsolete `keep` input or
 once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
-merged state is measured against the size target — past the `memory.budget`
-ceiling it is not admitted, and the refusal names the overshoot and where to cut:
+merged state is measured: under the `memory.budget` ceiling its size is a fact
+the result states; past it the edit
+is not admitted, and the refusal names the overshoot and where to cut:
 at least the overshoot, more rather than less — out of the heaviest sections, each of at least a twentieth of the
 ceiling (lanes, constraints, state, next, references, the archive note), at most
 three, the rules with the levers the main model alone holds — gather
@@ -221,10 +222,12 @@ estimated size (past three quarters of the ceiling, with the headroom: `~127
 under the 2000 ceiling`), its lanes by status,
 what it did to the objective and the lanes and the lane boundary it leaves for the
 cut (section 4), each admitted
-rule, the rules a gather replaced (`Replaced: "old", … → "new"`) — and, past the
-target, the request to move reference detail into a file and keep its path; when
+rule, the rules a gather replaced (`Replaced: "old", … → "new"`) — and, when
 the rules alone pass about 200 tokens, a nudge to keep only rules that outlive
-the task and gather near-duplicates. The prompt and
+the task and gather near-duplicates. There is no size target: under the ceiling a
+size is a fact the result states and never a finding, because a result lives one
+or two requests — what a large state should shed is said where the next edit's
+author reads it, the cut's note (section 4). The prompt and
 the input schema ask for the same discipline: a one-sentence objective, lanes for
 the work streams toward the objective and none for a single-lane task, `next`
 items that are executable steps at named places, an unsettled approach as a
@@ -617,9 +620,17 @@ predated the last cut, because the corpus was the new cut's user rows matched
 exactly; and seventeen calls turned away as already pending, each carrying an
 edit written for nothing. The archived corpus, the loose location and re-staging
 answer those three. Main-authored states in that sample were never bounded —
-the 52 edits that came in above the target carried about 111k output tokens
-between them — which is why the
-result now returns counts and size instead of only a kept-whole note. The same
+the 52 edits that came in above the then-~1k target carried about 111k output
+tokens between them — which is why the
+result now returns counts and size instead of only a kept-whole note. A later
+sample — 4,997 calls on 0.35.0 to 0.42.0, 4,226 admitted, 3,696 with a parsed
+size: p50 1,416, p90 1,835, p99 1,973 — settled the target's fate: its note
+stood on 76.7% of all results, and of the 16 ceiling refusals that followed a
+staging result, 14 started from a state already past three quarters of the
+budget, its distance printed on that result. The note was a constant and the
+distance alone stopped nothing, so 0.43.0 drops the target — under the ceiling a
+size is a fact — and the zone line moved to where the next edit's author reads
+it: the cut's note names the distance and the heaviest sections. The same
 caveat applies.
 
 Verbatim-only rules exposed the next loss in a third sample: 41 sessions, 25
@@ -704,8 +715,10 @@ the drifting fields kept and named, rather than dropping the cut to native
 compaction for a label. It is not a general language detector. The parser does
 not prove semantic completeness.
 
-The normal working-state target is at most about 1,000 estimated tokens;
-`memory.budget` (default 2,000) above it is a ceiling. Count all rendered
+A main-authored working state has no size target: `memory.budget`
+(default 2,000) is a ceiling, and the compactor's prompt asks it for at most
+about 1,000 estimated tokens — the lesser of 1,000 and 60% of the budget — as an
+aim, not a quota. Count all rendered
 headings, constraints, references, the riding conclusions, and gap disclosure. A working
 state sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail
 beside it; a staged cut applied at its call-time boundary instead names the row
@@ -716,7 +729,7 @@ Lanes live in that block and nowhere else, which is the whole of their cost. The
 working state rides the request as the checkpoint summary, first in the history,
 and changes only at cuts: within an episode it is a cached prefix, written once
 at the cut and read at cache-read price by every later request, so a lane list is
-a few dozen tokens paid once per cut, inside the target above — not a per-step
+a few dozen tokens paid once per cut, inside the budget — not a per-step
 cost. A plan tool updated between cuts — the flat `pending | in_progress |
 completed` list other harnesses keep in a head block — re-stamps that prefix at
 each update (Claude Code #68140 measured 16.7M tokens of cache writes in 14
@@ -730,13 +743,14 @@ from 1,000 to 1,150 with lanes, 1,216 with 0.36.0, 1,220 with 0.39.0 — the cap
 itself: a size-refused edit is now a base the next call continues on, and the
 terms of that carry stayed in the refusal — and 1,228 with 0.40.0, the cap 1,230:
 eight tokens for the constraint union, which ends a host refusal measured on 1.66%
-of checkpoint calls —
-every policy sentence that can wait
+of checkpoint calls — and 1,220 with 0.43.0, the cap 1,220: the ~1k aim left the
+description, since no size under the ceiling is a finding.
+Every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
 the idle notice). A future plan-tool proposal re-reads this paragraph first.
-For a **valid main-authored edit**, exceeding the target is noted in the tool
-result — with the digest of counts, size and pinned rules — and the edit
+For a **valid main-authored edit**, the result states the digest of counts,
+size and pinned rules whatever the size — a fact, never a finding — and the edit
 commits whole: no truncation and no generation merely to
 shrink it. Past the ceiling it is not admitted, with the overshoot, how much to
 cut — at least that much, more rather than less — its heaviest sections, at
@@ -752,7 +766,11 @@ state generated in its place, where section advice would be stale — and the
 compactor regenerates once, its repair prompt naming the same sections with the
 rules kept whole and no re-send clause: a second failure there is accepted over
 the ceiling. Past three quarters of the ceiling, every size named to the
-model — the digest and the size finding — names the headroom too. For **compactor
+model — the digest and the cut's note — names the headroom too, and the cut's
+note, for either author, the heaviest sections — the refusal's `heaviest:` line,
+levers included — so the next edit's author can aim a cut before it overshoots;
+a generated state that stands over the ceiling carries the cut clause there as
+well. For **compactor
 generation**, when neither attempt stands the valid candidates are ranked — in
 budget and in English before one that is not, then the one that
 dropped the fewest lost rules, then the shortest — and the best commits, with a
@@ -768,8 +786,9 @@ the record carries it as `generator`. `build` names the nextdcp build that
 wrote the record, and the record carries it too, since `ocq state` reads
 records and a row's metadata dies with its row; `version` is the record format,
 not the build. A record without `build` predates 0.35.0. The record also carries `note`, what the
-cut itself found — a compactor-written state past its target (a main-authored
-edit already heard its size at staging), entries dropped at the cut, what the cut
+cut itself found — the state's size, its distance to the ceiling and its
+heaviest sections once past three quarters of it, whichever author wrote it,
+entries dropped at the cut, what the cut
 did to the objective and the lanes and the lane boundary it left (section 4), a
 staged edit left unused, a note reduced. The summary ends with it (`Last cut: …`), so
 the next model hears what a warning row never tells it, and a re-render from the

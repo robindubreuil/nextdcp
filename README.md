@@ -222,9 +222,9 @@ session; a session without one has `none`. The newest six builds are
 shown, the rest as `older`, unless `--all`. Rows a forked session repeats
 are folded, so a count is of the calls made, not the copies; `--limit` is
 refused, since every row is counted. The reasons table is the one to read
-first: `note: state above target`, a refusal's head, a failed call's error
-type and the fields an invalid-argument error names, or what a dropped
-entry was dropped for — each reason once per call.
+first: `note: state above target` (builds before 0.43.0), a refusal's head, a
+failed call's error type and the fields an invalid-argument error names, or what
+a dropped entry was dropped for — each reason once per call.
 
 `--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
 present: the first N of a listing ranked newest or largest first (`sessions`,
@@ -547,10 +547,10 @@ checkpoint_now({
   then its note reduced to its episode name and the fields it sent kept and named
   — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
-  entire merged state is measured: under ~1k tokens, without history or detail
-  that files or `recall` restore, is the target; above it the result asks for
-  reference detail to move into a file; above `memory.budget` (default 2k) the edit
-  is **not admitted**, and the refusal names the overshoot and where to cut —
+  entire merged state is measured, and no size under `memory.budget` (default 2k)
+  is a finding: the result states it and the edit commits whole. Above the budget
+  the edit is **not admitted**, and the refusal names the overshoot and where to
+  cut —
   `above the 2000 ceiling by ~160: cut at least ~160, more rather than less;
   heaviest: state ~900 (31 items),
   constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather
@@ -615,8 +615,11 @@ plan's own word in parentheses after each (`(active)`), so nothing is to be
 done under that name until a plan names it again. `recall id=catalog objective
 E<n>` opens one objective's episodes, `catalog E<n>` one note, `catalog all` every
 note. A cut that found something ends its summary
-with **`Last cut: …`**: a compactor-written state past its target (a main-authored
-edit already heard its size at staging), entries dropped at the cut (an unproven
+with **`Last cut: …`**: a state past three quarters of the ceiling, whichever
+author wrote it — its distance to the ceiling and its heaviest sections, as the
+refusal names them (`The working state is ~1873 tokens, ~127 under the 2000
+ceiling; heaviest: …`, and the cut clause when a generated state stands over the
+ceiling) — entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did
 to the objective and the lanes (`Objective reworded — was: "…"`, open lanes that
 left the plan, a lane marked done without evidence) and the lane boundary it left
@@ -847,7 +850,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
-| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; above the ~1000 target it commits whole, noted in the tool result without regeneration, and past three quarters of the ceiling every size named to the model carries the headroom. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; under it the edit commits whole at any size, its size stated in the tool result as a fact and never a finding, without regeneration; past three quarters of the ceiling every size named to the model carries the headroom, and the cut's note names the heaviest sections too. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless, and so is a failed step that leaves scheduled work undone — a staged cut not applied, a crossing not repaid, a deferred compaction not resumed, a continuation notice not delivered. Each says what is undone and what the next build or prompt does instead; a deleted session's cancelled work is not reported. |
 
 If the model's window is unavailable, the plugin does not guess it: the
@@ -1033,8 +1036,8 @@ and backups accordingly.
   Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
 - The memory budget is checked against the entire rendered state. A main edit
-  above the ~1000 target commits whole, noted once in the tool result, with no
-  generation; one above the budget is not admitted, its refusal naming the repair,
+  commits whole at any size under it, its size stated once in the tool result,
+  with no generation; one above the budget is not admitted, its refusal naming the repair,
   and a staged edit that outgrows the budget by its cut is refused with the
   overshoot alone, and regenerated.
   When generation is required, the plugin gets at most two attempts; unsupported-input checks

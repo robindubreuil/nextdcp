@@ -26,6 +26,7 @@ export const TEXT = {
   next: " Continue with your next tool call:",
   dropped: " Dropped from the edit: ",
   archiveLong: " Archive note: ",
+  /** Printed by builds before 0.43.0: a result no longer advises on size, the cut's note does. */
   overTarget: " Above the ~",
 } as const
 

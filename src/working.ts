@@ -395,16 +395,24 @@ const rulesLine = (section: Section, replace: boolean, pairs: readonly (readonly
   `constraints ~${section.size} (${section.holds}` + (replace
     ? ` — omitting the kept ones shrinks nothing${pairs.length ? `; gather near-duplicates with replaces (${pairs.map(([one, other]) => `"${one}" ≈ "${other}"`).join("; ")})` : ""}; retire only what the user withdrew, quoting their words`
     : ", kept whole") + ")"
-/** What to cut, for the author of a state over the ceiling: at least the
- *  overshoot, out of the heaviest sections, and more rather than less — the
- *  tool's count is exact and the author's is not. Nothing when no section
- *  is heavy. */
-export const sectionAdvice = (size: number, budget: number, sections: readonly Section[], replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
+/** The heaviest sections on one line — `heaviest: …` — or nothing when no
+ *  section is heavy: the same list for a refusal and for a cut's note. */
+export const weightsLine = (sections: readonly Section[], budget: number, replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
   const heavy = heavySections(sections, budget)
   if (!heavy.length) return ""
   const line = (section: Section) => section.name === "constraints" ? rulesLine(section, replace, pairs)
     : `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
-  return `cut at least ~${size - budget}, more rather than less; heaviest: ` + heavy.map(line).join(", ")
+  return `heaviest: ${heavy.map(line).join(", ")}`
+}
+/** What to cut, for the author of a state over the ceiling: at least the
+ *  overshoot, and more rather than less — the tool's count is exact and the
+ *  author's is not. */
+export const cutClause = (size: number, budget: number): string => `cut at least ~${size - budget}, more rather than less`
+/** The overshoot and the heaviest sections it comes out of. Nothing when no
+ *  section is heavy. */
+export const sectionAdvice = (size: number, budget: number, sections: readonly Section[], replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
+  const weights = weightsLine(sections, budget, replace, pairs)
+  return weights ? `${cutClause(size, budget)}; ${weights}` : ""
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
