@@ -1,6 +1,6 @@
 # nextdcp — design
 
-Current architecture for **0.34**, targeting OpenCode V2 **2.3.2+**. The README
+Current architecture for **0.35**, targeting OpenCode V2 **2.3.2+**. The README
 documents installation and options. `GATE-PLAN.md` and `PLAN-0.10.md` are historical
 proposals, not the current contract.
 
@@ -845,11 +845,14 @@ capacity check.
   sends one synthetic follow-up notice — labeled automated, never a user's words
   and never a user row, so it neither adds nor retires a constraint — and the
   runner continues; the next tool call lands the cut as above. Once per staged
-  boundary, at most twice per execution. New input, a question in the reply, a
-  `question` call, background work (its own notice wakes the session again), a
-  subagent reporting to its parent, or a hold re-staged, applied or consumed
-  while the rows were read rules it out. A failed or interrupted round applies it
-  as continued work. An open gate is only
+  boundary, at most twice per execution: two hooks of one boundary send one
+  notice, since the first to finish its read resumes it and the other finds it
+  resumed. A notice the host refused delivered nothing, so it spends no attempt:
+  the boundary may be continued at a later idle, and the miss is warned. New
+  input, a question in the reply, a `question` call, background work (its own
+  notice wakes the session again), a subagent reporting to its parent, or a hold
+  re-staged, applied or consumed while the rows were read rules it out. A failed
+  or interrupted round applies it as continued work. An open gate is only
   a schedule: the call answers it, staging the edit normally and clearing the
   gate. No once-per-round restriction; a completed cut moves the boundary,
   permitting another edit. Pending, duplicate-boundary and cooldown safeguards
@@ -865,8 +868,14 @@ Gate, explicit-budget spike, manual-checkpoint, and capacity counts are telemetr
 inputs; reminders are visible only as the last in-memory decision. Model-window lookups are cached per provider/model.
 
 Admission returns an explicit `requested`, `already-pending`, `not-admitted`, or
-`failed` outcome. Concurrent callers share the admission result, including a
-failure; guards, cooldowns and duplicate attempts are not successful new requests.
+`failed` outcome and resolves it for a refused request too. Concurrent callers
+share the admission result, including a failure; guards, cooldowns and duplicate
+attempts are not successful new requests. A round end, idle pass or prompt hook
+whose step fails with scheduled work undone warns whatever the debug flag: what is
+undone, and what follows — a staged cut stays staged, the next build re-measures
+a crossing it did not repay, a prompt is admitted unchanged, a marker not saved
+admits the next prompt without a cut. The one silent case is a deleted or
+disposed session, whose cancelled work was wanted gone.
 Only accepted early requests count. A refused/failed edit is not staged for a
 future cut. No tool waits for the cut that needs its own step to finish.
 Host outcome events, not saved/prepared handoffs, establish completion separately.
@@ -1091,8 +1100,20 @@ time under its own 160-million-character ceiling, which holds the largest real o
 (145 M). A mutation outdates an entry instead of dropping it: the next build carries
 its documents over by id and renders only what is new or has changed episode, so a cut
 costs one episode rather than the archive, and queries arriving during a build
-share it. Lexing a document is cached with it, so repeat queries never re-tokenize
-the corpus.
+share it. Lexing a document is cached with it, keyed by the document object, so
+repeat queries never re-tokenize the corpus; a document therefore carries every
+field it will have before anything lexes it — a thinking document names its
+episode when it is built, where a copy made afterwards re-lexed each one on the
+first query (about 1.7 s of a cold query on the largest real archive). The lexer
+walks an ASCII run by character code and lowercases it only when it holds a
+capital, handing any other character to a Unicode expression: the words are
+identical on every document of that archive and on 69,342 seeded random strings,
+at 54–59 % of the time on the interleaved cold layers (CJK-dense text pays about
+4 % more). One indexed pass over a page gathers term counts together with the
+positions where a phrase or an identifier opens, by a role map per word (an
+identifier longer than the 1024-unit word bound opens a literal without being a
+term): 676 → 560 ms of warm search at the full layer and 164 → 137 ms at the
+conversation layer, same hits.
 Graduated-note caches additionally check the project's durable revision.
 
 ## Forks, lifecycle, and privacy

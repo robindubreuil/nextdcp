@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, incidentalOf, LAYERS, MAX_SEARCH_HITS, paginate, parseTarget, POINTER_LINES, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, paginate, parseTarget, POINTER_LINES, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatCatalog } from "../src/catalog.ts"
 import { recencyBoost } from "../src/time.ts"
 
@@ -174,6 +174,78 @@ test("search is Unicode-normalized and snippets do not split surrogate pairs", (
   assert.match(hit.snippet, /needle/)
   assert.ok(hit.snippet.startsWith("…") && hit.snippet.endsWith("…"))
   assert.ok(hit.snippet.isWellFormed())
+})
+
+// The regex lexer `words` replaced in 0.35.2, verbatim: the reference of the differential test below.
+const referenceWords = (text) => {
+  const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+  const found = []
+  let start = -1, end = -1
+  const flush = () => {
+    if (start < 0) return
+    const run = text.slice(start, end)
+    if (!cjk.test(run)) { found.push({ text: run.normalize("NFKC").toLowerCase(), index: start, end }); return }
+    const chars = Array.from(run)
+    let index = start, latin = "", from = index
+    for (let at = 0; at < chars.length; at++) {
+      const char = chars[at]
+      if (cjk.test(char)) {
+        if (latin) { found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index }); latin = "" }
+        found.push({ text: char.normalize("NFKC"), index, end: index + char.length })
+        if (chars[at + 1] && cjk.test(chars[at + 1])) found.push({ text: (char + chars[at + 1]).normalize("NFKC"), index, end: index + char.length + chars[at + 1].length })
+      } else { if (!latin) from = index; latin += char }
+      index += char.length
+    }
+    if (latin) found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index })
+  }
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_]{1,1024}/gu)) {
+    // A greedy match leaves no character of the class behind: only the bound makes two matches adjacent.
+    if (match.index !== end) { flush(); start = match.index }
+    end = match.index + match[0].length
+  }
+  flush()
+  return found
+}
+
+test("a word after a lone surrogate is read: the scan steps one unit, two only before a low surrogate", () => {
+  assert.deepEqual(words("\ud800foo"), [{ text: "foo", index: 1, end: 4 }])
+  assert.deepEqual(words("\udc00foo"), [{ text: "foo", index: 1, end: 4 }])
+  assert.deepEqual(words("\ud801\udc00foo"), [{ text: "\ud801\udc28foo", index: 0, end: 5 }], "an astral letter joins the run it precedes, lowercased")
+  assert.deepEqual(words("x\ud800\udc00y"), [{ text: "x\ud800\udc00y", index: 0, end: 4 }], "so does an emoji inside one")
+})
+
+test("the scanning lexer reads exactly what the regex lexer it replaced read, on well-formed and ill-formed text alike", () => {
+  let seed = 0x9e3779b9
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  const pick = (pool) => pool[Math.floor(rnd() * pool.length)]
+  const pools = {
+    ascii: "abcXYZ019_- ",
+    punct: "\"\u201c\u201d.,:/#\\|'()[]{}\u2014\u2013\u2192\u2713\u2502\u251c\u2514\u2022\u00b7\u2026\u00a0\u200d\ufeff",
+    controls: "\u0000\u0001\u0008\u0009\u000a\u000d\u001f\u007f\u0085\u2028\u2029",
+    cjk: "\u65e5\u672c\u8a9e\u6f22\u5b57\ud55c\uad6d\uc5b4\uac00\ud7a3\u3072\u3089\u304c\u306a\u30ab\u30bf\u30ab\u30ca\u304c\u30f6\u30fc\u3006\u30f1\ud840\udc00\ud870\udc00",
+    marks: "\u0301\u0308\u20dd\u1ab0\u0345\ufe20",
+    fullwidth: "\uff21\uff41\uff11\uff19\uff3f\uff03\uff25\uff76\uff9e\ufb01\u2160\u2460\u337f\u00b5\u00a8\u00b4\u00b8\u2126\u212a",
+    letters: "\u00e9\u00c9\u00df\u0130\u0131\u03a9\u03c9\u0416\u044e\u0634\u0663\u0664\u0665\u2168\u00bd\u217b\ud800\udc00\ud800\udc28\ud801\udc00",
+    lone: "\ud800\udbff\udc00\udfff",
+  }
+  const names = Object.keys(pools)
+  const gen = (count, keys) => Array.from({ length: count }, () => pick(keys.flatMap((key) => [...pools[key]]))).join("")
+  const cases = []
+  for (let i = 0; i < 6_000; i++) cases.push(gen(1 + Math.floor(rnd() * 40), rnd() < 0.5 ? names : names.filter(() => rnd() < 0.6)))
+  for (const text of cases.filter(() => rnd() < 0.15)) cases.push(text.replace("a", "\ud800"))
+  // Runs at and past the 1024 bound, in every script class and on both sides of a bound piece.
+  for (const n of [1022, 1023, 1024, 1025, 1026, 2047, 2048, 2049, 2050]) {
+    cases.push("a".repeat(n), "a".repeat(n) + "b", "b" + "a".repeat(n), "a".repeat(n) + "\u0301" + "c", "\u00e9" + "a".repeat(n), "a".repeat(n) + "\u00e9", "a".repeat(n) + "\u2014" + "a".repeat(n))
+    cases.push("\u65e5".repeat(n), "\u65e5".repeat(n) + "\u672c", "\ud840\udc00".repeat(n), "\ud840\udc00".repeat(n) + "a", "a" + "\ud840\udc00".repeat(n), "\u00e9".repeat(n), "\u0301".repeat(n))
+    cases.push(("ab\u65e5\ud840\udc00").repeat(Math.ceil(n / 2)), ("x".repeat(1023) + "\u00e9").repeat(3), ("\u00e9" + "x".repeat(1023)).repeat(3), "x".repeat(1023) + "\ud800" + "x".repeat(5), "x".repeat(1023) + "\ud800\udc00x")
+    cases.push("a".repeat(n) + "\ud800\udc00".repeat(3) + "a".repeat(n), "\ud800\udc00".repeat(300) + "a".repeat(n), "a".repeat(1020) + "\ud800\udc00".repeat(5) + "a".repeat(5))
+  }
+  for (const unit of [...pools.lone, ...pools.controls]) for (const k of [1, 1023, 1024, 1025]) cases.push("x".repeat(k - 1) + unit + "y".repeat(3) + unit + "\u65e5" + unit)
+  const high = "\ud800", low = "\udc00"
+  cases.push(high + "a", high + "\u00e9", high + "\u65e5", high + "ab", "x" + high + "y", high + "\ud801\udc00", high + "_", high + "0", high + "\u0301", low + "a", high + low + "a", high + " ", high, high + high + "a", "a" + high + "b", "\u0301" + high + "z")
+  const shape = (lexed) => lexed.map((word) => [word.text, word.index, word.end])
+  const first = cases.findIndex((text) => JSON.stringify(shape(words(text))) !== JSON.stringify(shape(referenceWords(text))))
+  assert.equal(first, -1, `first difference on ${JSON.stringify(cases[first])}`)
 })
 
 test("snippets cut on word boundaries and never open or close on a word fragment", () => {
@@ -819,6 +891,20 @@ test("quoted subphrases and normalized Unicode identifiers retain original snipp
   assert.match(hit.snippet, /CAFE\u0301 report/)
   assert.ok(hit.snippet.isWellFormed())
   assert.ok(paginate(exact, hit.page).content.includes("src/cafe\u0301.ts"))
+})
+
+test("a literal opens on a word that carries no term, and on one that carries several roles", () => {
+  // A word run of any length is one word, but an identifier is capped at 1024 characters: the query's
+  // one term is "7" × 1025 and its identifier "7" × 1024 opens on a word no term names. A page whose
+  // only term were scattered would still be located by that identifier alone.
+  const page = "7".repeat(1024) + " tail " + "7".repeat(1025)
+  const [hit] = search("7".repeat(1025), [{ id: "E1", text: page }])
+  assert.deepEqual(hit.identifiers, ["7".repeat(1024)], "the identifier is found on the page that holds it")
+  assert.deepEqual(search("7".repeat(1025), [{ id: "E2", text: "7".repeat(1024) + " tail" }])[0]?.identifiers, undefined, "and named nowhere it is absent")
+  // A phrase's first word carries a term and opens the phrase: one word, both roles.
+  const quoted = search('"def ghi" abc', [{ id: "scattered", text: "abc ghi def ".repeat(60) }, { id: "phrase", text: "abc def ghi" }])
+  assert.equal(quoted[0].id, "phrase", "the phrase ranks first")
+  assert.ok(quoted.some((found) => found.id === "scattered"), "the broader lexical match is not hidden")
 })
 
 test("phrase preference never bridges a recall echo and centers a genuine later phrase", () => {

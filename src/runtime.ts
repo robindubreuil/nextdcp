@@ -244,6 +244,12 @@ export function createController(context: Plugin.Context) {
   const log = (where: string, error: unknown) => {
     if (debug) warn(where, error)
   }
+  /** A failed step that leaves work undone is said whatever the debug flag: the message
+   *  names what is undone and what follows. A deleted or disposed session is the one
+   *  silent case: its work was cancelled on purpose. */
+  const dropped = (sessionID: string, what: string, error?: unknown) => {
+    if (!lifecycle.signal(sessionID).aborted) warn(`${what} (session ${sessionID})`, error)
+  }
   // Fire-and-forget gate telemetry: counted, logged when debugging, never load-bearing.
   const gateStat = (sessionID: string, field: keyof GateStats) => {
     void storeFor(sessionID).countGate(field).then((stats) => {
@@ -1001,7 +1007,9 @@ export function createController(context: Plugin.Context) {
   const repayGate = async (sessionID: SessionID, gate: Gate, after: string | undefined) => {
     gateStat(sessionID, "repaid")
     if (after === undefined) {
-      void requestCompact(sessionID, gate.checkpoint, gate.growth, "The round ended before its budget gate could close.")
+      void requestCompact(sessionID, gate.checkpoint, gate.growth, "The round ended before its budget gate could close.").then((result) => {
+        if (result.status === "failed" || result.status === "not-admitted") dropped(sessionID, "an open gate's crossing was not repaid; the next build re-measures the conversation", result.reason)
+      })
       return
     }
     await storeFor(sessionID).saveDeferredCompaction({ checkpoint: gate.checkpoint, after, tokens: gate.growth, threshold: 0 })
@@ -1027,14 +1035,15 @@ export function createController(context: Plugin.Context) {
         const start = checkpoint === null ? 0 : live.findIndex((row) => row.id === checkpoint) + 1
         applyStaged(sessionID, hold, checkpoint, durableTokens(live.slice(start)) * usageScale(live),
           "A staged checkpoint closed a failed or interrupted round; applying it at its staged boundary.")
-      } catch (error) { log("round end", error) }
+      } catch (error) { dropped(sessionID, "round end: a staged checkpoint was not applied; it stays staged for the next tool call or round end", error) }
     }
     if (gate && !deferral?.approved) {
       let after: string | undefined
       if (idleOption !== Infinity) try {
         after = (await rows()).at(-1)?.id
       } catch (error) { log("round end", error) }
-      await repayGate(sessionID, gate, after)
+      try { await repayGate(sessionID, gate, after) }
+      catch (error) { dropped(sessionID, "round end: an open gate's crossing was not queued for the next prompt; the next build re-measures the conversation", error) }
     }
   }
   /** Strip the legacy whole rows of one session from where its last pass stopped, within
@@ -1085,6 +1094,8 @@ export function createController(context: Plugin.Context) {
   const onIdle = async (sessionID: SessionID) => {
     const finished = sessions.get(sessionID)
     if (finished) finished.resumes = 0
+    // What the pass leaves undone when a step fails, and what follows: each await names its own.
+    let undone = "idle: the session could not be read; an open gate or a staged cut waits for the next build, tool call or round end"
     try {
       const [info, rows] = await Promise.all([
         sessionInfo(sessionID), ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) }),
@@ -1108,7 +1119,10 @@ export function createController(context: Plugin.Context) {
       const gate = entry?.gate
       if (gate) {
         if (entry) entry.gate = undefined
-        if (!held && gate.checkpoint === activeCheckpoint(rows)) await repayGate(sessionID, gate, scheduled ? rows.at(-1)?.id : undefined)
+        if (!held && gate.checkpoint === activeCheckpoint(rows)) {
+          undone = "idle: an open gate's crossing was not queued for the next prompt; the next build re-measures the conversation"
+          await repayGate(sessionID, gate, scheduled ? rows.at(-1)?.id : undefined)
+        }
       }
       // The round ended with a staged cut: a final reply's round end belongs to next-prompt
       // scheduling. The context stays intact — nothing is evicted — and the cut lands at
@@ -1122,6 +1136,7 @@ export function createController(context: Plugin.Context) {
         const growth = durableTokens(rows.slice(start)) * usageScale(rows)
         if (scheduled && after && growth > 0) {
           // The hold rides with the marker: that cut reuses the staged boundary and its edit.
+          undone = "idle: a staged checkpoint was not queued for the next prompt; it stays staged for the next tool call or round end"
           await storeFor(sessionID).saveDeferredCompaction({ checkpoint, after, tokens: growth, threshold: 0 })
           decide(state(sessionID), "deferred", "A staged checkpoint closed the round; its cut waits for the next prompt, steered by the user's message.")
           return
@@ -1145,13 +1160,14 @@ export function createController(context: Plugin.Context) {
       const after = rows.at(-1)?.id
       if (!held && growth > 0 && measured >= view.threshold && after) {
         // Ending a turn only writes a small, branch-specific marker; no model call.
+        undone = "idle: the idle-threshold marker was not saved; the next prompt is admitted without a cut and the next build re-measures"
         await storeFor(sessionID).saveDeferredCompaction({ checkpoint, after, tokens: measured, threshold: view.threshold })
         decide(state(sessionID), "deferred", view.scope === "retained" ? "Successful-turn retained conversation reached the overdue-checkpoint safeguard; wait for the next prompt." : "Successful-turn growth reached the idle threshold; wait for the next prompt.")
       }
     } catch (error) {
       const entry = sessions.get(sessionID)
       if (entry) entry.deferral = undefined
-      log("idle", error)
+      dropped(sessionID, undone, error)
     }
   }
   /** The idle backstop, run by the host between turns, before the execution
@@ -1171,17 +1187,25 @@ export function createController(context: Plugin.Context) {
     if (background.length || entry.owner?.subagent || (entry.resumes ?? 0) >= RESUME_LIMIT) return
     try {
       const rows = await ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) })
-      // The read yielded: a hold re-staged, applied or consumed meanwhile is not this one.
-      if (sessions.get(sessionID)?.hold !== held || !stoppedAfterCheckpoint(rows, held.boundary)) return
+      // The read yielded: a hold re-staged, applied or consumed meanwhile is not this one, and
+      // a hook that resumed it meanwhile is not this one's to resume again.
+      if (sessions.get(sessionID)?.hold !== held || held.resumed || !stoppedAfterCheckpoint(rows, held.boundary)) return
       held.resumed = true
       entry.resumes = (entry.resumes ?? 0) + 1
-      await ctx.session.synthetic({ sessionID, text: RESUME_NOTICE, metadata: { source: "nextdcp" } })
-    } catch (error) { log("idle hook", error) }
+      try { await ctx.session.synthetic({ sessionID, text: RESUME_NOTICE, metadata: { source: "nextdcp" } }) }
+      catch (error) {
+        // An undelivered notice resumed nothing: this boundary may be continued again.
+        if (sessions.get(sessionID)?.hold === held) held.resumed = false
+        entry.resumes = Math.max(0, (entry.resumes ?? 0) - 1)
+        throw error
+      }
+    } catch (error) { dropped(sessionID, "idle hook: the continuation notice was not delivered; a later idle of this boundary retries it, and the next prompt continues the work", error) }
   }
   const onPrompt = async (event: SessionPrompt) => {
     const entry = sessions.get(event.sessionID)
     if (entry) entry.evidence = undefined
     if (idleOption === Infinity) return
+    const notResumed = (detail: unknown) => dropped(event.sessionID, "prompt: the deferred compaction was not resumed; the prompt is admitted unchanged and the next build re-measures", detail)
     try {
       const deferred = await storeFor(event.sessionID).getDeferredCompaction()
       if (!deferred || deferred.tokens < deferred.threshold) return
@@ -1200,8 +1224,10 @@ export function createController(context: Plugin.Context) {
       // state must keep live; it stays evidence, never a summarized or obeyed row.
       const queued = event.prompt.text.trim().slice(0, 2_000)
       if (queued) state(event.sessionID).hint = queued
-      await requestCompact(event.sessionID, deferred.checkpoint, growth, "A new prompt resumed a matching deferred-compaction marker.")
-    } catch (error) { log("deferred compaction; admitting prompt unchanged", error) }
+      const result = await requestCompact(event.sessionID, deferred.checkpoint, growth, "A new prompt resumed a matching deferred-compaction marker.")
+      // A refused or failed admission resolves rather than throws: the cut the marker owed is as undone.
+      if (result.status === "failed" || result.status === "not-admitted") notResumed(result.reason)
+    } catch (error) { notResumed(error) }
   }
   const onCompactionFinished = (sessionID: string, failed = false) => {
     const entry = state(sessionID)
@@ -1444,8 +1470,8 @@ export function createController(context: Plugin.Context) {
             const oldThinking = prior.get(`${episode.id}\0thinking`)
             if (oldThinking?.thinking && sameIDs(oldThinking.episodes, [episode.id])) built.push(oldThinking)
             else {
-              const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID, rowsByID))
-              if (thinking) built.push({ ...thinking, episodes: [episode.id] })
+              const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID, rowsByID), [episode.id])
+              if (thinking) built.push(thinking)
             }
             const { title, body } = episodeNote(episode.summary)
             // The latest note already rides with the summary: a hit on it would only point back at context in view.

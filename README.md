@@ -531,10 +531,12 @@ its last step a plain reply, ended by accident, so the plugin sends one syntheti
 follow-up notice (never a user's words) and the work continues in the same
 execution — with the first next step, or, with none listed, by opening the next
 lane: its `doneWhen`, then its steps; the next tool call lands the cut. It is sent
-once per staged boundary, at most twice per execution, and never for a question
-asked of the user, background work still running, or a subagent reporting to its
-parent. The notice itself allows ending the turn when the user's input is needed,
-so a lane that waits on the user costs one round at most. A subagent's round end is
+once per staged boundary, at most twice per execution — a second idle pass of the
+same boundary sends none, and one the host refused spends no attempt, so a later
+idle may send it — and never for a question asked of the user, background work
+still running, or a subagent reporting to its parent. The notice itself allows
+ending the turn when the user's input is needed, so a lane that waits on the user
+costs one round at most. A subagent's round end is
 scheduled like any other: its report is already delivered, so nothing is cut
 while it sits idle — only a marker is written, and a session that ends there
 reads no cut; a follow-up to the same session lands it, steered by that
@@ -733,7 +735,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
 | `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the repair; above the ~1000 target it commits whole, noted in the tool result, without regeneration. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
-| `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless. |
+| `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless, and so is a failed step that leaves scheduled work undone — a staged cut not applied, a crossing not repaid, a deferred compaction not resumed, a continuation notice not delivered. Each says what is undone and what the next build or prompt does instead; a deleted session's cancelled work is not reported. |
 
 If the model's window is unavailable, the plugin does not guess it: the
 auto soft trigger and plugin capacity checks are skipped. Explicit soft thresholds

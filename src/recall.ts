@@ -80,13 +80,35 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 // A run is read in pieces of at most 1024 characters, and the pieces of one run stay one
 // word: the engine keeps a backtrack entry per character of a greedy run on its own stack,
 // so an unbounded run of some millions of one character would throw instead of search.
-const words = (text: string): Word[] => {
+/** A run of ASCII letters, digits and underscores, lowercased; undefined for any other
+ *  run. NFKC leaves ASCII unchanged, no ASCII character is CJK, and only A-Z have a case. */
+const asciiWord = (run: string): string | undefined => {
+  let upper = false
+  for (let at = 0; at < run.length; at++) {
+    const code = run.charCodeAt(at)
+    if (code > 0x7f) return undefined
+    if (code >= 0x41 && code <= 0x5a) upper = true
+  }
+  return upper ? run.toLowerCase() : run
+}
+// Word characters are found by a scan, not a regex match: an ASCII letter, digit or
+// underscore is a table lookup, and only a non-ASCII character asks the Unicode classes,
+// at a sticky position. The gain is on ASCII-dense text; CJK-dense text measured 4 % slower.
+const ASCII = new Uint8Array(128)
+for (let code = 48; code < 58; code++) ASCII[code] = 1
+for (let code = 65; code < 91; code++) ASCII[code] = 1
+for (let code = 97; code < 123; code++) ASCII[code] = 1
+ASCII[95] = 1
+const anyWord = /[\p{L}\p{M}\p{N}_]{1,1024}/uy
+/** The lexicon: a document's words with their original offsets. Exported for the
+ *  differential test against the regex lexer it replaced. */
+export const words = (text: string): Word[] => {
   const found: Word[] = []
   let start = -1, end = -1
   const flush = () => {
     if (start < 0) return
     const run = text.slice(start, end)
-    if (!cjk.test(run)) { found.push({ text: run.normalize("NFKC").toLowerCase(), index: start, end }); return }
+    if (!cjk.test(run)) { found.push({ text: asciiWord(run) ?? run.normalize("NFKC").toLowerCase(), index: start, end }); return }
     const chars = Array.from(run)
     let index = start, latin = "", from = index
     for (let at = 0; at < chars.length; at++) {
@@ -100,10 +122,24 @@ const words = (text: string): Word[] => {
     }
     if (latin) found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index })
   }
-  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_]{1,1024}/gu)) {
-    // A greedy match leaves no character of the class behind: only the bound makes two matches adjacent.
-    if (match.index !== end) { flush(); start = match.index }
-    end = match.index + match[0].length
+  const length = text.length
+  let at = 0
+  while (at < length) {
+    const code = text.charCodeAt(at)
+    if (code > 0x7f) {
+      // A non-ASCII character may open or continue a word: the Unicode classes decide.
+      anyWord.lastIndex = at
+      if (anyWord.test(text)) { if (at !== end) { flush(); start = at }; end = anyWord.lastIndex; at = end; continue }
+      // Not a word character. A well-formed pair is stepped over whole; a lone unit is
+      // one character wide, so the word after a lone surrogate is not lost.
+      at += high(code) && low(text.charCodeAt(at + 1)) ? 2 : 1
+    } else if (ASCII[code]) {
+      // Pieces of at most 1024 characters, as with the regex: a longer run stays one word.
+      const from = at
+      while (at < length && at - from < 1024 && ASCII[text.charCodeAt(at)]) at++
+      if (from !== end) { flush(); start = from }
+      end = at
+    } else at++
   }
   flush()
   return found
@@ -220,18 +256,35 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const homes = documents.filter((document) => layer === "thinking" ? document.thinking === true
     : layer === "full" || document.note === true || document.thinking === true || document.layer === layer)
   if (!terms.length || !homes.length) return []
-  const termSet = new Set(terms)
+  // A word's role in the query: 1 carries a term, 2 opens a phrase or an identifier, 3 both.
+  // An opening word need not be a term: an identifier longer than TOKEN's 1024 bound ("7" × 1025
+  // yields the identifier "7" × 1024 beside one merged term) opens where no term does.
+  const roles = new Map<string, number>()
+  for (const term of terms) roles.set(term, 1)
+  for (const start of literalStarts) roles.set(start, (roles.get(start) ?? 0) | 2)
   const corpus = homes.flatMap((document) => {
     const pages = pagesOf(document).map((parsed, index) => ({ id: document.id, page: index + 1, text: document.text,
       parsed, counts: new Map<string, number>(), matched: undefined as Word[] | undefined, weighted: undefined as Word[] | undefined,
+      starts: undefined as Map<string, number[]> | undefined,
       note: !!document.note, thinking: !!document.thinking, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: document.outsideChain, echoes: document.echoes ?? [] }))
-    // The words carrying a query term are gathered as they are counted, in page order: a
-    // draft then needs no second pass over the page, and only a page bearing a term allocates.
-    for (const item of pages) for (const word of item.parsed) if (termSet.has(word.text)) {
-      item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
-      item.matched ??= []
-      item.matched.push(word)
-      if (incidental.size && !incidental.has(word.text)) { item.weighted ??= []; item.weighted.push(word) }
+    // One indexed pass per page counts each term, gathers the words carrying one in page
+    // order, and marks where a phrase or an identifier can open: a draft then needs no
+    // second pass over the page, and only what a page bears allocates.
+    for (const item of pages) for (let at = 0; at < item.parsed.length; at++) {
+      const word = item.parsed[at], role = roles.get(word.text)
+      if (role === undefined) continue
+      if (role & 1) {
+        item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
+        item.matched ??= []
+        item.matched.push(word)
+        if (incidental.size && !incidental.has(word.text)) { item.weighted ??= []; item.weighted.push(word) }
+      }
+      if (role & 2) {
+        const starts = item.starts ?? (item.starts = new Map())
+        const positions = starts.get(word.text)
+        if (positions) positions.push(at)
+        else starts.set(word.text, [at])
+      }
     }
     return pages
   })
@@ -249,14 +302,11 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   const located = new Map<(typeof corpus)[number], { readonly starts: Map<string, number[]>; readonly found: (ReturnType<typeof literalMatch> | undefined)[] }>()
   const bearing = identifiers.map(() => 0)
   const unlocated = { starts: new Map<string, number[]>(), found: identifiers.map(() => undefined) }
+  // Only a page bearing a term is located: a page without one never drafts.
+  const empty = new Map<string, number[]>()
   for (const item of corpus) {
     if (!item.counts.size) continue
-    const starts = new Map<string, number[]>()
-    for (let at = 0; at < item.parsed.length; at++) if (literalStarts.has(item.parsed[at].text)) {
-      const positions = starts.get(item.parsed[at].text)
-      if (positions) positions.push(at)
-      else starts.set(item.parsed[at].text, [at])
-    }
+    const starts = item.starts ?? empty
     const found = identifiers.map((needle) => literalMatch(needle, item.parsed, starts.get(needle.terms[0]) ?? [], item.text, item.echoes))
     found.forEach((match, at) => { if (match) bearing[at]++ })
     located.set(item, { starts, found })
@@ -716,9 +766,11 @@ export function formatTranscript(id: string, rows: readonly { readonly id: strin
 
 /** One episode's thinking as a search document: the exact bytes `layer thinking` fetches,
  *  with only each step's settled tail left to score, so a hit's page is the page a fetch
- *  returns. An episode without reasoning yields no document and joins no corpus. */
-export function thinkingDocument(id: string, rendered: { readonly text: string; readonly echoes?: readonly (readonly [number, number])[] }): SearchDocument | undefined {
-  const document: SearchDocument = { id, text: rendered.text, echoes: rendered.echoes, thinking: true, boost: THINKING_BOOST }
+ *  returns. An episode without reasoning yields no document and joins no corpus. The
+ *  lexicon caches per document object, so `episodes` is bound here: a spread copy pushed
+ *  in its place would be lexed a second time on every rebuild. */
+export function thinkingDocument(id: string, rendered: { readonly text: string; readonly echoes?: readonly (readonly [number, number])[] }, episodes: readonly string[] = [id]): SearchDocument | undefined {
+  const document: SearchDocument = { id, text: rendered.text, echoes: rendered.echoes, thinking: true, boost: THINKING_BOOST, episodes }
   return pagesOf(document).some((page) => page.length) ? document : undefined
 }
 

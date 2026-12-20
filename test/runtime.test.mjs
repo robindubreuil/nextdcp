@@ -261,7 +261,7 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { query: "episcope", episode: "E2", layer: "full" }), /No episode "E2" in the active archive/, "a reverted episode cannot masquerade as an active scope")
 })
 
-test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and ranked by each step's settled tail alone", async () => {
+test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and ranked by each step's settled tail alone", async (t) => {
   const h = harness()
   h.state.handoff.archive = "Title: Thinking task\nthinkingtask archive conclusions"
   // A long step: its settled tail is the last ~1,000 tokens; the exploration before it is echo.
@@ -282,6 +282,11 @@ test("model thinking is fetched by episode at its own layer, labeled by the call
   // A second episode reasons identically: its tail is the same evidence, so it merges as a location.
   const second = await compactRows(h, [completed("c1", cut), user("u2", "second task user words"), step(2, 3), running("c2")])
   h.state.rows = [completed("c2", second)]
+  // The first search builds the index, which lexes each thinking document once; the lexicon
+  // caches per document object, so a search over a copy of one would repeat that work on
+  // every rebuild and every query.
+  const set = WeakMap.prototype.set, lexed = []
+  t.mock.method(WeakMap.prototype, "set", function (key, value) { if (key?.thinking === true) lexed.push(key.id); return set.call(this, key, value) })
   const thinking = await h.controller.recall("s", { id: "E1", layer: "thinking" })
   const header = "recall id=E1 layer thinking (whole output)\nEpisode E1 — Thinking task — model thinking (past reasoning, unverified; not evidence of results)\n\n"
   assert.ok(thinking.startsWith(`${header}[Thinking before read, edit]:\nthinkingtask private reasoning `), "reasoning alone: dialogue, tool output and provider metadata stay in their own layers")
@@ -296,6 +301,7 @@ test("model thinking is fetched by episode at its own layer, labeled by the call
   const hit = "- recall id=E1 layer thinking page 3 (also E2 layer thinking page 3) (model thinking, unverified; not evidence of results): "
   const snippet = "…the layout explore the layout explore the layout explore the layout explore the layout explore the layout explore the layout explore the layout settled on tailword after the read"
   assert.equal(await h.controller.recall("s", { query: "tailword", layer: "thinking" }), `Historical evidence, page 1 of 1 (1 hit)\n${hit}${snippet}`)
+  assert.deepEqual(lexed, ["E1", "E2"], "the first search lexes each thinking document exactly once")
   for (const layer of [undefined, "full"]) {
     assert.match(await h.controller.recall("s", { query: "tailword", ...(layer ? { layer } : {}) }), new RegExp(`^Historical evidence, page 1 of 1 \\(1 hit\\)\\n${hit.replace(/[()]/g, "\\$&")}`), `${layer ?? "default"}: tails rank below equal evidence, never merged with it`)
   }
@@ -311,6 +317,7 @@ test("model thinking is fetched by episode at its own layer, labeled by the call
   assert.match(await h.controller.recall("s", { query: "thinkingtask" }), /Historical evidence, page 1 of 1 \(\d+ hits\)/)
   assert.doesNotMatch(await h.controller.recall("s", { query: "thinkingtask", layer: "full" }), /private reasoning/)
   assert.equal(await h.controller.recall("s", { query: "thinkingtask", layer: "reasoning" }), "layer must be one of: conversation, tools, thinking, full.")
+  assert.deepEqual(lexed, ["E1", "E2"], "no later fetch or search lexes a thinking document again")
 })
 
 test("catalog listings are compact and paged on demand; an entry note fetches whole like any original", async () => {
@@ -2184,18 +2191,142 @@ test("at most two notices an execution: a landed cut does not start the count af
   assert.equal(h.state.synthetic.length, 5, "a new execution after one that failed or was interrupted")
 })
 
-test("a notice the host refuses is logged and never retried; the hook itself does not fail", async (t) => {
+test("a notice the host refuses is reported without the debug flag and retried at the next idle; the hook itself does not fail", async (t) => {
   const warnings = t.mock.method(console, "warn", () => {})
-  const h = harness({ idle: false, budget: false, debug: true })
+  const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
   await publishCheckpoint(h, withNext(h, ["Run the tests"]), true, callAt(1))
   h.state.rows.push(finish("step-final"))
   let attempts = 0
   h.ctx.session.synthetic = async () => { attempts++; throw new Error("synthetic message refused") }
   await idleHook(h)
+  assert.equal(attempts, 1)
+  assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("idle hook: the continuation notice was not delivered") && String(call.arguments[0]).includes("synthetic message refused")), "what is undone, what follows and why are reported")
   await idleHook(h)
-  assert.equal(attempts, 1, "the boundary counts as continued even though its notice was not delivered")
-  assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("idle hook: synthetic message refused")), "the failure is reported")
+  assert.equal(attempts, 2, "an undelivered notice resumed nothing: the boundary is not spent")
+})
+
+test("a failed step that leaves work undone is reported without the debug flag, naming what is undone and what follows; a deleted session's cancelled work is not", async (t) => {
+  const unreadable = (h) => { h.ctx.session.context = async () => { throw new Error("context unreadable") } }
+  const unwritable = (h) => { h.storage.fail = (key) => key.endsWith("/deferred-compaction") }
+  const grown = (options) => { const h = harness(options); h.state.rows = [user("u1", "completed work with enough growth")]; return h }
+  // What the harness reported while run: the warnings, as one text.
+  const reported = async (run) => {
+    const warnings = t.mock.method(console, "warn", () => {})
+    try {
+      await run()
+      return warnings.mock.calls.map((call) => String(call.arguments[0])).join("\n")
+    } finally { warnings.mock.restore() }
+  }
+  await t.test("round end: a staged cut whose read failed stays staged, and the next round end applies it", async () => {
+    const h = harness({ idle: 1 })
+    h.state.rows = [user("u1", "work behind a staged checkpoint")]
+    await publishCheckpoint(h, {}, false)
+    const read = h.ctx.session.context
+    unreadable(h)
+    assert.match(await reported(() => h.controller.onRoundEnded("s")), /round end: a staged checkpoint was not applied; it stays staged for the next tool call or round end \(session s\): context unreadable/)
+    assert.equal(h.state.compact, 0)
+    h.ctx.session.context = read
+    await h.controller.onRoundEnded("s")
+    await setImmediate()
+    assert.equal(h.state.compact, 1, "the hold survived the failed read")
+  })
+  await t.test("round end: an open gate's crossing whose immediate repay was refused is said with its reason", async () => {
+    const h = harness({ idle: false, budget: 40 })
+    h.state.rows = [user("u", "x".repeat(800))]
+    await armGate(h)
+    h.state.failAdmission = true
+    assert.match(await reported(async () => { await h.controller.onRoundEnded("s"); await setImmediate() }),
+      /an open gate's crossing was not repaid; the next build re-measures the conversation \(session s\): Compaction admission failed; no checkpoint was confirmed\./)
+  })
+  await t.test("round end: a gate's failed read repays the crossing at once, so nothing is left undone to report", async () => {
+    const h = harness({ idle: 1, budget: 40 })
+    h.state.rows = [user("u", "x".repeat(800))]
+    await armGate(h)
+    unreadable(h)
+    assert.equal(await reported(async () => { await h.controller.onRoundEnded("s"); await setImmediate() }), "")
+    assert.equal(h.state.compact, 1, "the crossing is repaid by an immediate request")
+  })
+  await t.test("round end: an open gate's crossing whose marker could not be written is said", async () => {
+    const h = harness({ idle: 1, budget: 40 })
+    h.state.rows = [user("u", "x".repeat(800))]
+    await armGate(h)
+    unwritable(h)
+    assert.match(await reported(() => h.controller.onRoundEnded("s")),
+      /round end: an open gate's crossing was not queued for the next prompt; the next build re-measures the conversation \(session s\): injected storage failure/)
+    assert.equal(await h.store.getDeferredCompaction(), undefined)
+  })
+  await t.test("idle: a session that could not be read is said", async () => {
+    const h = harness()
+    h.state.rows = [user("u1", "work")]
+    await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+    unreadable(h)
+    assert.match(await reported(() => h.controller.onIdle("s")),
+      /idle: the session could not be read; an open gate or a staged cut waits for the next build, tool call or round end \(session s\): context unreadable/)
+  })
+  await t.test("idle: an open gate's crossing whose marker could not be written is said", async () => {
+    const h = harness({ idle: 1, budget: 40 })
+    h.state.rows = [user("u", "x".repeat(800))]
+    await armGate(h)
+    unwritable(h)
+    assert.match(await reported(() => h.controller.onIdle("s")),
+      /idle: an open gate's crossing was not queued for the next prompt; the next build re-measures the conversation \(session s\): injected storage failure/)
+  })
+  await t.test("idle: a staged cut whose marker could not be written stays staged, and the next round end applies it", async () => {
+    const h = harness({ idle: 1 })
+    h.state.rows = [user("u1", "finished work behind a staged checkpoint")]
+    await publishCheckpoint(h, {}, false)
+    h.state.rows.push(finish("step-final"))
+    unwritable(h)
+    assert.match(await reported(() => idle(h)),
+      /idle: a staged checkpoint was not queued for the next prompt; it stays staged for the next tool call or round end \(session s\): injected storage failure/)
+    assert.equal(h.state.compact, 0)
+    h.storage.fail = () => false
+    await h.controller.onRoundEnded("s")
+    await setImmediate()
+    assert.equal(h.state.compact, 1, "the hold survived the failed write")
+  })
+  await t.test("idle: an idle-threshold marker that could not be saved is said; the next prompt is admitted without a cut", async () => {
+    const h = grown({ idle: 1 })
+    unwritable(h)
+    assert.match(await reported(() => idle(h)),
+      /idle: the idle-threshold marker was not saved; the next prompt is admitted without a cut and the next build re-measures \(session s\): injected storage failure/)
+    await h.controller.onPrompt(prompt())
+    assert.equal(h.state.compact, 0)
+  })
+  await t.test("prompt: a deferred compaction that was not resumed is said with its reason", async () => {
+    const refused = grown({ idle: 1 })
+    await idle(refused)
+    refused.state.failAdmission = true
+    assert.match(await reported(async () => { await refused.controller.onPrompt(prompt()); await setImmediate() }),
+      /prompt: the deferred compaction was not resumed; the prompt is admitted unchanged and the next build re-measures \(session s\): Compaction admission failed; no checkpoint was confirmed\./)
+    const cooling = grown({ idle: 1 })
+    await idle(cooling)
+    cooling.controller.onCompactionFinished("s", true)
+    assert.match(await reported(async () => { await cooling.controller.onPrompt(prompt()); await setImmediate() }),
+      /prompt: the deferred compaction was not resumed; .*cooling down; retry after three minutes\./)
+    assert.equal(cooling.state.compact, 0)
+  })
+  await t.test("a deleted session's cancelled read is not a failure to report", async () => {
+    const h = harness()
+    h.state.rows = [user("u1", "work")]
+    await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+    h.ctx.session.context = (input, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))))
+    assert.equal(await reported(async () => {
+      const idling = h.controller.onIdle("s")
+      await setImmediate()
+      await h.controller.onDeleted("s")
+      await idling
+    }), "", "deletion cancelled the read on purpose")
+  })
+  await t.test("the idle backstop: two hooks of one stop deliver one notice", async () => {
+    const h = harness({ idle: false, budget: false })
+    h.state.rows = [user("u1", "work that the staged state means to continue")]
+    await publishCheckpoint(h, withNext(h, ["Run the tests"]), true, callAt(1))
+    h.state.rows.push(finish("step-final"))
+    await Promise.all([idleHook(h), idleHook(h)])
+    assert.equal(h.state.synthetic.length, 1, "a hook that resumed the boundary meanwhile is not resumed again")
+  })
 })
 
 test("a failed compaction keeps the hint for its next attempt; committing consumes it", async (t) => {
