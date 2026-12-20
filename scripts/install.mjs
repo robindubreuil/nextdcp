@@ -70,9 +70,9 @@ export async function installConfig(config, uri, now = new Date()) {
  * being installed: symlink it when the release ships a CLI, remove the link
  * when a rollback target predates it. Only symlinks that resolve inside the
  * releases directory are ever touched — anything else at the path (a regular
- * file, a foreign or dangling link) is left strictly alone. Returns the action
- * taken, or null when there is nothing to do (Windows, non-file URIs, foreign
- * targets).
+ * file, a foreign or dangling link) is left strictly alone and said so.
+ * Returns the action taken — `linked`, `removed` or `kept` — or null when
+ * there is nothing to do (Windows, non-file URIs, no link to remove).
  */
 export async function linkBin(uri, env = process.env, platform = process.platform, home = homedir()) {
   if (platform === "win32") return null;
@@ -92,7 +92,7 @@ export async function linkBin(uri, env = process.env, platform = process.platfor
     return null;
   }
   if (status === null) await mkdir(dirname(link), { recursive: true });
-  else if (!managed) return null;
+  else if (!managed) return { action: "kept", path: link };
   else await rm(link);
   await symlink(launcher, link);
   return { action: "linked", path: link };
@@ -112,7 +112,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const old of previous) console.log(`Previous (rollback): ${old}`);
     const linked = await linkBin(uri, process.env);
     if (linked) {
-      console.log(linked.action === "linked" ? `ocq CLI: ${linked.path}` : "ocq CLI: link removed (this release has no CLI)");
+      console.log(linked.action === "linked" ? `ocq CLI: ${linked.path}`
+        : linked.action === "kept" ? `ocq CLI: not linked — ${linked.path} is not this install's own and was left alone`
+        : "ocq CLI: link removed (this release has no CLI)");
       if (linked.action === "linked" && !(process.env.PATH ?? "").split(delimiter).includes(dirname(linked.path))) {
         console.log(`note: ${dirname(linked.path)} is not on PATH yet`);
       }

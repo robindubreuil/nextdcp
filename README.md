@@ -76,7 +76,8 @@ not run nextdcp alongside another context-management plugin (such as
 `ocq` command-line inspector; `install:local` symlinks it into
 `$XDG_BIN_HOME` (or `~/.local/bin`) and removes the link again when rolling
 back to a release without it. It never touches an `ocq` that is not its own
-symlink. **Do not point a live installation at a development checkout**: the
+symlink, and names the path when it finds one — a link into a checkout, say,
+is left pointing there. **Do not point a live installation at a development checkout**: the
 host loads these sources directly, so an edit goes live at the next reload.
 Release, deliberately change the configured package, and verify it in the
 target session. The release script never overwrites an existing release or
@@ -147,9 +148,11 @@ ocq --version
 either; an ambiguous prefix lists the candidates instead of guessing. It is
 optional: inside an OpenCode session (`OPENCODE_SESSION_ID` set) the current
 session is used, so `ocq state` with no argument shows where you stand.
-`sessions` ranks by recency, total stored token columns, or cost, greps
-titles and slugs, and with `--tool NAME` lists only the sessions that called
-that tool, each with a `CALLS` count. `messages` walks one conversation with
+`sessions` ranks by recency, total stored token columns, or cost — sessions
+equal on the sort's key come out by id, so a listing reads the same on every
+run — greps titles and slugs, and with `--tool NAME` lists only the sessions
+that called that tool, each with a `CALLS` count over both storage eras.
+`messages` walks one conversation with
 per-message part counts, first-token and streaming timings, and `EST` —
 nextdcp's chars/4 estimator run over the stored rows, including compaction
 summaries, so the numbers match what live metering would have counted.
@@ -157,7 +160,9 @@ Providers do not store per-message usage in the database, so estimates are
 the honest ceiling available. `calls` lists one session's tool calls in
 order with status, duration, estimated in/out tokens and the call's input,
 filtered in SQL by `--name`, `--status`, `--grep` (over the call's stored
-JSON) and `--seq`. `calls all` sweeps every session's the same way, newest
+JSON) and `--seq`. A name matches whole and as typed, also where the database
+stores it JSON-escaped (a quote or backslash in it). `calls all` sweeps every
+session's the same way, newest
 first, with `SESSION` first and a `session` field in `--json`, which makes
 a question about one tool across the whole database one line — `ocq calls
 all --name checkpoint_now --json` — for two to three seconds over a 5 GB

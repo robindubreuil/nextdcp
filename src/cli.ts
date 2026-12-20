@@ -309,41 +309,86 @@ interface SessionRow {
   tokens_cache_read: unknown; tokens_cache_write: unknown; time_created: unknown; time_updated: unknown; msgs: number
 }
 
+// The id breaks ties, so a listing reads the same whatever order the database
+// happens to find its rows in.
 const ORDERS = {
-  date: "time_updated DESC",
-  tokens: "(IFNULL(tokens_input,0) + IFNULL(tokens_output,0) + IFNULL(tokens_reasoning,0) + IFNULL(tokens_cache_read,0) + IFNULL(tokens_cache_write,0)) DESC",
-  cost: "IFNULL(cost,0) DESC",
+  date: "time_updated DESC, id",
+  tokens: "(IFNULL(tokens_input,0) + IFNULL(tokens_output,0) + IFNULL(tokens_reasoning,0) + IFNULL(tokens_cache_read,0) + IFNULL(tokens_cache_write,0)) DESC, id",
+  cost: "IFNULL(cost,0) DESC, id",
 } as const
 
-// A tool by name across both storage eras, as a condition on session_v2 alias s
-// and as a call count. Each placeholder takes the name's value through bind.
-const TOOL_IN_SESSIONS = (bind: Bind, name: string) => `s.id IN (SELECT session_id FROM session_part WHERE type = 'tool' AND json_extract(data, '$.name') = ${bind(name)})
-    OR s.id IN (SELECT m.session_id FROM session_message m, json_each(m.data, '$.content') j
-                WHERE json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${bind(name)})`
-const TOOL_COUNT = (bind: Bind, name: string) => `(SELECT COUNT(*) FROM session_part p WHERE p.session_id = s.id AND p.type = 'tool' AND json_extract(p.data, '$.name') = ${bind(name)})
-    + (SELECT COUNT(*) FROM session_message m, json_each(m.data, '$.content') j
-       WHERE m.session_id = s.id AND json_extract(j.value, '$.type') = 'tool' AND json_extract(j.value, '$.name') = ${bind(name)})`
+// --- calls, as the database holds them ---------------------------------------------
+
+// Tool calls across both storage eras: session_part rows, and the inline
+// content of assistant rows written before the host split the table. An era
+// names where a call's row lives, which rows are calls, and the columns a call
+// is read by: its session, ordinal, timestamps and payload — and, where the
+// payload sits inside a larger text, that text: a name is first sought in it
+// as a substring, which costs less than parsing the text for the payload. A
+// payload that is a row of its own has no such text: parsing it costs less
+// than scanning it.
+type Era = { from: string; call: string; session: string; ordinal: string; times: string; payload: string; text?: string }
+
+const ERAS: readonly Era[] = [
+  {
+    from: "session_part p JOIN session_message m ON m.id = p.message_id", call: "p.type = 'tool'", session: "p.session_id",
+    ordinal: "p.ordinal", times: "p.time_created, p.time_updated", payload: "p.data",
+  },
+  {
+    from: "session_message m, json_each(m.data, '$.content') j", call: "m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'",
+    session: "m.session_id", ordinal: "j.key", times: "m.time_created, m.time_updated", payload: "j.value", text: "m.data",
+  },
+]
+
+/** One SELECT over every era, each reading the same columns under the same
+ *  conditions; the scope's values are bound once per era. */
+const overEras = (select: (era: Era, index: number) => string, scope: (era: Era) => string) =>
+  ERAS.map((era, index) => `SELECT ${select(era, index)} FROM ${era.from} WHERE ${era.call} AND ${scope(era)}`).join(" UNION ALL ")
+
+/** An era's conditions as its scope: joined in the order they bind their
+ *  values, the ones that come back empty left out; 1 when none is left. */
+const underScope = (era: Era, conditions: readonly ((era: Era) => string)[]) =>
+  conditions.map((condition) => condition(era)).filter((condition) => condition !== "").join(" AND ") || "1"
+
+/** True for every call of one of these names, and false for most other calls
+ *  without parsing them: the text around the payload contains the name. Only
+ *  an era with such a text has the test, and only for names a JSON writer
+ *  leaves as they are — printable ASCII without quote or backslash; any other
+ *  name is left to the exact test alone. Empty when neither applies. */
+function nameWithin(era: Era, bind: Bind, names: readonly string[]): string {
+  const text = era.text
+  if (text === undefined) return ""
+  const plain = names.filter((name) => /^[\x20-\x21\x23-\x5b\x5d-\x7e]+$/.test(name))
+  return plain.length ? `(${plain.map((name) => `instr(${text}, ${bind(name)}) > 0`).join(" OR ")})` : ""
+}
+
+/** The sessions that called a tool, and how often: one pass over the calls of
+ *  every era, grouped by session. */
+const TOOL_HITS = (bind: Bind, name: string) => `(${overEras((era) => `${era.session} AS session_id`,
+  (era) => underScope(era, [(era) => nameWithin(era, bind, [name]), (era) => `json_extract(${era.payload}, '$.name') = ${bind(name)}`]))}) GROUP BY session_id`
 
 function sessionsCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length) fail(`sessions takes no arguments (got ${args.map((a) => `"${a}"`).join(", ")})`)
   const sort = value(options, "sort") ?? "date"
   if (!Object.hasOwn(ORDERS, sort)) fail(`--sort expects date, tokens or cost, got "${sort}"`)
-  // Values follow the order the statement reads them: the select list, then the conditions.
+  // Values follow the order the statement reads them: the table joined, then the conditions.
   const conditions: string[] = [], params: SQLInputValue[] = [], bind = binder(params)
   const tool = value(options, "tool")
-  const callCount = tool === undefined ? "" : `, ${TOOL_COUNT(bind, tool)} AS calls`
+  // A session that never called the tool has no row to join, so it is left out.
+  const from = tool === undefined ? "session_v2 s"
+    : `session_v2 s JOIN (SELECT session_id, COUNT(*) AS calls FROM ${TOOL_HITS(bind, tool)}) h ON h.session_id = s.id`
+  const callCount = tool === undefined ? "" : ", h.calls"
   const grep = value(options, "grep")
   if (grep !== undefined) {
     conditions.push(`(title LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\' OR slug LIKE ${bind(`%${escapeLike(grep)}%`)} ESCAPE '\\')`)
   }
-  if (tool !== undefined) conditions.push(`(${TOOL_IN_SESSIONS(bind, tool)})`)
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""
   const rows = database
     .prepare(`SELECT id, slug, title, directory, cost, tokens_input, tokens_output, tokens_reasoning,
                      tokens_cache_read, tokens_cache_write, time_created, time_updated,
                      (SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id) AS msgs
                      ${callCount}
-              FROM session_v2 s ${where} ORDER BY ${ORDERS[sort as keyof typeof ORDERS]}`)
+              FROM ${from} ${where} ORDER BY ${ORDERS[sort as keyof typeof ORDERS]}`)
     .all(...params) as unknown as (SessionRow & { calls?: number })[]
   const limited = bounded(rows, options, "first")
   const now = Date.now()
@@ -507,28 +552,6 @@ function messagesCommand(args: readonly string[], options: Options, database: Da
 
 // --- calls ----------------------------------------------------------------------
 
-// Tool calls across both storage eras: session_part rows, and the inline
-// content of assistant rows written before the host split the table. An era
-// names where a call's row lives, which rows are calls, and the columns a call
-// is read by: its session, ordinal, timestamps and payload.
-type Era = { from: string; call: string; session: string; ordinal: string; times: string; payload: string }
-
-const ERAS: readonly Era[] = [
-  {
-    from: "session_part p JOIN session_message m ON m.id = p.message_id", call: "p.type = 'tool'", session: "p.session_id",
-    ordinal: "p.ordinal", times: "p.time_created, p.time_updated", payload: "p.data",
-  },
-  {
-    from: "session_message m, json_each(m.data, '$.content') j", call: "m.type = 'assistant' AND json_extract(j.value, '$.type') = 'tool'",
-    session: "m.session_id", ordinal: "j.key", times: "m.time_created, m.time_updated", payload: "j.value",
-  },
-]
-
-/** One SELECT over every era, each reading the same columns under the same
- *  conditions; the scope's values are bound once per era. */
-const overEras = (select: (era: Era, index: number) => string, scope: (era: Era) => string) =>
-  ERAS.map((era, index) => `SELECT ${select(era, index)} FROM ${era.from} WHERE ${era.call} AND ${scope(era)}`).join(" UNION ALL ")
-
 /** The list filters over calls, and the JSON path each reads. */
 const CALL_FILTERS = [["name", "$.name"], ["status", "$.state.status"]] as const
 
@@ -582,6 +605,9 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
   const grep = value(options, "grep")
   if (grep !== undefined) inside.push((era) => `${era.payload} LIKE ${narrow(`%${escapeLike(grep)}%`)} ESCAPE '\\'`)
   if (id !== undefined) inside.push((era) => `${era.session} = ${narrow(id)}`)
+  const names = list(options, "name")
+  // A name is first sought in the text around an inline payload before it is parsed.
+  if (names !== undefined) inside.push((era) => nameWithin(era, narrow, names))
   const filters = CALL_FILTERS.filter(([option]) => list(options, option) !== undefined)
   // The eras are composed first: their values are bound as their text is
   // read, once per era, before the values of the filters wrapped around them.
@@ -590,7 +616,7 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
     // The model is the message's, so both eras read it from the same row.
     "json_extract(m.data, '$.model.id') AS model_id, json_extract(m.data, '$.model.variant') AS model_variant",
     ...filters.map(([column, path]) => `json_extract(${era.payload}, '${path}') AS ${column}`),
-  ].join(", "), (era) => inside.map((condition) => condition(era)).join(" AND ") || "1")
+  ].join(", "), (era) => underScope(era, inside))
   const where: string[] = [], params = [...scoped], bind = binder(params)
   for (const [option] of filters) {
     const entries = list(options, option)!
@@ -1016,7 +1042,7 @@ function stateCommand(args: readonly string[], options: Options, database: Datab
   const entries: StateEntry[] = [...storedRecords(database, id)].map(([session, { records, warnings, updated }]) => {
     const head = latest.get(session) ?? null, chain = chainOf(records, seqs, head)
     return { session, head, chain: chain.length, checkpoints: history ? bounded(chain, options, "last") : chain.slice(-1), warnings, updated }
-  }).sort((a, b) => b.updated - a.updated)
+  }).sort((a, b) => b.updated - a.updated || (a.session < b.session ? -1 : a.session > b.session ? 1 : 0))
   const shown = every ? bounded(entries, options, "first") : entries
   if (options.json === true) {
     console.log(JSON.stringify(shown.map(({ updated: _updated, ...entry }) => entry), null, 2))

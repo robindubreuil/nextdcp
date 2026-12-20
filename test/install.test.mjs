@@ -78,11 +78,11 @@ test("linkBin never touches an ocq it does not own", async (t) => {
   const env = { XDG_DATA_HOME: root, XDG_BIN_HOME: join(root, "bin") }, link = join(root, "bin", "ocq")
   await mkdir(join(root, "bin"))
   await writeFile(link, "user file")
-  assert.equal(await linkBin(pathToFileURL(release).href, env, "linux", root), null, "a regular file is left alone")
+  assert.deepEqual(await linkBin(pathToFileURL(release).href, env, "linux", root), { action: "kept", path: link }, "a regular file is left alone, and said so")
   assert.equal(await readFile(link, "utf8"), "user file")
   await rm(link)
   await symlink(join(root, "nowhere"), link)
-  assert.equal(await linkBin(pathToFileURL(release).href, env, "linux", root), null, "a dangling foreign symlink is left alone")
+  assert.deepEqual(await linkBin(pathToFileURL(release).href, env, "linux", root), { action: "kept", path: link }, "a dangling foreign symlink is left alone")
   assert.equal(await readlink(link), join(root, "nowhere"))
 })
 

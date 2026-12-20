@@ -243,6 +243,41 @@ test("sessions --tool lists the sessions that called a tool, counted across both
   assert.ok(json(db, "sessions").every((row) => !("calls" in row)), "no calls field without --tool")
 })
 
+test("a tool name a JSON writer escapes is found by --name and --tool alike, in both storage eras", async (t) => {
+  const { db: file } = await fixture(t)
+  // Stored escaped, such a name is not a substring of the row as it was typed:
+  // the exact test alone may find it.
+  const { DatabaseSync } = await import("node:sqlite")
+  const db = new DatabaseSync(file)
+  db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_quote001", null, null, "Quoted", "/w", 0, 0, 0, 0, 0, 0, 1000, 9000)
+  const message = db.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
+  const quoted = tool("call_q1", 'qu"oted', { status: "completed" }), slashed = tool("call_q2", "back\\slash", { status: "completed" })
+  message.run("msg_q0", "ses_quote001", "assistant", 0, 8000, 8000, JSON.stringify({ model: { id: "m", providerID: "p" }, content: [] }))
+  db.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run("msg_q0", "ses_quote001", 0, "tool", "call_q1", 8000, 8000, quoted)
+  message.run("msg_q1", "ses_quote001", "assistant", 1, 8500, 8500, JSON.stringify({ model: { id: "m", providerID: "p" }, content: [JSON.parse(slashed)] }))
+  db.close()
+  const calls = (...names) => json(file, "calls", "all", "--name", ...names).map((call) => [call.session, call.seq, call.ordinal])
+  assert.deepEqual(calls('qu"oted'), [["ses_quote001", 0, 0]], "a session_part call")
+  assert.deepEqual(calls("back\\slash"), [["ses_quote001", 1, 0]], "an inline call")
+  assert.deepEqual(calls('qu"oted,back\\slash'), [["ses_quote001", 1, 0], ["ses_quote001", 0, 0]], "a list of escaped names, newest first")
+  assert.deepEqual(json(file, "calls", "ses_quote001", "--name", 'qu"oted').map((call) => [call.seq, call.ordinal]), [[0, 0]], "named in one session")
+  assert.deepEqual(json(file, "sessions", "--tool", 'qu"oted').map((row) => [row.id, row.calls]), [["ses_quote001", 1]])
+  assert.deepEqual(json(file, "sessions", "--tool", "back\\slash").map((row) => [row.id, row.calls]), [["ses_quote001", 1]])
+})
+
+test("sessions breaks ties on the id, so a listing does not depend on the order rows are found in", async (t) => {
+  const { db: file } = await fixture(t)
+  // Inserted after ses_alpha0002 and its equal on every sort, it sorts first.
+  const { DatabaseSync } = await import("node:sqlite")
+  const db = new DatabaseSync(file)
+  db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_alpha0000", null, null, "Alpha elder", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
+  db.close()
+  for (const sort of ["date", "tokens", "cost"]) {
+    const order = json(file, "sessions", "--sort", sort).map((row) => row.id)
+    assert.ok(order.indexOf("ses_alpha0000") < order.indexOf("ses_alpha0002"), `${sort} order breaks ties on the id`)
+  }
+})
+
 test("messages filter, meter and time exactly as the plugin would", async (t) => {
   const { db } = await fixture(t)
   const all = run(db, "messages", "alpha-one", "--all")
