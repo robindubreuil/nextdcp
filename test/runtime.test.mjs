@@ -3273,6 +3273,59 @@ test("event subscription retries after end or error, and stops after cleanup", a
   assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("event subscription")), "stream failures warn without debug mode")
 })
 
+test("a failed handler is not a failed subscription: each failure is named, the stream stays up, and a failed deletion recovers on its own", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {})
+  const h = harness()
+  let subscriptions = 0, wake
+  const queue = []
+  h.ctx.event.subscribe = ({ signal }) => {
+    subscriptions++
+    return (async function* () {
+      while (!signal.aborted) {
+        if (queue.length) yield queue.shift()
+        else await new Promise((resolve) => { wake = resolve; signal.addEventListener("abort", resolve, { once: true }) })
+      }
+    })()
+  }
+  const push = (type, sessionID = "s") => { queue.push({ type, data: { sessionID } }); wake?.() }
+  const cleanup = await setup(h.ctx)
+  await setImmediate()
+  const named = (type) => warnings.mock.calls.filter((call) => call.arguments[0] === `[nextdcp] ${type}`).length
+  // A deletion whose cleanup fails: its tombstone stays, and recovery takes over at once.
+  const scan = h.storage.scan.bind(h.storage)
+  let failing = true
+  h.storage.scan = async (query) => {
+    if (failing && query.prefix === "sessions/s/") { failing = false; throw new Error("deletion scan failed") }
+    return scan(query)
+  }
+  push("session.deleted")
+  await setImmediate()
+  await setImmediate()
+  assert.equal(named("session.deleted"), 1, "the failure is named by its event")
+  assert.equal(h.storage.values.get("deleted/s"), "cleared", "the cleanup retried through its journal without a resubscription")
+  // An ownership read that fails, for another event.
+  const get = h.storage.get.bind(h.storage)
+  let unreadable = true
+  h.storage.get = async (key) => {
+    if (unreadable && key.startsWith("sessions/t/owner")) throw new Error("storage read failed")
+    return get(key)
+  }
+  push("session.execution.succeeded", "t")
+  await setImmediate()
+  await setImmediate()
+  assert.equal(named("session.execution.succeeded"), 1)
+  unreadable = false
+  let dispatched = 0
+  h.ctx.session.context = async () => { dispatched++; return [] }
+  push("session.execution.succeeded", "t")
+  await setImmediate()
+  await setImmediate()
+  assert.equal(dispatched, 1, "an event behind the failed ones still dispatched on the same stream")
+  assert.equal(subscriptions, 1, "which was never rebuilt")
+  assert.ok(!warnings.mock.calls.some((call) => String(call.arguments[0]).includes("event subscription")), "a handler's failure is never reported as the stream's")
+  await cleanup()
+})
+
 test("deletion drains a blocked raw archive write before its final clear and closes reloaded controllers", { timeout: 5_000 }, async (t) => {
   t.mock.method(console, "warn", () => {})
   const h = harness(), entered = deferred(), release = deferred()
@@ -4693,6 +4746,7 @@ test("a session's legacy whole rows are stripped at its own round end, a bounded
     h.storage.writes.length = 0
     const before = sweeps()
     await restarted.onIdle("s")
+    await restarted.settled() // a round end returns once its sweep is queued
     rescans.push([sweeps() - before, h.storage.writes.filter((write) => write.key.startsWith("sessions/s/rows/")).length])
   }
   assert.deepEqual(rescans, [[10, 0], [1, 0], [0, 0]], "a restarted process rescans the whole archive in the same bounded passes, writes nothing, and then stops")
@@ -4740,8 +4794,7 @@ test("a failing sweep page is reported once per session and retried at the next 
   assert.equal(reported("s"), 1, "one notice per session")
   assert.equal(sweeps(), 2, "each round end retries the page from its start")
   assert.match(h.storage.values.get("sessions/s/rows/a"), /"content":\[\{"type":"text"/, "a failed strip leaves the row whole")
-  await h.controller.onIdle("t")
-  await h.controller.onIdle("t")
+  for (let round = 0; round < 2; round++) { await h.controller.onIdle("t"); await h.controller.settled() }
   assert.deepEqual([reported("s"), reported("t")], [1, 1], "another session's failure is reported once on its own, and neither repeats")
   h.storage.fail = () => false
   assert.deepEqual(await idleCosts(h, sweeps, 2), [[1, 1], [0, 0]], "the retry strips, and a converged archive is not scanned again")
@@ -4793,10 +4846,10 @@ test("a fork that lands while the child's sweep is in flight is not overtaken by
   await reached.promise
   await h.controller.onFork("c")
   release.resolve()
-  await inFlight
-  await setImmediate()
+  await Promise.all([inFlight, h.controller.settled()]) // a round end returns once its sweep is queued
   assert.match(h.storage.values.get("sessions/c/rows/a1"), /legacy output/, "the page in hand predates the import, so it reaches none of it")
   await h.controller.onIdle("c")
+  await h.controller.settled()
   assert.equal(sweeps(), 2, "the next round end starts a fresh pass")
   assert.doesNotMatch(h.storage.values.get("sessions/c/rows/a1"), /legacy output/, "which strips the imported whole row")
 })
@@ -4854,4 +4907,66 @@ test("a failed read is not bad data: the sweep stops at that row and returns to 
   assert.match(h.storage.values.get("sessions/s/rows/b"), /"content":\[\{"type":"text"/, "the failure stops the page: the row after it is left for the retry")
   failing = false
   assert.deepEqual(await idleCosts(h, sweeps, 2), [[1, 2], [0, 0]], "the next round end returns to it: both rows strip, and the archive converges")
+})
+
+// A session's first sweep page: read, then held until released.
+const heldPage = (h, prefix) => {
+  const reached = deferred(), release = deferred(), scan = h.storage.scan.bind(h.storage)
+  let once = true
+  h.storage.scan = async (query) => {
+    const page = await scan(query)
+    if (once && query.prefix === prefix && query.limit === 200) { once = false; reached.resolve(); await release.promise }
+    return page
+  }
+  return { reached, release }
+}
+
+test("a sweep runs off the event loop: another session's round end does not wait behind a held page", async () => {
+  const h = harness(), sweeps = sweepScans(h), { reached, release } = heldPage(h, "sessions/t/rows/")
+  const pending = h.controller.onIdle("t")
+  await reached.promise
+  let ended = false
+  const other = h.controller.onIdle("s").then(() => { ended = true })
+  await setImmediate()
+  assert.equal(ended, true, "a round end returns once its sweep is queued, never behind another session's page")
+  release.resolve()
+  await Promise.all([pending, other, h.controller.settled()])
+  assert.equal(sweeps(), 2, "and the queued sweep follows the held one")
+})
+
+test("a session deleted while its sweep is still queued is never scanned: its deletion voids the pass", async () => {
+  const h = harness(), sweeps = sweepScans(h), { reached, release } = heldPage(h, "sessions/t/rows/")
+  plantLegacy(h, legacy("a"))
+  const pending = h.controller.onIdle("t")
+  await reached.promise
+  await h.controller.onIdle("s") // queued behind t's held page
+  await h.controller.onDeleted("s")
+  release.resolve()
+  await Promise.all([pending, h.controller.settled()])
+  assert.equal(sweeps(), 1, "only t's page was read: s's queued pass found its box gone")
+})
+
+test("disposal voids a sweep still queued: it scans nothing, neither during nor after the unload", async () => {
+  const h = harness(), sweeps = sweepScans(h), { reached, release } = heldPage(h, "sessions/t/rows/")
+  plantLegacy(h, legacy("a"))
+  const pending = h.controller.onIdle("t")
+  await reached.promise
+  await h.controller.onIdle("s") // queued behind t's held page
+  const disposed = h.controller.dispose()
+  release.resolve()
+  await Promise.all([pending, disposed])
+  await setImmediate()
+  assert.equal(sweeps(), 1, "only t's page was read: the pass queued for s found the plugin unloaded")
+  assert.match(h.storage.values.get("sessions/s/rows/a"), /"content":\[\{"type":"text"/, "and the whole row is left for the next process to find")
+})
+
+test("an empty page that carries a cursor is not the end of the archive: the sweep follows it in the same round end", async () => {
+  const h = harness(), sweeps = sweepScans(h)
+  plantLegacy(h, legacy("m"))
+  const scan = h.storage.scan.bind(h.storage)
+  let sparse = true
+  h.storage.scan = async (query) => query.prefix === "sessions/s/rows/" && query.limit === 200 && sparse ? (sparse = false, { entries: [], next: "sessions/s/rows/a" }) : scan(query)
+  await idle(h)
+  assert.doesNotMatch(h.storage.values.get("sessions/s/rows/m"), /"content":\[\{"type":"text"/, "the row behind the empty page strips")
+  assert.deepEqual(await idleCosts(h, sweeps, 1), [[0, 0]], "and the archive converges")
 })

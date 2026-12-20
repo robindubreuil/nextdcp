@@ -418,7 +418,9 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     const base = `${root}rows/`
     const page = await storage.scan({ prefix: base, after, limit })
     if (page.next !== undefined && page.next === after) throw new Error("Storage scan did not advance")
-    if (page.entries.length === 0) return null
+    // A page can come back empty with more behind it: a backend that pages past what it hides,
+    // as one that drops expired keys, says so by its cursor. Only a page with neither ends the archive.
+    if (page.entries.length === 0 && page.next === undefined) return null
     let cursor = after, stripped = 0
     for (const [index, entry] of page.entries.entries()) {
       if (!entry.key.startsWith(base)) throw new Error("Invalid storage scan entry")

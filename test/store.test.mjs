@@ -337,6 +337,8 @@ test("a sweep compacts a session's whole rows page by page in key order and repo
   const scan = kv.scan.bind(kv)
   kv.scan = async (query) => ({ entries: [{ key: `${base}a`, value: "{}" }], next: query.after })
   await assert.rejects(store.sweepRows(`${base}a`, 2), /did not advance/)
+  kv.scan = async () => ({ entries: [], next: `${base}m` })
+  assert.deepEqual(await store.sweepRows(undefined, 2), { next: `${base}m`, stripped: 0 }, "an empty page with a cursor has more behind it: the sweep follows it instead of ending the archive")
   kv.scan = async () => ({ entries: [{ key: "sessions/other/rows/x", value: "{}" }] })
   await assert.rejects(store.sweepRows(undefined, 2), /Invalid storage scan entry/)
   kv.scan = scan

@@ -49,13 +49,21 @@ export async function setup(ctx: Plugin.Context) {
         for await (const event of events) {
           if (abort.signal.aborted) break
           backoff = 250 // A delivered event proves the subscription healthy again.
-          const accepted = await controller.acceptsEvent(event.data.sessionID, event.location)
-          if (abort.signal.aborted) break // Ownership lookup may have outlived cleanup.
-          if (!accepted) continue
-          if (event.type === "session.execution.succeeded") await controller.onIdle(event.data.sessionID)
-          else if (event.type === "session.execution.failed" || event.type === "session.execution.interrupted") await controller.onRoundEnded(event.data.sessionID)
-          else if (event.type === "session.deleted") await controller.onDeleted(event.data.sessionID)
-          else await controller.onCompactionFinished(event.data.sessionID, event.type === "session.compaction.failed")
+          try {
+            const accepted = await controller.acceptsEvent(event.data.sessionID, event.location)
+            if (abort.signal.aborted) break // Ownership lookup may have outlived cleanup.
+            if (!accepted) continue
+            if (event.type === "session.execution.succeeded") await controller.onIdle(event.data.sessionID)
+            else if (event.type === "session.execution.failed" || event.type === "session.execution.interrupted") await controller.onRoundEnded(event.data.sessionID)
+            else if (event.type === "session.deleted") await controller.onDeleted(event.data.sessionID)
+            else await controller.onCompactionFinished(event.data.sessionID, event.type === "session.compaction.failed")
+          } catch (error) {
+            // A failed handler is not a failed subscription: this stream stays up and the next
+            // event still dispatches. A deletion that failed left a durable tombstone, so its
+            // cleanup retries on recovery's own backoff instead of on a resubscription.
+            if (!abort.signal.aborted) console.warn(`[nextdcp] ${event.type}`, error)
+            if (event.type === "session.deleted") recover()
+          }
         }
       } catch (error) {
         if (!abort.signal.aborted) console.warn("[nextdcp] event subscription", error)

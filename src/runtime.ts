@@ -165,9 +165,10 @@ const RESUME_LIMIT = 2
  *  it also runs while other sessions' work interleaves at every read, and a row cut short
  *  by it would shrink with the load, to one row per round end where a scan alone costs the
  *  budget. Measured on the largest real archive (13,441 rows) at a live host: a clean page
- *  costs 11–23 ms and no RPC; one that strips costs 216–315 ms for about 180 rows, so it
- *  passes the budget by itself and a round end strips one page. A round end with rows left
- *  to strip runs a third of a second, at most the budget plus one page. */
+ *  costs 11–23 ms and no RPC; one that strips costs 216–315 ms for about 180 rows, usually
+ *  more than the budget by itself, so a round end strips one such page, two only when the
+ *  first ends within the budget, clean pages included. A round end with rows left to strip
+ *  runs 331–417 ms, at most the budget plus one page. */
 const SWEEP_MS = 250
 const SWEEP_PAGES = 10
 const SWEEP_ROWS = 200
@@ -196,6 +197,9 @@ export function createController(context: Plugin.Context) {
   // started from and a re-arm removes that box, so a pass still in flight cannot undo it.
   type Sweep = { cursor: string | null | undefined; warned: boolean }
   const sweeps = new Map<SessionID, Sweep>()
+  // The sweeps of every session run one at a time on this tail, off the event loop: a round
+  // end returns once its sweep is queued, so no other session's event waits behind a page.
+  let sweepTail: Promise<void> = Promise.resolve()
   const transcripts = new Map<string, Transcript>()
   let transcriptChars = 0
   // Search documents are immutable per id: a row and its calls never change what they say
@@ -1037,11 +1041,12 @@ export function createController(context: Plugin.Context) {
    *  the budget of one round end. Reaching the last row records that its archive is compact,
    *  so a converged session costs no lookup per round end until a fork imports rows or the
    *  process restarts, whereupon the next pass rescans the archive to find out: at most ten
-   *  clean pages a round end, about seven round ends for the largest real one. */
-  const sweepLegacy = async (id: SessionID, signal: AbortSignal): Promise<void> => {
-    const sweep: Sweep = sweeps.get(id) ?? { cursor: undefined, warned: false }
+   *  clean pages, about 230 ms, a round end, for about seven round ends of the largest real
+   *  one. A row left whole after that, as only a call that failed to save leaves one, is
+   *  re-saved by no later cut, which saves its own rows alone; it strips at the next rescan
+   *  once that call is archived. */
+  const sweepLegacy = async (id: SessionID, sweep: Sweep, signal: AbortSignal): Promise<void> => {
     if (sweep.cursor === null) return
-    sweeps.set(id, sweep)
     const until = Date.now() + SWEEP_MS // asked between pages only
     let after: string | null | undefined = sweep.cursor
     try {
@@ -1060,6 +1065,22 @@ export function createController(context: Plugin.Context) {
       // The cursor stays before the page that failed, so the next round end returns to it.
       if (!signal.aborted && !sweep.warned) { sweep.warned = true; warn(`legacy row sweep for ${id}`, error) }
     }
+  }
+  /** Queue one pass for a session that just ended a round; a converged archive queues none.
+   *  The pass is entered under the box as it stands now, so a deletion or a completed fork
+   *  import that removes that box before its turn voids it: the re-armed archive is owed a
+   *  pass by its own next round end, never by one queued for an earlier state. Each link
+   *  catches for itself: one failed pass must not void every pass queued after it. */
+  const queueSweep = (id: SessionID) => {
+    if (disposed) return
+    let sweep = sweeps.get(id)
+    if (sweep?.cursor === null) return
+    if (!sweep) sweeps.set(id, sweep = { cursor: undefined, warned: false })
+    const box = sweep
+    sweepTail = sweepTail.then(async () => {
+      if (sweeps.get(id) !== box) return
+      await lifecycle.run(id, (signal) => sweepLegacy(id, box, signal), undefined)
+    }).catch((error) => warn(`legacy row sweep for ${id}`, error))
   }
   const onIdle = async (sessionID: SessionID) => {
     const finished = sessions.get(sessionID)
@@ -1660,12 +1681,14 @@ export function createController(context: Plugin.Context) {
     onPrompt: (event: SessionPrompt) => lifecycle.run(event.sessionID, () => onPrompt(event), undefined),
     onContext: (event: SessionContext) => lifecycle.run(event.sessionID, () => onContext(event), undefined),
     onCompaction: (event: SessionCompaction) => lifecycle.run(event.sessionID, () => exclusive(keyFor(event.sessionID, "cut"), () => onCompaction(event)), undefined),
-    onIdle: (id: SessionID) => lifecycle.run(id, async (signal) => { try { await onIdle(id) } finally { await sweepLegacy(id, signal) } }, undefined),
+    onIdle: (id: SessionID) => lifecycle.run(id, async () => { try { await onIdle(id) } finally { queueSweep(id) } }, undefined),
     onIdleHook: (event: SessionIdle) => lifecycle.run(event.sessionID, () => onIdleHook(event), undefined),
     onRoundEnded: (id: SessionID) => lifecycle.run(id, async () => onRoundEnded(id), undefined),
     onCompactionFinished: (id: string, failed = false) => lifecycle.run(id, async () => onCompactionFinished(id, failed), undefined),
     onDeleted: deleteSession,
     recoverDeleted,
+    /** Resolves once every sweep queued so far has run or been voided. */
+    settled: () => sweepTail,
     onFork: (id: SessionID) => lifecycle.run(id, () => onFork(id), undefined),
     recall: (id: SessionID, input: RecallInput) => lifecycle.run<RecallContent>(id, () => recall(id, input), "Recall unavailable: session archive is closed."),
     checkpointNow: (input: CheckpointInput, tool: ToolContext) => lifecycle.run(tool.sessionID, () => checkpointNow(input, tool), "Not admitted: session archive is closed."),
@@ -1678,6 +1701,8 @@ export function createController(context: Plugin.Context) {
       for (const id of sessions.keys()) clearGuard(id)
       await lifecycle.dispose()
       await Promise.allSettled([...deletions])
+      // A pass in flight aborts with its session; one still queued finds it closed.
+      await sweepTail
       sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear(); sweeps.clear()
     },
   }

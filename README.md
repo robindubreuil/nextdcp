@@ -89,6 +89,16 @@ separate terminal configuration is needed unless terminal plugins were disabled.
 Inspect the project's explicit Location: the server's default directory may differ
 from the terminal's. A local API client can pass `{ location: { directory: projectPath } }`.
 
+**Not loaded?** A session without the plugin has no `recall` or `checkpoint_now` tool, and
+nothing of nextdcp runs to say so. In the terminal the host shows a toast, `Plugin failed:
+<spec>` with `Run /plugins to view details.`, and its status bar reads `1 plugin failed`;
+`/plugins` lists the failure. A server started with `opencode serve` writes a `WARN` line,
+`failed to load plugin` with the configured target, to
+`$XDG_DATA_HOME/opencode/log/opencode.log` (`~/.local/share/opencode/log/opencode.log` by
+default). Repair the entry or the source and reload. A `file:` entry also logs
+`failed to check plugin update` whenever the host loads it: that one is harmless, since
+update checks cover registry and Git packages only.
+
 Add the working rules in `examples/AGENTS.md` to your global
 `~/.config/opencode/AGENTS.md` or a project's `AGENTS.md`: they have the model
 state conclusions visibly at decision points, apply ready edits before a
