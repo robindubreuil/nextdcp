@@ -385,7 +385,11 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
    *  one of its calls holds that same output under `calls/`. `raw` is the row as scanned.
    *  Strip-only: a missing, conflicting or unreadable call keeps the row whole, as it kept
    *  it whole when archived. Bad data never throws and never writes; only a storage failure
-   *  does, so that a sweep stops at the row and returns to it. */
+   *  does, so that a sweep stops at the row and returns to it. A scanned value that is not
+   *  text is bad data by that rule, not a failed read: the host hands back the stored record
+   *  as written — every row of the largest real archive is a JSON string literal — so a read
+   *  that fails throws and never yields another type, and stopping there would hold a whole
+   *  session's sweep behind one hand-edited row. */
   const compactRow = async (id: string, raw: unknown): Promise<"stripped" | "clean" | "kept"> => exclusive(key("rows", id), async () => {
     let row: Row
     try {
@@ -406,10 +410,11 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     return "stripped"
   })
   /** Compact one page of this session's rows in key order, from after `after`. Null once
-   *  nothing follows `after`. `stop` is asked before every row but the first, so a page
+   *  nothing follows `after`. `aborted` is asked before every row but the first, so a page
    *  always advances: cut short, it reports the last key reached; complete, the first key
-   *  beyond the page, or none once nothing follows. */
-  const sweepRows = async (after: string | undefined, limit: number, stop?: () => boolean): Promise<{ next?: string; stripped: number } | null> => {
+   *  beyond the page, or none once nothing follows. It carries no clock: a page begun is a
+   *  page finished, whatever else the machine does meanwhile. */
+  const sweepRows = async (after: string | undefined, limit: number, aborted?: () => boolean): Promise<{ next?: string; stripped: number } | null> => {
     const base = `${root}rows/`
     const page = await storage.scan({ prefix: base, after, limit })
     if (page.next !== undefined && page.next === after) throw new Error("Storage scan did not advance")
@@ -417,7 +422,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     let cursor = after, stripped = 0
     for (const [index, entry] of page.entries.entries()) {
       if (!entry.key.startsWith(base)) throw new Error("Invalid storage scan entry")
-      if (index && stop?.()) return { next: cursor, stripped }
+      if (index && aborted?.()) return { next: cursor, stripped }
       cursor = entry.key
       let id: string
       try { id = decodeURIComponent(entry.key.slice(base.length)) } catch { continue } // a key this plugin never wrote

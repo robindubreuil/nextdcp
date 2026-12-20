@@ -890,10 +890,11 @@ and backups accordingly.
   the first archived original. A completed tool output is stored once, under
   its call; a call that could not be saved leaves its row the only copy.
   An archive written before 0.35 keeps those copies in its older rows until
-  each session's own round end strips them, within a quarter second and ten
-  pages of 200 rows per round end, and with one warning per session should a
-  page fail or a read falter; a fork's import re-arms the sweep for the rows
-  it adds, and each process start rescans a session once before it settles.
+  each session's own round end strips them, at most ten pages of 200 rows per
+  round end and no page started once a quarter second has passed; a failed
+  page or a faltered read is warned once per stall; a fork's import re-arms
+  the sweep for the rows it adds, and each process start rescans a session
+  once before it settles.
   Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
 - The memory budget is checked against the entire rendered state. A main edit

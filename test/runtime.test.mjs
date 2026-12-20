@@ -4801,15 +4801,44 @@ test("a fork that lands while the child's sweep is in flight is not overtaken by
   assert.doesNotMatch(h.storage.values.get("sessions/c/rows/a1"), /legacy output/, "which strips the imported whole row")
 })
 
-test("a round end gives its sweep a quarter of a second: the row in hand finishes, and the next round end resumes exactly there", async (t) => {
+test("a round end gives its sweep a quarter of a second between its pages: a page once begun always finishes, and none starts after the budget", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000 })
-  const h = harness(), sweeps = sweepScans(h), ids = ["a", "b", "c", "d", "e", "f"]
-  for (const id of ids) plantLegacy(h, legacy(id))
+  const planted = (count, cost) => {
+    const h = harness(), sweeps = sweepScans(h)
+    for (let index = 0; index < count; index++) plantLegacy(h, legacy(`old/${String(index).padStart(4, "0")}`))
+    const set = h.storage.set.bind(h.storage)
+    h.storage.set = async (key, value) => { await set(key, value); if (key.startsWith("sessions/s/rows/")) t.mock.timers.tick(cost) } // a strip costs `cost` ms here
+    return { h, sweeps }
+  }
+  const anyWhole = (h) => [...h.storage.values.entries()].filter(([key]) => key.startsWith("sessions/s/rows/")).some(([, value]) => /"content":\[\{"type":"text"/.test(value))
+  const slow = planted(250, 5) // the budget runs out a quarter into the first page
+  assert.deepEqual(await idleCosts(slow.h, slow.sweeps, 3), [[1, 200], [1, 50], [0, 0]], "the clock is not asked within a page: all 200 rows strip although it ran out, no second page starts, and the next round end resumes exactly there")
+  assert.ok(!anyWhole(slow.h), "no row was skipped")
+  const quick = planted(450, 1) // the first page leaves time for the next
+  assert.deepEqual(await idleCosts(quick.h, quick.sweeps, 3), [[2, 400], [1, 50], [0, 0]], "a page that leaves time starts the next, which finishes too")
+  assert.ok(!anyWhole(quick.h))
+})
+
+test("a stall is reported once, and a page that then completes ends it: a later failure is a new stall", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 })
+  const h = harness(), warnings = t.mock.method(console, "warn", () => {}), sweeps = sweepScans(h)
+  for (let index = 0; index < 250; index++) plantLegacy(h, legacy(`old/${String(index).padStart(4, "0")}`))
   const set = h.storage.set.bind(h.storage)
-  h.storage.set = async (key, value) => { await set(key, value); if (key.startsWith("sessions/s/rows/")) t.mock.timers.tick(100) } // a strip costs 100 ms here
-  const costs = await idleCosts(h, sweeps, 3)
-  assert.deepEqual(costs, [[1, 3], [1, 3], [0, 0]], "three strips fit the budget; the next round end resumes at the fourth row and converges")
-  assert.ok(ids.every((id) => !/"content":\[\{"type":"text"/.test(h.storage.values.get(`sessions/s/rows/${id}`))), "no row was skipped, and each was written once")
+  h.storage.set = async (key, value) => { await set(key, value); if (key.startsWith("sessions/s/rows/")) t.mock.timers.tick(5) } // a page outlasts the budget: one page per round end
+  const reported = () => warnings.mock.calls.filter((call) => String(call.arguments[0]).includes("legacy row sweep for s")).length
+  h.storage.fail = (key) => key.includes("/rows/")
+  await idle(h)
+  await idle(h)
+  assert.equal(reported(), 1, "a page that keeps failing is reported once")
+  h.storage.fail = () => false
+  assert.deepEqual(await idleCosts(h, sweeps, 1), [[1, 200]], "the retry completes its page")
+  assert.equal(reported(), 1)
+  h.storage.fail = (key) => key.includes("/rows/")
+  await idle(h)
+  assert.equal(reported(), 2, "the failure after a completed page is a new stall")
+  h.storage.fail = () => false
+  assert.deepEqual(await idleCosts(h, sweeps, 2), [[1, 50], [0, 0]], "and the sweep still converges")
+  assert.equal(reported(), 2)
 })
 
 test("a failed read is not bad data: the sweep stops at that row and returns to it at the next round end", async (t) => {

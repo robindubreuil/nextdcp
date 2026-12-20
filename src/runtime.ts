@@ -160,9 +160,12 @@ const RECENT_TURNS = 10
  *  checkpoint and stops again after each nudge is not nudged without end. */
 const RESUME_LIMIT = 2
 /** Rows archived whole before 0.35 lose their output copies at a session's own round end.
- *  A round end gives that sweep at most this long and this many pages of 200 rows, whichever
- *  ends first; the page in hand still finishes. On the largest real archive a page of 200
- *  costs a few hundred milliseconds to scan, and more when it strips. */
+ *  A round end starts no page of 200 rows once this long has passed or this many pages are
+ *  done, and a page once begun always finishes: the clock is not asked within a page, since
+ *  it also runs while other sessions' work interleaves at every read, and a row cut short
+ *  by it would shrink with the load, to one row per round end where a scan alone costs the
+ *  budget. A page of the largest real archive costs 85–174 ms to scan in two offline
+ *  measurements, before the writes and the host's own plumbing. */
 const SWEEP_MS = 250
 const SWEEP_PAGES = 10
 const SWEEP_ROWS = 200
@@ -328,7 +331,10 @@ export function createController(context: Plugin.Context) {
       // The import adds searchable rows, calls, and checkpoints to this archive.
       touchArchive(sessionID)
       await storeFor(sessionID).inherit(info.fork.sessionID, rows, snapshot)
-      sweeps.delete(sessionID) // The imported rows may be whole, wherever they sort.
+      // The imported rows may be whole, wherever they sort. Only a completed import re-arms:
+      // a failed one runs again where it is called and re-arms if it then succeeds, whereas
+      // re-arming on failure would restart every pass for as long as it kept failing.
+      sweeps.delete(sessionID)
     })()
     const entry = state(sessionID)
     entry.inheritance = work
@@ -1033,17 +1039,19 @@ export function createController(context: Plugin.Context) {
     const sweep: Sweep = sweeps.get(id) ?? { cursor: undefined, warned: false }
     if (sweep.cursor === null) return
     sweeps.set(id, sweep)
-    const until = Date.now() + SWEEP_MS, spent = () => signal.aborted || Date.now() >= until
+    const until = Date.now() + SWEEP_MS // asked between pages only
     let after: string | null | undefined = sweep.cursor
     try {
       for (let page = 0; page < SWEEP_PAGES; page++) {
-        const result = await storeFor(id).sweepRows(after, SWEEP_ROWS, spent)
+        const result = await storeFor(id).sweepRows(after, SWEEP_ROWS, () => signal.aborted)
         // An aborted page never moves the cursor: deletion or disposal owns the session by now.
         if (signal.aborted) return
         if (result === null) after = null // nothing follows: compact through the end
         else after = result.next ?? null
         sweep.cursor = after
-        if (after === null || spent()) return
+        // A completed page ends a stall, so a failure after it is a new one and warns again.
+        sweep.warned = false
+        if (after === null || Date.now() >= until) return
       }
     } catch (error) {
       // The cursor stays before the page that failed, so the next round end returns to it.
