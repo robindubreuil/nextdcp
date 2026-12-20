@@ -19,7 +19,7 @@ const user = (id, text) => ({ id, type: "user", text })
 /** A rule no message proves is `lost` when dropped — unless a standing rule repeats it, which a test passes `false` for. */
 const refusal = (kind, value, reason, lost = kind === "constraint" && /^(not a quote from a user message, and|quote not found in a user message|no quote:)/.test(reason)) =>
   ({ kind, value, reason, ...(lost ? { lost: true } : {}) })
-const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
+const UNQUOTED = "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"
 const NOT_FOUND = "quote not found in a user message of this cut"
 /** A quote that repeats a standing rule's wording locates only where the user wrote exactly that. */
 const ECHO = "it repeats a standing rule's wording — quote the user's own words"
@@ -430,7 +430,7 @@ test("state resolution chooses the selected checkpoint, not a future or reverted
 })
 
 test("a cut's findings follow the working state: stored with the summary and re-rendered from the record alone", () => {
-  const note = 'Dropped at the cut: constraint "Keep it safe." (not a quote from a user message, and no standing rule matches it).'
+  const note = 'Dropped at the cut: constraint "Keep it safe." (not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}).'
   const record = { id: "c1", parent: null, episode: { id: "E1", summary: "Title: Recall fixes\ncold note body", rowIDs: [] }, working: working(), note }
   const records = new Map([["c1", record]])
   const memory = resolveMemory("c1", records)

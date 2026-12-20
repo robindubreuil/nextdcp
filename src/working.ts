@@ -827,7 +827,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
         standing.push({ rule: source.text, quote: source.text, messageID: source.id })
         // Recorded at the admission point: an entry refused further on leaves its retirement standing.
         if (retired) restored.push(retired.constraint)
-      } else refused.push(unproven(item, item, echo(item) ? `not a quote from a user message: ${ECHO}` : "not a quote from a user message, and no standing rule matches it"))
+      } else refused.push(unproven(item, item, echo(item) ? `not a quote from a user message: ${ECHO}` : "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"))
       continue
     }
     const rule = item.rule.trim(), olds = [...new Set(item.replaces ?? [])]

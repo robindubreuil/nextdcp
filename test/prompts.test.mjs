@@ -21,8 +21,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // says to send only new ones (1,216 measured against 1,194 at 0.35.3); the cap moves to 1,220.
   // 0.39.0: a size-refused edit is a base the next call continues on — four tokens more, 1,220
   // measured, the cap itself. The terms of the carry stay in the refusal, where they cost nothing until used.
+  // 0.40.0: a constraint item is a union, the entry first and a bare string second — the
+  // restated standing lists models already sent and the host refused (82 calls in 4,934,
+  // each a wasted round trip); 1,228 measured, the cap moves to 1,230.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1220, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1230, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -67,11 +70,18 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /Standing rules persist, reworded or not: send only new ones, or a merge through replaces; unproven entries are dropped and reported\./)
   const rules = CHECKPOINT_INPUT.properties.working.properties.constraints
   assert.equal(rules.description, "Standing user rules only — what must still hold once this task ends; already kept across cuts, so send only new ones; task steps, facts and one-off feedback go in state/next.")
-  assert.deepEqual(rules.items.required, ["rule"], "a merge of several standing rules is its own proof and sends no quote")
-  assert.equal(rules.items.properties.rule.description, "Your formulation: one imperative of at most ~20 words, self-contained.")
-  assert.equal(rules.items.properties.quote.description, "The user's words that state it (archived messages count); merging several rules needs none.")
-  assert.equal(rules.items.properties.replaces.description, "Exact standing rules it gathers.")
-  assert.equal(rules.items.properties.replaces.items.type, "string", "a gather names standing rules by their exact text")
+  // 0.40.0: the item is a union with the entry first — a schema consumer that flattens a
+  // union to its first branch then sees the entry alone — and anyOf stands alone on the node.
+  assert.deepEqual(Object.keys(rules.items), ["anyOf"])
+  assert.equal(rules.items.anyOf.length, 2)
+  assert.equal(rules.items.anyOf[0].type, "object")
+  assert.deepEqual(rules.items.anyOf[1], { type: "string" })
+  const sentRule = rules.items.anyOf[0]
+  assert.deepEqual(sentRule.required, ["rule"], "a merge of several standing rules is its own proof and sends no quote")
+  assert.equal(sentRule.properties.rule.description, "Your formulation: one imperative of at most ~20 words, self-contained.")
+  assert.equal(sentRule.properties.quote.description, "The user's words that state it (archived messages count); merging several rules needs none.")
+  assert.equal(sentRule.properties.replaces.description, "Exact standing rules it gathers.")
+  assert.equal(sentRule.properties.replaces.items.type, "string", "a gather names standing rules by their exact text")
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /ideally under ~1k tokens \(soft: never truncate essentials\): no history, finished work, re-injected instructions, or detail that files or recall restore/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /unverified/i, "the rule is said once, in the field it governs")

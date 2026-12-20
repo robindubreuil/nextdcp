@@ -365,7 +365,9 @@ an empty one: a model that sent nothing to change meant exactly that.
   commitment, written when a lane opens and kept until it is done; `evidence` is
   the receipt, so that `done` reads as a claim about verification. Each is kept
   only with its status: `doneWhen` on an open lane, `evidence` on a done one.
-  Judged per item like a rule: a bare string is a pending lane; a status is read
+  Judged per item like a rule: a bare string is a pending lane (only the compactor's
+  free-text handoff can carry one — the tool's schema takes objects alone, and the
+  shape is lossy where a rule's string is not: it always reads pending); a status is read
   past case, separators and the vocabulary other plan tools trained into models
   (`completed`, `complete`, `finished` → done; `in_progress`, `current` → active;
   `todo`, `planned`, `queued` → pending), and one no table knows is pending — the
@@ -412,6 +414,13 @@ an empty one: a model that sent nothing to change meant exactly that.
   user's pinned words, and its own quote). Each sent entry is judged on its own:
   `{ rule, quote, replaces? }` — the author's formulation proved by the user's
   words — or a bare string, a quote alone whose pinned words become the rule.
+  Since 0.40.0 the schema admits both, as a union with the entry first: glm-5.4 kept
+  re-sending kept rules as bare strings, and the host refused the whole call
+  (`Expected object`: 82 of 4,934 calls, each a wasted round trip) while the
+  validator and these docs admitted the shape. The entry comes first because a
+  schema consumer that flattens a union to its first branch must see it alone, and
+  because the order is the instruction — a string is a restatement or the user's own
+  words; one that is neither is refused, naming the entry to resend.
   The corpus is the user sources of the new cut's rows followed by those
   recorded along the checkpoint chain, oldest first, so the cut's own rows win
   when both match. A quote resolving to a span of a real user row's text or a
@@ -717,9 +726,11 @@ see; reminders fired against a maintained list cause performative churn
 #38931, Claude Code #8544, #979). Between cuts the live conversation already
 holds the plan. The always-on set — the `recall` and `checkpoint_now`
 descriptions and the schema — moved from 998 to 1,135 estimated tokens and its cap
-from 1,000 to 1,150 with lanes, 1,216 with 0.36.0 and 1,220 with 0.39.0, the cap
+from 1,000 to 1,150 with lanes, 1,216 with 0.36.0, 1,220 with 0.39.0 — the cap
 itself: a size-refused edit is now a base the next call continues on, and the
-terms of that carry stayed in the refusal —
+terms of that carry stayed in the refusal — and 1,228 with 0.40.0, the cap 1,230:
+eight tokens for the constraint union, which ends a host refusal measured on 1.66%
+of checkpoint calls —
 every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,

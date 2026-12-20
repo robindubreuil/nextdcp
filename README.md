@@ -356,11 +356,13 @@ checkpoint_now({
   it once it is. Steps stay in `next`; a single-lane task needs none, and recently
   finished lanes stay as the record. The next context reads them right under the
   objective (`active: Issue 2 design — done when: …`). Each lane is admitted on its
-  own: a bare string is a pending lane, a status is read past case, separators and
-  the usual synonyms (`completed`, `in_progress`, …), and one the validator does not
-  know is pending — the safer error, since a lane shown done skips work; an entry
-  without a readable name, or a second for one lane, is dropped and named like an
-  unproven rule. A lane sent without `doneWhen` keeps the one it was opened with
+  own: a status is read past case, separators and the usual synonyms (`completed`,
+  `in_progress`, …), and one the validator does not know is pending — the safer
+  error, since a lane shown done skips work; an entry without a readable name, or a
+  second for one lane, is dropped and named like an unproven rule. The tool's schema
+  takes objects only — a bare string is refused by the host as `Expected object` —
+  while the compactor's handoff, which no schema guards, still reads one as a pending
+  lane. A lane sent without `doneWhen` keeps the one it was opened with
   until done, and a done lane sent without `evidence` keeps the one it had. A lane
   is its name as the objective is read — past case, spacing and a closing mark —
   and loosely when only one lane answers: all of the shorter name's words (two at
@@ -398,7 +400,10 @@ checkpoint_now({
   proof — only where that sentence agrees with the rule on whether it is negated,
   so opposite words prove nothing. A bare string is a quote alone, and
   the user's pinned words become the rule — the only shape before 0.26.0, still
-  read from every older record. Standing rules persist unresent: a restatement, a
+  read from every older record, and one the tool's schema has admitted again since
+  0.40.0: it is for restating a kept rule or sending the user's own words, never a
+  rule in the model's own words, which is refused with the shape to resend.
+  Standing rules persist unresent: a restatement, a
   cut-down or a merged re-send of them changes nothing, and so does a **reworded
   re-send** — a formulation that adds no significant word and drops no negation
   over a standing rule or one it gathered, at four fifths word overlap, whatever
@@ -420,7 +425,10 @@ checkpoint_now({
   description and the tool description say it before the call is made: rules
    already kept across cuts need no re-send, and `constraints` is the one list
   omission does not replace — `lists replace; for constraints, omission drops
-  none`. To shorten one or gather
+  none`. Before 0.40.0 the host refused a bare-string re-send outright
+  (`Expected object`) and cost a round trip; since 0.40.0 the schema's
+  `constraints` item is a union — the `{ rule, quote }` entry first, a bare string
+  second — so that re-send reaches the tool and is digested as already kept. To shorten one or gather
   near-duplicates, send the new formulation with
   `replaces: ["exact standing rule", …]`; a target also resolves by its text up
   to case and punctuation, or as the one standing rule it is near — several near

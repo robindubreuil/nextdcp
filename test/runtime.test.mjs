@@ -4051,10 +4051,10 @@ test("generated host-derived constraints are dropped and reported, never silentl
   const result = await compactRows(h, [user("u1", "Review this plugin."), { id: "host", type: "system", text: constraint }, running("c1")])
   assert.equal(h.state.prompts.length, 2, "a rule no user message proves spends the one repair on its proof")
   assert.match(h.state.prompts[1], /previous attempt failed: the handoff dropped 1 proposed constraint that no user message proves and no standing rule repeats: constraint "Use the elevation helper for administrator tasks\." .*or leave it out/)
-  assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Use the elevation helper for administrator tasks\." \(not a quote from a user message, and no standing rule matches it\)\. Standing rules are unchanged\./)
+  assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Use the elevation helper for administrator tasks\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\. Standing rules are unchanged\./)
   assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [])
   assert.doesNotMatch(stateOf(result.summary), /elevation helper/)
-  assert.match(result.summary, /\n\nLast cut: Dropped at the cut: constraint "Use the elevation helper for administrator tasks\." \(not a quote from a user message, and no standing rule matches it\)\.$/,
+  assert.match(result.summary, /\n\nLast cut: Dropped at the cut: constraint "Use the elevation helper for administrator tasks\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\.$/,
     "the drop is named where the next context reads it, never silently")
   assert.match(await h.store.getRow("host"), /elevation helper/, "the original evidence is still archived")
 })
@@ -4106,7 +4106,7 @@ test("main-authored seeds and later retirements share structured human-answer pr
 
 test("an archived question answer authorizes a new protected constraint; a post-boundary one cannot", async () => {
   const quote = "Always ask before publishing."
-  const refused = /Dropped from the edit: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)\./
+  const refused = /Dropped from the edit: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./
   // A main-authored edit: the archived answer locates the rule, which is pinned to it; the rest stages.
   const direct = harness({ idle: false, budget: false }), reply = questionRow([[quote]])
   const first = await compactRows(direct, [user("u1", "First task"), reply, running("c1")])
@@ -4146,7 +4146,7 @@ test("an archived question answer authorizes a new protected constraint; a post-
   assert.deepEqual((await stray.store.getCheckpoint("c2")).working.constraints, [])
   assert.equal(stray.state.prompts.length, 3, "one generation per cut, and the lost proposal's one repair")
   // The repair leaves the rule out: the standing handoff still names the drop, once.
-  assert.match(await stray.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)\. Standing rules are unchanged\./)
+  assert.match(await stray.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\. Standing rules are unchanged\./)
   assert.equal((await stray.storage.get("sessions/s/model/warning")).match(/handoff dropped/g)?.length, 1)
 })
 
@@ -4184,10 +4184,10 @@ test("question-shaped metadata from another tool authorizes no constraint: the p
   assert.ok(cut.result, "an unproven entry fails neither the handoff nor the cut")
   assert.deepEqual((await h.store.getCheckpoint("c1")).working.constraints, [], "unsupported rules are neither promoted")
   assert.doesNotMatch(stateOf(cut.result.summary), /Always ask before publishing/, "nor silently kept")
-  assert.match(cut.result.summary, /\n\nLast cut: Dropped at the cut: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)\./)
+  assert.match(cut.result.summary, /\n\nLast cut: Dropped at the cut: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./)
   assert.equal(h.state.prompts.length, 2, "the lost entry spends the one repair; its second drop stands")
   assert.match(h.state.prompts[1], /previous attempt failed: the handoff dropped 1 proposed constraint/)
-  assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it\)/)
+  assert.match(await h.storage.get("sessions/s/model/warning"), /handoff dropped 1 proposed constraint: constraint "Always ask before publishing\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)/)
 })
 
 test("a repair for lost rules stays with the compaction model that proposed them; the main model is not called in", async () => {
@@ -4251,7 +4251,7 @@ test("a direct unsupported constraint is dropped from the edit and named, withou
   const h = harness()
   h.state.rows = [user("u1", "Review this plugin.")]
   const input = edit({ ...h.state.handoff.working, constraints: ["Only use immutable releases."] })
-  assert.match((await publishCheckpoint(h, input)).output, /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it\)\./)
+  assert.match((await publishCheckpoint(h, input)).output, /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./)
   assert.equal(h.state.compact, 0)
   const result = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(result.metadata.nextdcp.author, "main", "the rest of the edit stages and commits")
@@ -4387,7 +4387,7 @@ test("what a size-refused edit dropped is told by the first call built on it, un
   assert.doesNotMatch(first.output, /immutable/, "a size refusal returns no digest, so the drop went untold")
   assert.match((await publishCheckpoint(h, oversized(), true, callAt(2))).output, /^Not admitted: the merged state/)
   const third = await publishCheckpoint(h, shrunk(), true, callAt(3))
-  assert.match(third.output, /Built over the refused edit.*Merged state: 1 state, 0 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it\)\./,
+  assert.match(third.output, /Built over the refused edit.*Merged state: 1 state, 0 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./,
     "the second refusal stored the first edit's drop for the third call to tell")
   const settled = harness({ idle: false, budget: false })
   settled.state.rows = [user("u1", "work")]
@@ -4713,7 +4713,7 @@ test("a chain whose older records carry no user sources gets one archive read wh
   await legacy(flaky)
   flaky.storage.fail = (key) => key === "sessions/s/users-backfill"
   const failed = await publishCheckpoint(flaky, edit({ constraints: ["8000rpm safer target"] }))
-  assert.match(failed.output, /0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "8000rpm safer target" \(not a quote from a user message, and no standing rule matches it\)\./,
+  assert.match(failed.output, /0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "8000rpm safer target" \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./,
     "a failed read surfaces as the refused rule, never as a failure of the edit")
   flaky.storage.fail = () => false
   const retried = await publishCheckpoint(flaky, edit({ constraints: ["8000rpm safer target"] }), true, second)

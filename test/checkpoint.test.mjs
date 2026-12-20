@@ -18,7 +18,7 @@ const standing = [stored("Preserve local changes.")]
 const refusal = (kind, value, reason) => ({ kind, value, reason })
 /** A rule no user message proves and no standing rule repeats: dropped, and a user instruction may be going out. */
 const lost = (kind, value, reason) => ({ ...refusal(kind, value, reason), lost: true })
-const UNQUOTED = "not a quote from a user message, and no standing rule matches it"
+const UNQUOTED = "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"
 const NOT_FOUND = "quote not found in a user message of this cut"
 const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it/
 const pub = { messageID: "a2", id: "checkpoint-1" }

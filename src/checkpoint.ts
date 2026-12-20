@@ -91,10 +91,13 @@ export function changedEvidence(before: Evidence, rows: readonly Row[], publicat
   return undefined
 }
 
-// Always-on with the two tool descriptions, this schema stays under 1,200 estimated
-// tokens (test/prompts.test.mjs). The validator names every defect anyway — an empty
+// Always-on with the two tool descriptions, this schema stays under the cap
+// test/prompts.test.mjs sets. The validator names every defect anyway — an empty
 // string, an unknown field — so the schema spends nothing on minLength or on closing
-// nested items; only the top-level objects are closed.
+// nested items; only the top-level objects are closed. A constraint is a union with the
+// entry first: a consumer that flattens a union to its first branch sees the entry alone,
+// and the order is the instruction — the entry is a new rule's shape, a string a
+// restatement or the user's own words, which the validator judges.
 const text = { type: "string" } as const
 const list = { type: "array", items: text } as const
 const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
@@ -107,11 +110,11 @@ export const CHECKPOINT_INPUT = {
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
         items: entry(["lane", "status"], { lane: text, status: text, doneWhen: text, evidence: text }) },
       constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; already kept across cuts, so send only new ones; task steps, facts and one-off feedback go in state/next.",
-        items: entry(["rule"], {
+        items: { anyOf: [entry(["rule"], {
           rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },
           quote: { ...text, description: "The user's words that state it (archived messages count); merging several rules needs none." },
           replaces: { ...list, description: "Exact standing rules it gathers." },
-        }) },
+        }), { type: "string" }] } },
       state: { ...list, description: "Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
       next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first." },
       references: { type: "array", maxItems: 3, description: "Episode IDs such as E12, never paths, URLs or call ids.", items: entry(["id", "why"], { id: text, why: text }) },
