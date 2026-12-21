@@ -28,6 +28,8 @@ test("always-present tool instructions stay small without hiding recall addressi
   // zone line is the cut's note's; 1,220 measured, the cap moves to 1,220.
   // 0.45.0: a size refusal names the one field the retry sends alone, and the archive is
   // required unless an earlier edit of the round carries one — 12 more, 1,232 measured; the cap moves to 1,240.
+  // 0.45.1: a base is an edit of the round since the last cut — a landed cut ends it; eight
+  // more, 1,240 measured, the cap itself.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
   assert.ok(total <= 1240, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
@@ -62,11 +64,13 @@ test("always-present tool instructions stay small without hiding recall addressi
   for (const name of Object.keys(lanes.items.properties)) assert.equal(lanes.items.properties[name].description, undefined, `${name} carries its meaning`)
   // Conclusions are the checkpoint: written first, in the archive note, before the state is compressed.
   // 0.45.0: a state-only re-send is the second edit of a refused round — its earlier edit carries the note.
-  assert.match(CHECKPOINT_INPUT.properties.archive.description, /^Required unless an earlier edit of this round carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
+  // 0.45.1: that edit must be of this round since the last cut; a cut ends the base.
+  assert.match(CHECKPOINT_INPUT.properties.archive.description, /^Required unless an edit of this round since the last cut carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it\./)
   assert.ok(Object.keys(CHECKPOINT_INPUT.properties)[0] === "archive", "the conclusions are the first argument a model writes")
   // 0.36.0: lists replace, the standing rules excepted — omission drops none. Said without "never
   // re-send": the next sentence allows a merge through replaces, which sends kept rules again.
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required\), then only changed fields; omissions carry forward, lists replace; for constraints, omission drops none\./)
+  // 0.45.1: required once between cuts — a base is an edit of the round since the last cut.
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required once between cuts\), then only changed fields; omissions carry forward, lists replace; for constraints, omission drops none\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
   // A rule is the model's formulation; the user's words behind it are proof. The tool description states
   // the policy, the field descriptions the shapes, and nothing twice.

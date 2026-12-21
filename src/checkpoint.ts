@@ -82,7 +82,7 @@ export type Step = { readonly messageID: string; readonly id: string; readonly s
 /** The input keys the live store holds for a built-in file edit or write. */
 const FILE_EDIT: Readonly<Record<string, readonly string[]>> = { edit: ["path", "oldString", "newString"], write: ["path", "content"] }
 /** The repair of every refusal a step earns: the edit again, where nothing sits beside it. */
-const AGAIN = "; send the checkpoint again as the only call of a step."
+export const AGAIN = "; send the checkpoint again as the only call of a step."
 const toolParts = (row: Row | undefined): Record<string, unknown>[] =>
   row?.type === "assistant" ? (row.content ?? []).filter((part): part is Record<string, unknown> => object(part) && part.type === "tool") : []
 const inputHash = (input: unknown): string => createHash("sha256").update(JSON.stringify(input)).digest("hex")
@@ -164,7 +164,7 @@ const list = { type: "array", items: text } as const
 const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
-    archive: { ...text, description: "Required unless an earlier edit of this round carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
+    archive: { ...text, description: "Required unless an edit of this round since the last cut carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
       objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
