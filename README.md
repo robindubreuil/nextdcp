@@ -599,7 +599,16 @@ checkpoint_now({
   outlive the task and gather near-duplicates, naming up to three pairs it found
   (`"A" ≈ "B"`): a nudge, never a cap — rules are never truncated.
 
-Use the tool as the **only tool call in its step**. At the actual cut the staged
+Use the tool as the **only tool call in its step**. A step is staged as a whole: a
+built-in file edit or write beside the call is admitted and recorded — by id, name and
+the hash of its input — and judged again at the cut, where each must have completed
+with the input it had, or the compactor regenerates, naming the step and the call; its
+result stays recallable by id after the cut. Any other call beside the checkpoint (a
+shell, a read, a still-streaming edit) or an edit that failed leaves the edit unstaged
+and the compactor generates: the answer names the call and asks for the checkpoint
+again as the only call of a step. Two checkpoint calls in one step stage one — the
+second is told that the other holds the staging and that its edit was not staged — and
+`{}` never replaces a staged edit. At the actual cut the staged
 edit is revalidated against its base and against the evidence inside its own span:
 changed evidence there, or a missing observation after reload, selects compactor
 regeneration instead of committing stale state; work after the boundary simply rides

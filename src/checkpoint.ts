@@ -73,17 +73,78 @@ export function captureEvidence(rows: readonly Row[]): Evidence {
     .map((row) => [row.id, createHash("sha256").update(JSON.stringify(evidence(row))).digest("hex")] as const)
 }
 
-/** A handoff is authored with the last model request's evidence. Its own sole tool
- *  publication is expected; other results, new rows and edits invalidate the fast path. */
-export function changedEvidence(before: Evidence, rows: readonly Row[], publication: Publication, completed = false): string | undefined {
-  const ownRows = rows.filter((row) => row.id === publication.messageID), own = ownRows[0]
-  const parts = own?.type === "assistant" ? own.content ?? [] : []
-  const isOwn = (part: unknown) => object(part) && part.type === "tool" && part.id === publication.id && part.name === "checkpoint_now"
-  if (ownRows.length !== 1 || parts.filter(isOwn).length !== 1 ||
-      parts.some((part) => !object(part) || !["text", "reasoning"].includes(String(part.type)) && !isOwn(part)))
-    return "The checkpoint must be the only tool in its step; its publication could not be isolated."
-  const call = parts.find(isOwn) as { state?: { status?: string } }
-  if (completed && call.state?.status !== "completed") return "The checkpoint tool did not complete successfully."
+/** One tool part of the step beside the checkpoint call, kept as the record proves it. */
+type Sibling = { readonly id: string; readonly name: string; readonly input: string }
+/** A step as a staging records it: the row, the checkpoint call, and every other tool part of
+ *  that row, whatever it is. The cut judges each recorded step whole or regenerates. */
+export type Step = { readonly messageID: string; readonly id: string; readonly siblings: readonly Sibling[] }
+
+/** The input keys the live store holds for a built-in file edit or write. */
+const FILE_EDIT: Readonly<Record<string, readonly string[]>> = { edit: ["path", "oldString", "newString"], write: ["path", "content"] }
+/** The repair of every refusal a step earns: the edit again, where nothing sits beside it. */
+const AGAIN = "; send the checkpoint again as the only call of a step."
+const toolParts = (row: Row | undefined): Record<string, unknown>[] =>
+  row?.type === "assistant" ? (row.content ?? []).filter((part): part is Record<string, unknown> => object(part) && part.type === "tool") : []
+const inputHash = (input: unknown): string => createHash("sha256").update(JSON.stringify(input)).digest("hex")
+
+/** A tool part beside the checkpoint: what the record keeps of it, or why the step cannot carry
+ *  a cut. A part still streaming holds its input as text, so it is refused, never hashed. */
+function beside(part: Record<string, unknown>): Sibling | string {
+  const { id, name } = part, state = object(part.state) ? part.state : {}, input = state.input
+  if (typeof name !== "string" || typeof id !== "string" || !Object.hasOwn(FILE_EDIT, name)) return `the ${String(name)} beside it is not a file edit or write${AGAIN}`
+  const keys = FILE_EDIT[name]
+  if (!object(input)) return `the ${name} beside it is still streaming${AGAIN}`
+  if (!keys.every((key) => typeof input[key] === "string")) return `the ${name} beside it is not a file edit or write${AGAIN}`
+  if (state.status === "error") return `the ${name} beside it failed${AGAIN}`
+  return { id, name, input: inputHash(input) }
+}
+
+/** The record of the step that holds this checkpoint call, or why the edit cannot ride a staged
+ *  cut. The step is staged as a whole: beside exactly one checkpoint call, every other tool
+ *  part is a built-in file edit or write whose input is in and that has not failed. Anything
+ *  else — a shell, a read, a failed edit, a second checkpoint — leaves the cut to the compactor. */
+export function stagedStep(rows: readonly Row[], publication: Publication): { readonly step: Step } | { readonly reason: string } {
+  const own = rows.filter((row) => row.id === publication.messageID)
+  if (own.length !== 1) return { reason: own.length ? "its step is duplicated in the transcript." : "its step is not in the transcript yet." }
+  const parts = toolParts(own[0]), calls = parts.filter((part) => part.name === "checkpoint_now")
+  if (calls.length !== 1 || calls[0].id !== publication.id)
+    return { reason: calls.length > 1 ? `another checkpoint call shares this step${AGAIN}` : "its publication could not be isolated in its step." }
+  const siblings: Sibling[] = []
+  for (const part of parts) {
+    if (part === calls[0]) continue
+    const judged = beside(part)
+    if (typeof judged === "string") return { reason: judged }
+    siblings.push(judged)
+  }
+  return { step: { messageID: publication.messageID, id: publication.id, siblings } }
+}
+
+/** Why a recorded step can no longer carry its staging, naming the step and the call beside
+ *  it; undefined when every step is whole. Its row is found exactly once, its checkpoint call
+ *  completed, and its tool parts its checkpoint and the siblings it recorded, no more — each
+ *  completed, with the name and the input it had. */
+export function stepFailure(rows: readonly Row[], steps: readonly Step[]): string | undefined {
+  for (const [at, step] of steps.entries()) {
+    const place = `step ${at + 1}: `
+    const own = rows.filter((row) => row.id === step.messageID)
+    if (own.length !== 1) return `${place}its row is ${own.length ? "duplicated" : "gone"}`
+    const parts = toolParts(own[0]), call = parts.find((part) => part.id === step.id), others = parts.filter((part) => part.id !== step.id)
+    if (!call || call.name !== "checkpoint_now" || !object(call.state) || call.state.status !== "completed")
+      return `${place}the checkpoint call did not complete successfully`
+    for (const kept of step.siblings) {
+      const part = others.find((item) => item.id === kept.id), state = part && object(part.state) ? part.state : undefined
+      if (!part || part.name !== kept.name || state?.status !== "completed" || !object(state.input) || inputHash(state.input) !== kept.input)
+        return `${place}the ${kept.name} beside it ${!part ? "is gone" : state?.status === "error" ? "failed" : state?.status !== "completed" ? "did not complete" : "changed"}`
+    }
+    if (others.length !== step.siblings.length) return `${place}its tool calls changed after staging`
+  }
+  return undefined
+}
+
+/** A handoff is authored with the last model request's evidence; other results, new rows and
+ *  edits invalidate the fast path. The publication row is outside the comparison: it did not
+ *  exist at that build, and its step is judged by stepFailure. */
+export function changedEvidence(before: Evidence, rows: readonly Row[], publication: Publication): string | undefined {
   const after = captureEvidence(rows.filter((row) => row.id !== publication.messageID))
   const expected = before.filter(([id]) => id !== publication.messageID)
   if (expected.length !== after.length || expected.some(([id, hash], at) => after[at][0] !== id || after[at][1] !== hash))

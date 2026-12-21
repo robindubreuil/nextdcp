@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { anchored, LANGUAGE_FAILURE } from "../src/working.ts"
-import { CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, parseCheckpoint } from "../src/checkpoint.ts"
+import { CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, parseCheckpoint, stagedStep, stepFailure } from "../src/checkpoint.ts"
 import { questionRow } from "./support/question.ts"
 
 const working = { objective: "Ship canonical working-state edits", constraints: ["Preserve local changes."],
@@ -140,7 +141,7 @@ test("semantic fences ignore billing, reasoning, timing and non-evidence control
   after[1].content[0].state.metadata = { title: "transport" }
   after[1].content.push({ type: "reasoning", text: "Not retained evidence" })
   after.push({ id: "idle", type: "idle" }, { id: "failed", type: "compaction", status: "failed" }, own(), { id: "cut", type: "compaction", status: "running" })
-  assert.equal(changedEvidence(before, after, pub, true), undefined)
+  assert.equal(changedEvidence(before, after, pub), undefined)
 })
 
 test("semantic fences detect new, changed, removed, duplicated and reordered evidence", () => {
@@ -161,17 +162,64 @@ test("semantic fences detect new, changed, removed, duplicated and reordered evi
   }
 })
 
-test("only the proposal's sole publication is excluded, and it must succeed before commit", () => {
+test("a step beside file edits is admitted and recorded; anything else beside the checkpoint is refused at staging, naming the call", () => {
+  const call = { type: "tool", id: "edit-1", name: "edit", state: { status: "running", input: { path: "src/a.ts", oldString: "before", newString: "after" } } }
+  const completed = { ...call, state: { ...call.state, status: "completed", content: [{ type: "text", text: "Applied" }] } }
+  const beside = (...parts) => ({ ...own(), content: [...parts, ...own().content] })
+  const hash = (input) => createHash("sha256").update(JSON.stringify(input)).digest("hex")
+  const write = { type: "tool", id: "write-1", name: "write", state: { status: "pending", input: { path: "notes.md", content: "Kept" } } }
+  assert.deepEqual(stagedStep([user("u1", "Request"), beside(call, write)], pub), { step: { messageID: "a2", id: "checkpoint-1", siblings: [
+    { id: "edit-1", name: "edit", input: hash(call.state.input) }, { id: "write-1", name: "write", input: hash(write.state.input) }] } },
+    "a running edit and a pending write are recorded by id, name and the input as stored")
+  assert.deepEqual(stagedStep([beside({ type: "text", text: "Editing first" })], pub).step.siblings, [], "text and reasoning beside it are not calls")
+  for (const [part, reason] of [
+    [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }, /^the bash beside it is not a file edit or write; send the checkpoint again as the only call of a step\.$/],
+    [{ type: "tool", id: "rd", name: "read", state: { status: "completed", input: { path: "a.ts" } } }, /^the read beside it is not a file edit or write/],
+    [{ ...call, state: { status: "running", input: '{"path":"src/a.ts"}' } }, /^the edit beside it is still streaming/, "a streaming part holds its input as text: refused, never hashed"],
+    [{ ...call, state: { status: "completed", input: { filePath: "a.ts" } } }, /^the edit beside it is not a file edit or write/, "an edit without the built-in keys is another tool"],
+    [{ ...completed, state: { ...completed.state, status: "error" } }, /^the edit beside it failed/],
+    [{ ...own().content[1], id: "checkpoint-2" }, /^another checkpoint call shares this step/],
+  ]) {
+    const refused = stagedStep([user("u1", "Request"), beside(part)], pub)
+    assert.deepEqual(Object.keys(refused), ["reason"], String(reason))
+    assert.match(refused.reason, reason)
+  }
+  assert.deepEqual(stagedStep([user("u1", "Request")], pub), { reason: "its step is not in the transcript yet." })
+  assert.deepEqual(stagedStep([own(), own()], pub), { reason: "its step is duplicated in the transcript." })
+  const renamed = own()
+  renamed.content[1].id = "other"
+  assert.deepEqual(stagedStep([renamed], pub), { reason: "its publication could not be isolated in its step." })
+})
+
+test("at the cut every recorded step is judged: a completed edit passes, an errored, changed or missing one is named, an unrecorded call regenerates", () => {
+  const fileEdit = (status = "completed", input = { path: "src/a.ts", oldString: "before", newString: "after" }) =>
+    ({ type: "tool", id: "edit-1", name: "edit", state: { status, input, content: [{ type: "text", text: "Applied" }] } })
+  /** A step as the cut finds it: the calls beside the checkpoint, then the completed checkpoint. */
+  const stepRow = (messageID, id, ...parts) => ({ id: messageID, type: "assistant", content: [...parts,
+    { type: "tool", id, name: "checkpoint_now", state: { status: "completed", input: edit() } }] })
+  const second = { messageID: "a3", id: "checkpoint-2" }
+  const later = stepRow("a3", "checkpoint-2", fileEdit())
+  const [one, two] = [stagedStep([stepRow("a2", "checkpoint-1", fileEdit("running"))], pub).step, stagedStep([later], second).step]
+  assert.equal(stepFailure([stepRow("a2", "checkpoint-1", fileEdit()), later], [one, two]), undefined, "each edit completed with the input it had")
+  assert.match(stepFailure([stepRow("a2", "checkpoint-1", fileEdit("running")), later], [one, two]), /^step 1: the edit beside it did not complete$/)
+  assert.match(stepFailure([stepRow("a2", "checkpoint-1", fileEdit("error")), later], [one, two]), /^step 1: the edit beside it failed$/)
+  assert.match(stepFailure([stepRow("a3", "checkpoint-2", fileEdit("error"))], [two]), /^step 1: the edit beside it failed$/)
+  assert.match(stepFailure([stepRow("a2", "checkpoint-1", fileEdit("completed", { path: "src/a.ts", oldString: "other", newString: "after" }))], [one]), /^step 1: the edit beside it changed$/)
+  assert.match(stepFailure([stepRow("a2", "checkpoint-1"), later], [one, two]), /^step 1: the edit beside it is gone$/, "a missing one is named")
+  assert.match(stepFailure([stepRow("a2", "checkpoint-1", fileEdit(), { type: "tool", id: "late", name: "read", state: { status: "completed", input: {} } })], [one]),
+    /^step 1: its tool calls changed after staging$/, "a part that arrived after staging regenerates")
+  const running = stepRow("a2", "checkpoint-1", fileEdit())
+  running.content.at(-1).state.status = "running"
+  assert.match(stepFailure([running], [one]), /^step 1: the checkpoint call did not complete successfully$/)
+  assert.match(stepFailure([], [one]), /^step 1: its row is gone$/)
+})
+
+test("only the publication row is outside the evidence comparison", () => {
   const before = captureEvidence([user("u1", "Request")])
-  assert.match(changedEvidence(before, [user("u1", "Request")], pub), /only tool/)
+  assert.equal(changedEvidence(before, [user("u1", "Request")], pub), undefined, "the publication row did not exist at the authoring build")
   const row = own()
-  row.content.push({ type: "tool", id: "other", name: "read", state: { status: "completed", input: {} } })
-  assert.match(changedEvidence(before, [user("u1", "Request"), row], pub), /only tool/)
-  const pending = own()
-  pending.content[1].state.status = "running"
-  assert.equal(changedEvidence(before, [user("u1", "Request"), pending], pub), undefined, "admission may see its own running tool")
-  assert.match(changedEvidence(before, [user("u1", "Request"), pending], pub, true), /did not complete/)
-  assert.match(changedEvidence(before, [user("u1", "Request"), own(), own()], pub, true), /only tool/)
+  row.content.push({ type: "tool", id: "edit-1", name: "edit", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "Applied" }] } })
+  assert.equal(changedEvidence(before, [user("u1", "Request"), row], pub), undefined, "its step is judged by stepFailure, not by hash")
   const checkpoint = { id: "cp", type: "compaction", status: "completed", summary: "Current state", metadata: { recent: "Native tail" } }
   const changed = structuredClone(checkpoint)
   changed.metadata.recent = "Changed native tail"

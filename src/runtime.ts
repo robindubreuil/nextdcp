@@ -18,7 +18,7 @@ import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
-import { captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, type CheckpointInput, type Evidence, type Publication } from "./checkpoint.ts"
+import { captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
 import { freshEvidence, liveBudget, NEAR_SHARE, pause, reminderFor, type Reminder } from "./safeguard.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
@@ -31,7 +31,9 @@ type Deferral = Round & { approved: boolean }
 type Gate = Round & { checkpoint: string | null; growth: number }
 type Admission = { readonly status: "requested" | "already-pending" | "not-admitted" | "failed"; readonly reason: string }
 type Thermostat = { readonly bounds: BudgetBounds; readonly entry: ThermostatEntry | undefined }
-type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff }
+/** A staged edit with the record of every step that carries it: the cut judges each recorded
+ *  step whole (stepFailure) before it commits the handoff. */
+type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff; readonly steps: readonly Step[] }
 /** A handoff measured as the cut would store it: its summary, size, the sections
  *  that size is made of, and its generator. */
 type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly sections: readonly Section[]; readonly generator?: string }
@@ -130,8 +132,10 @@ type SessionState = {
   /** An edit refused for its size alone, with nothing staged: the base of the round's
    *  next call over the same checkpoint, as a staging is of a re-stage — its archive and
    *  the fields a retry leaves out carry from it. Its handoff passed every check but size,
-   *  so nothing it carries was refused. A round's end clears it, like its observations. */
-  refused?: { readonly round: Round; readonly checkpoint: string | null; readonly handoff: Handoff }
+   *  in a step that can carry a cut, so nothing it carries was refused; the base keeps that
+   *  step's record, and only a retry built over it carries the step into a proposal. A round's
+   *  end clears it, like its observations. */
+  refused?: { readonly round: Round; readonly checkpoint: string | null; readonly handoff: Handoff; readonly steps: readonly Step[] }
   /** Idle-backstop notices sent in the current execution; each execution starts afresh. */
   resumes?: number
   /** The queued message that triggered a deferred-marker compaction; evidence for the
@@ -888,10 +892,14 @@ export function createController(context: Plugin.Context) {
         // A staged cut covers only its own span: rows outside it (the parent's tail, later
         // work riding live) are not the edit's evidence and cannot invalidate it.
         const within = new Set(cut.rowIDs)
-        const before = proposal.evidence.filter(([id]) => within.has(id))
+        const before = proposal.evidence.filter(([id]) => within.has(id)), span = rows.filter((row) => within.has(row.id))
         try {
           if (proposal.checkpoint !== boundary.parent) throw new HandoffError("The base checkpoint changed.")
-          const stale = changedEvidence(before, rows.filter((row) => within.has(row.id)), proposal.publication, true)
+          // Every recorded step, the re-staged ones included: the publication row stays outside
+          // the evidence comparison — it did not exist at the authoring build — and is judged here.
+          const failed = stepFailure(span, proposal.steps)
+          if (failed) throw new HandoffError(failed)
+          const stale = changedEvidence(before, span, proposal.publication)
           if (stale) throw new HandoffError(stale)
           const handoff = await parseArchived(event.sessionID, existing,
             (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, archived, true))
@@ -1660,11 +1668,21 @@ export function createController(context: Plugin.Context) {
       if (at >= 0 ? at <= index : !sameRound(held.round, info)) entry.hold = undefined
     }
     const staged = entry.hold
-    if (staged?.boundary === context.messageID) return `${OPEN.pending} a staged checkpoint is waiting for your next action.`
+    // Two checkpoint calls in one step: the first holds the staging and the second's edit
+    // cannot replace it; a duplicate of the same publication shares it, as ever.
+    if (staged?.boundary === context.messageID) return staged.proposal && staged.proposal.publication.id !== context.id
+      ? `${OPEN.refused} another checkpoint call of this step holds the staging; this call's edit was not staged. Its cut lands at your next step.`
+      : `${OPEN.pending} a staged checkpoint is waiting for your next action.`
+    // `{}` asks the compactor to generate, which would replace a staged edit: refused here,
+    // before the hold, a base or the gate is touched. The two are never merged — the staged
+    // edit was validated against the evidence of its own build, and this step may carry edits
+    // whose results it never saw. With nothing staged `{}` stages a bare boundary, as ever.
+    if (!edited && staged?.proposal) return `${OPEN.refused} {} asks the compactor to generate, which would replace the staged edit; it was not staged. The staged cut lands at your next step — re-send an edit to move its boundary.`
     // The refusals admission itself would make, made here: never stage a cut the
     // machinery could not apply at the very next step. The wording matches admission.
+    const cycle = index < 0 ? rows : rows.slice(index + 1)
     const scale = usageScale(rows)
-    const growth = durableTokens(index < 0 ? rows : rows.slice(index + 1)) * scale
+    const growth = durableTokens(cycle) * scale
     const key = `${checkpoint ?? ""}:${growth}`
     if (entry.guard !== undefined) return `${OPEN.pending} A compaction request is guarded as pending; completion is not confirmed.`
     if ((entry.cooldownUntil ?? 0) > Date.now()) return `${OPEN.refused} A failed cut is cooling down; retry after three minutes.`
@@ -1676,8 +1694,9 @@ export function createController(context: Plugin.Context) {
     // retry's omissions carry from it the same way, in its round over its
     // checkpoint alone. `{}` delegates to the compactor, so it consumes the base.
     const kept = entry.refused
-    const carried = edited && kept?.checkpoint === checkpoint && sameRound(kept.round, info) ? kept.handoff : undefined
-    entry.refused = carried ? kept : undefined
+    const retry = edited && kept?.checkpoint === checkpoint && sameRound(kept.round, info) ? kept : undefined
+    const carried = retry?.handoff
+    entry.refused = retry
     const earlier = staged?.proposal?.handoff ?? carried
     const restaged = staged !== undefined
     const incoming = earlier && input.archive === undefined ? { ...input, archive: earlier.archive } : input
@@ -1691,6 +1710,20 @@ export function createController(context: Plugin.Context) {
     entry.hold = { boundary: context.messageID, round: { busy: info.time.busy, idle: info.time.idle }, at: Date.now() }
     let proposal: Proposal | undefined, regenerate: string | undefined, notes = ""
     if (edited) try {
+      // The record the proposal will hold: the steps the earlier staging or the refused base
+      // recorded, then this step's — or why this step cannot carry a cut. A carried step is
+      // judged again here, before anything is composed over its edit: one that failed since
+      // refuses the call.
+      const steps = staged?.proposal?.steps ?? retry?.steps ?? []
+      const failed = stepFailure(cycle, steps)
+      if (failed) {
+        entry.refused = undefined // a base whose step failed carries nothing
+        throw new HandoffError(staged?.proposal
+          ? `the earlier staged call's step can no longer carry its edit (${failed}); that cut lands at your next step, the compactor generating`
+          : `the refused edit of this round stands in a step that can no longer carry a cut (${failed}), so nothing carries from it; send the whole edit again`)
+      }
+      const current = stagedStep(cycle, context)
+      const record = "reason" in current ? current.reason : [...steps, current.step]
       const existing = await memoryAt(sessionID, rows, checkpoint)
       const parsed = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
         new Set(existing.catalog.keys()), archived)))
@@ -1705,13 +1738,16 @@ export function createController(context: Plugin.Context) {
       // it alone holds over the standing rules.
       if (size > memoryBudget) {
         const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(handoff.working.constraints))
-        // Size is the one refusal that keeps a base, and only with nothing staged: this
-        // handoff passed every check but its size. A refused re-stage keeps none, since
+        // Size is the one refusal that keeps a base, and only with nothing staged in a step
+        // that can carry a cut: this handoff passed every check but its size, and the base
+        // keeps the record for the retry built over it. A refused re-stage keeps none, since
         // it cannot be retried — the earlier staging's cut applies at the next build.
-        if (staged === undefined) entry.refused = { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff }
+        const baseKept = typeof record !== "string"
+        if (staged === undefined) entry.refused = baseKept ? { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff, steps: record } : undefined
         throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${staged
           ? ". The earlier staged edit stands and its cut lands at your next step"
-          : ", then re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it — or send {} for compactor generation"}`)
+          : baseKept ? ", then re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it — or send {} for compactor generation"
+          : `: ${record} Nothing carries from this edit: send it whole and shorter`}`)
       }
       entry.refused = undefined // consumed by the first call built on it that validates
       // A refused edit is the parse base alone: the retry takes the committed state's
@@ -1722,10 +1758,13 @@ export function createController(context: Plugin.Context) {
       const length = noteWords(handoff.archive)
       if (length >= NOTE_LONG) notes += `${TEXT.archiveLong}${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
       const observed = entry.evidence
-      regenerate = !observed ? "No current main-model evidence observation is available."
-        : observed.checkpoint !== checkpoint ? "The base checkpoint changed."
-        : changedEvidence(observed.value, index < 0 ? rows : rows.slice(index + 1), context)
-      if (!regenerate) proposal = { checkpoint, evidence: observed!.value, publication: { messageID: context.messageID, id: context.id }, handoff }
+      if (typeof record === "string") regenerate = record
+      else {
+        regenerate = !observed ? "No current main-model evidence observation is available."
+          : observed.checkpoint !== checkpoint ? "The base checkpoint changed."
+          : changedEvidence(observed.value, cycle, context)
+        if (!regenerate) proposal = { checkpoint, evidence: observed!.value, publication: { messageID: context.messageID, id: context.id }, handoff, steps: record }
+      }
     } catch (error) {
       entry.hold = staged
       log("checkpoint edit", error)
@@ -1734,7 +1773,7 @@ export function createController(context: Plugin.Context) {
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
-    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary and edit replace it.`
+    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.`
       : proposal && carried ? `${TEXT.builtOver}: the archive and the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
       : regenerate ? `${TEXT.editNotStaged}${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${TEXT.next} the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
   }

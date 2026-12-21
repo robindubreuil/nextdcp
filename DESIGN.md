@@ -242,12 +242,31 @@ noncompleted compaction controls are not evidence. Payload keys named `time` or
 `tokens` inside user/tool data remain evidence, not bookkeeping.
 
 A newly admitted edit stages its base checkpoint, fence, validated full handoff,
-and ToolContext message/call IDs. At the archived cut, require the same base and
-ordered evidence **inside the staged span** — the rows from the parent checkpoint
-through the call itself — excluding only the proposal's own sole `checkpoint_now`
-publication. The tool must have completed successfully; another tool in its step
-precludes direct use. Rows after the boundary are not its evidence: a late user
-message or tool result rides live beside the summary and cannot invalidate it.
+ToolContext message/call IDs, and a **record of its step**: the row, the checkpoint
+call, and every other tool part of that row, whatever it is — by id, name and the
+hash of its input as stored. A step is staged as a whole. Beside exactly one
+checkpoint call, every other tool part must be a built-in file edit (`path`,
+`oldString`, `newString`) or write (`path`, `content`) whose input is in — a part
+still streaming holds its input as text and is refused, never hashed — and that
+has not failed. Anything else (a shell, a read, a second checkpoint, a failed
+edit) leaves the edit unstaged and the compactor generates: the answer names the
+call and asks for the checkpoint again as the only call of a step. Text, reasoning
+and other non-tool parts beside the call are ignored. Measured on one installation
+(2026-12-21): beside 5,107 `checkpoint_now` parts a message holds only `text`,
+`reasoning` and tool parts, and the file edits among them are 151 completed
+`edit`, 62 completed `write` and 9 errored `edit` parts.
+
+At the archived cut, require the same base and ordered evidence **inside the
+staged span** — the rows from the parent checkpoint through the call itself —
+excluding only the proposal's own publication row, and judge every recorded step
+there: its row found exactly once, its checkpoint call completed, and its tool
+parts its checkpoint and the siblings it recorded, no others — a part that arrived
+after staging regenerates — each completed with the name and the input hash it
+had. A failure warns, naming the step and the call beside the checkpoint, and
+selects compactor regeneration; the publication row is archived with the cut, so
+a sibling's result stays recallable by id. Rows after the boundary are not its
+evidence: a late user message or tool result rides live beside the summary and
+cannot invalidate it.
 Revalidate with the same parser at the cut; an entry that revalidation refuses is
 dropped and disclosed. A missing observation, changed evidence inside the span or
 a changed base selects compactor regeneration, never a stale commit.
@@ -269,7 +288,20 @@ third call still reports the first edit's loss. The base is consumed by the
 first call built on it that validates — the regenerate path too — and by `{}`;
 a retry refused for its schema, language or conclusions keeps it; the round's
 end, a staged revert, a later round or another checkpoint drops it. It is never
-a hold: no cut is staged at the refused call's boundary. A refused re-stage
+a hold: no cut is staged at the refused call's boundary.
+
+Both carry paths carry the step record: a re-stage's proposal holds the earlier
+staging's steps and then its own, and a size-refused base keeps its step for the
+retry built over it — the base itself is never applied, so it is never judged
+alone. A carried step is judged again at staging, before anything is composed
+over its edit: one that failed since refuses the call, restoring the earlier hold
+or dropping the base, and says so. A size refusal in a step that cannot carry a
+cut keeps no base either, and its refusal says both. A second checkpoint call of
+the same step is told that the other holds the staging and that its edit was not
+staged, and still regenerates at the cut. `{}` over a staged edit is refused
+before the hold, a base or the gate is touched: the staged edit was validated
+against the evidence of its own build, and a later step may carry edits whose
+results it never saw, so the two are never merged. A refused re-stage
 keeps no base, for it cannot be retried — its own row applies the earlier
 staging's cut at the next build — and its refusal says that the earlier staging
 stands. A staging whose boundary left the cycle — cut over,
@@ -966,7 +998,9 @@ capacity check.
   permitting another edit. Pending, duplicate-boundary and cooldown safeguards
   apply at staging; a concurrent duplicate of the same publication shares the
   staging, while a later call in the round continues on the earlier edit — a
-  re-stage over a staging, a changed-fields retry over a size-refused one;
+  re-stage over a staging, a changed-fields retry over a size-refused one, each
+  carrying the recorded steps; a second checkpoint call of the same step is
+  refused by name, and `{}` never replaces a staged edit;
   a refused apply is explicit and re-stageable.
 
 All admission paths share one session guard. Context hooks never await the
