@@ -4472,6 +4472,20 @@ test("an edit refused for its size stays the round's base: the refusal names the
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0, "no call of the round asked for a generation")
 })
 
+test("a retry over a size-refused edit whose own step cannot carry a cut keeps the base: the call sent again, the state alone, stages over it", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "Ship Issue 2.")]
+  assert.match((await publishCheckpoint(h, oversized())).output, /^Not admitted: the merged state.*then send state alone at ~\d+ tokens or less/)
+  const retry = await publishCheckpoint(h, shrunk(), true, callAt(2), [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }])
+  assert.match(retry.output, /^Prepared:.*Edit not staged: the bash beside it is not a file edit or write; send the checkpoint again as the only call of a step\. The compactor will generate from the staged boundary\./,
+    "the retry validated over the base and came under the ceiling; only its step cannot carry the cut")
+  const again = await publishCheckpoint(h, shrunk(), true, callAt(3))
+  assert.match(again.output, /^Prepared:.*edit staged/, "a call that staged no edit consumed nothing: the state-only call still carries the refused edit's archive")
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(cut.metadata.nextdcp.author, "main", "the third call's publication owns the cut")
+  assert.equal((await h.store.getCheckpoint("c1")).episode.summary, "Title: First edit\nThe first edit concluded this and ruled out the other path.", "the refused call's archive")
+})
+
 test("over a size-refused base the omissions carry — lanes, next, objective — and a field sent empty empties", async () => {
   const lane = (name, status, extra = {}) => ({ lane: name, status, ...extra })
   const h = harness({ idle: false, budget: false })
@@ -4569,13 +4583,15 @@ test("over a size-refused base the digest compares against the committed state: 
     "the refused edit's own digest was never returned, so the retry reports its findings against what it replaces")
 })
 
-test("the regenerate path over a size-refused base carries nothing it says and consumes the base", async () => {
+test("the regenerate path over a size-refused base stages no edit and keeps the base: the state alone, sent again once evidence is observed, stages over it", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
   await publishCheckpoint(h, oversized(), false)
   const retry = await publishCheckpoint(h, shrunk(), false, callAt(2))
   assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Edit not staged: No current main-model evidence observation is available\. The compactor will generate from the staged boundary\. /)
-  assert.match((await publishCheckpoint(h, shrunk(), false, callAt(3))).output, /^Not admitted: an authored edit needs archive conclusions/)
+  const again = await publishCheckpoint(h, shrunk(), true, callAt(3))
+  assert.match(again.output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged/,
+    "nothing was consumed by a call that staged no edit: the base is spent by a proposal alone")
 })
 
 test("an explicit empty archive over a size-refused base is refused and carries nothing; the base stands for the next call", async () => {

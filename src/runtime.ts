@@ -1742,6 +1742,9 @@ export function createController(context: Plugin.Context) {
         // that can carry a cut: this handoff passed every check but its size, and the base
         // keeps the record for the retry built over it. A refused re-stage keeps none, since
         // it cannot be retried — the earlier staging's cut applies at the next build.
+        // The base survives until a proposal is created over it, never the first call that
+        // validates: a retry whose own step cannot carry a cut stages no edit, and its
+        // "again" must still carry the base — a state-only re-send has no archive of its own.
         const baseKept = typeof record !== "string"
         if (staged === undefined) entry.refused = baseKept ? { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff, steps: record } : undefined
         throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${staged
@@ -1749,7 +1752,6 @@ export function createController(context: Plugin.Context) {
           : baseKept ? `, then ${retryClause(size, memoryBudget, sections)} — or send {} for compactor generation`
           : `: ${record} Nothing carries from this edit: send it whole and shorter`}`)
       }
-      entry.refused = undefined // consumed by the first call built on it that validates
       // A refused edit is the parse base alone: the retry takes the committed state's
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carried ? existing : undefined
@@ -1763,7 +1765,10 @@ export function createController(context: Plugin.Context) {
         regenerate = !observed ? "No current main-model evidence observation is available."
           : observed.checkpoint !== checkpoint ? "The base checkpoint changed."
           : changedEvidence(observed.value, cycle, context)
-        if (!regenerate) proposal = { checkpoint, evidence: observed!.value, publication: { messageID: context.messageID, id: context.id }, handoff, steps: record }
+        if (!regenerate) {
+          proposal = { checkpoint, evidence: observed!.value, publication: { messageID: context.messageID, id: context.id }, handoff, steps: record }
+          entry.refused = undefined // consumed by the proposal built over it: the staging carries from here
+        }
       }
     } catch (error) {
       entry.hold = staged
@@ -1773,8 +1778,9 @@ export function createController(context: Plugin.Context) {
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
-    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.`
-      : proposal && carried ? `${TEXT.builtOver}: the archive and the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
+    // A re-stage over a bare boundary may still be built over the refused base (0.45.0: the
+    // base is spent by a proposal alone), so the two clauses are said independently.
+    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.` : ""}${proposal && carried ? `${TEXT.builtOver}: the archive and the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
       : regenerate ? `${TEXT.editNotStaged}${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${TEXT.next} the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
   }
 
