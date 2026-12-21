@@ -24,7 +24,7 @@ const NOT_FOUND = "quote not found in a user message of this cut"
 /** A quote that repeats a standing rule's wording locates only where the user wrote exactly that. */
 const ECHO = "it repeats a standing rule's wording — quote the user's own words"
 const MALFORMED = "malformed: {constraint, quote} strings, quote non-empty, optional messageID"
-const MALFORMED_RULES = "constraints must be a list of rules {rule, quote?, replaces?} or user quotes"
+const MALFORMED_RULES = "constraints must be a list of rules {rule, quote?, replaces?, messageID?, sources?} or user quotes"
 /** A stored rule: the formulation the next context reads, the user's pinned words, their message. */
 const stored = (rule, messageID = "") => ({ rule, quote: rule, messageID })
 
@@ -290,12 +290,18 @@ test("malformed or incomplete responses fail closed without leaking output", () 
     assert.throws(() => parseHandoff(response, undefined, [], ids), (error) => !error.message.includes("secret-token"))
   }
   for (const [invalid, problem] of [
-    [null, "working must be an object"], [[], "working must be an object"], [{ ...working(), unknown: "x" }, "unknown field unknown"],
+    [null, "working must be an object"], [[], "working must be an object"],
+    [{ ...working(), stray: "x" }, "unknown field stray; working takes objective, replyLanguage, constraints, lanes, state, next, references"],
+    [{ ...working(), stray: "x", other: 1 }, "unknown fields stray, other; working takes objective, replyLanguage, constraints, lanes, state, next, references"],
     [working({ objective: "" }), "objective must be text"], [working({ state: [""] }), "state must be a string list"],
     [working({ constraints: "not a list" }), MALFORMED_RULES],
-    [working({ constraints: [{ rule: "A rule.", quote: "proof", replaces: "one rule, not a list" }] }), MALFORMED_RULES],
-    [working({ constraints: [{ rule: "", quote: "proof" }] }), MALFORMED_RULES],
-    [working({ references: [{ id: "E1" }] }), "references must be a list of {id, why} pairs"],
+    // A list's first bad entry is named by its place and its own defect, never as the whole list.
+    [working({ constraints: [{ rule: "A rule.", quote: "proof", replaces: "one rule, not a list" }] }), "constraints[0]: replaces must be a string list"],
+    [working({ constraints: [{ rule: "A rule.", quote: "proof" }, { rule: "", quote: "proof" }] }), "constraints[1]: rule must be text"],
+    [working({ constraints: [{ rule: "A rule.", quote: "proof", typo: 1 }] }), "constraints[0]: unknown typo"],
+    [working({ constraints: [7] }), `constraints[0]: must be a rule {rule, quote?, replaces?, messageID?, sources?} or a user quote`],
+    [working({ references: [{ id: "E1" }] }), "references[0]: why must be text"],
+    [working({ references: [{ id: "E1", why: "Prior decision", note: "x" }] }), "references[0]: unknown note"],
   ]) {
     // A malformed present field fails the whole handoff; a prior state never patches it.
     assert.throws(() => parseHandoff(raw({ working: invalid }), structured(working()), [], ids),
@@ -333,6 +339,12 @@ test("lanes are admitted one by one: a bare string is a pending lane, a status i
   assert.deepEqual(lanesOf(working()), [], "a record written before lanes existed has none")
   assert.throws(() => parseHandoff(raw({ working: working({ lanes: "Design" }) }), undefined, [], ids),
     /^Error: Handoff has an invalid handoff schema: lanes must be a list of lanes \{lane, status: pending\|active\|done, doneWhen\?, evidence\?\} or of lane names$/, "only a field that is no list fails the handoff")
+  // An edit is refused for an entry's stray key, by its place: what it meant is lost on admission.
+  // Under generation every entry is admitted on its own, as ever.
+  const typoed = [lane("Design", "active"), { lane: "Build", status: "done", evidenc: "6bca214" }]
+  assert.deepEqual(laneEdit(typoed).working.lanes, [lane("Design", "active"), lane("Build", "done")], "generated: the entry is admitted without the key it misspelled")
+  assert.throws(() => laneEdit(typoed, working(), true),
+    /^Error: Handoff has an invalid handoff schema: working\.lanes\[1\]: unknown evidenc; expect lane, status, doneWhen, evidence$/)
 })
 
 test("a lane keeps its doneWhen until done and its evidence once done through a trimmed resend; each leaves with its status", () => {

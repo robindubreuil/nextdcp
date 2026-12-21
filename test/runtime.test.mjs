@@ -273,6 +273,8 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { query: "SECOND_SCOPE_ONLY" }), /recall id=E2 page 1/, "scoping never mutates the shared corpus")
 
   assert.match(await h.controller.recall("s", { id: "E1", episode: "E1" }), /episode applies only to a query/)
+  // The schema is open: closed, the host would delete a misspelled key without a word.
+  assert.match(await h.controller.recall("s", { id: "E1", episod: "E1" }), /^Unknown episod; recall takes id, query, episode, layer, page\.$/)
   for (const episode of ["", "E", "E0", "E-1", "E1 layer tools", 1]) assert.match(await h.controller.recall("s", { query: "episcope", episode }), /exact episode label/)
   assert.match(await h.controller.recall("s", { query: "episcope", episode: "E999" }), /No episode "E999" in the active archive/)
   h.state.rows = [completed("c1", first)]
@@ -1298,7 +1300,7 @@ test("a note not in English is repaired once, then reduced to its episode name �
 test("a main-authored note or prose not in English is refused by name, whatever the user wrote, and {} still generates", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "请继续。")]
-  const refusal = (fields) => new RegExp(`^Not admitted: Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks \\(not in English: ${fields}\\)\\. Nothing was truncated or requested\\.$`)
+  const refusal = (fields) => new RegExp(`^Not admitted: Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks \\(not in English: ${fields}\\)\\. Nothing of this edit was kept: send it whole again\\.$`)
   const cjk = { archive: "Title: 验证修复\n继续验证修复结果。", working: { ...h.state.handoff.working, objective: "调查并修复对话层污染问题" } }
   assert.match((await publishCheckpoint(h, cjk, false, { ...toolContext, messageID: "cjk", id: "cjk-cut" })).output, refusal("the note, objective"))
   assert.match((await publishCheckpoint(h, { ...cjk, archive: "标题：验证修复\n继续验证修复结果。" }, false, { ...toolContext, messageID: "titled", id: "titled-cut" })).output, refusal("the note, objective"))
@@ -3048,9 +3050,10 @@ test("checkpoint_now registers approval-free beside recall, and model-facing cop
     assert.equal(tool.description, CHECKPOINT_NOW_DESCRIPTION)
     assert.deepEqual(tool.options, { codemode: false })
     assert.equal(tool.input.required, undefined)
-    assert.equal(tool.input.additionalProperties, false)
+    assert.equal(tool.input.additionalProperties, undefined, "0.47.0: open, so a stray key reaches the refusal that names it")
     assert.deepEqual(tool.input, CHECKPOINT_INPUT)
     assert.deepEqual(Object.keys(tool.input.properties), ["archive", "working", "retire"])
+    assert.equal(h.state.tools.get("recall").input.additionalProperties, undefined, "recall's schema is open too: a stray key reaches the refusal that names it")
     assert.equal(h.state.permissions.length, 0, "registration prompts no permission")
     for (const text of [CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, budgetGateNotice(12_345, 60_000, 200_000), budgetGateNotice(12_345, 60_000)])
       assert.ok(!text.includes("NextDCP"), "model-facing copy names no product")
@@ -3233,7 +3236,7 @@ test("malformed edits are refused before admission, and a first seed needs the o
   for (const [input, problem] of [
     [{ keep: "obsolete API" }, /unknown keep; expect archive, working, retire/],
     // A first seed's missing objective carries its repair for the author, who reads a refusal once.
-    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing was truncated or requested\.$/],
+    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing of this edit was kept: send it whole again\.$/],
     [edit({ ...h.state.handoff.working, state: "not a list" }), /state must be a string list/],
     [{ ...edit(h.state.handoff.working), retire: "no" }, /retire must be an array/],
   ]) {
@@ -3266,7 +3269,7 @@ test("a first seed may carry only the objective; an untitled note is named and a
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c1", cut)]
   const noteless = await publishCheckpoint(h, { working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "second", id: "second-cut" })
-  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send \{\} for compactor generation\. Nothing was truncated or requested\.$/)
+  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send \{\} for compactor generation\. Nothing of this edit was kept: send it whole again\.$/)
   const resent = await publishCheckpoint(h, { archive: "Title: Release verified\nTests pass; the tag is not pushed yet.", working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "third", id: "third-cut" })
   assert.match(resent.output, /^Prepared:.*Validated working-state edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/, "the re-send stages over nothing: the refusal left no earlier staging")
   await compactRows(h, [...h.state.rows, running("c2")])
@@ -4459,7 +4462,7 @@ test("a re-stage that fails validation restores the earlier staging", async () =
   assert.match((await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "FIRST_EDIT_STANDS" }))).output, /edit staged/)
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const broken = await publishCheckpoint(h, edit({ ...h.state.handoff.working, state: "not a list" }), true, later)
-  assert.match(broken.output, /^Not admitted: Handoff has an invalid handoff schema: state must be a string list\. Nothing was truncated or requested\./)
+  assert.match(broken.output, /^Not admitted: Invalid checkpoint edit schema: state must be a string list\. Nothing of this edit was kept: send it whole again\. The earlier staged edit stands and its cut lands at your next step\.$/)
   assert.match(await h.controller.checkpointNow({}, toolContext), /^Already pending: a staged checkpoint is waiting for your next action\./, "the earlier call's staging stands")
   assert.match(await h.controller.checkpointNow(edit({ ...h.state.handoff.working, objective: "FIRST_EDIT_STANDS" }), later), /Re-staged over the earlier call.*edit staged/)
 })
@@ -4577,6 +4580,22 @@ test("a {} call over a staged edit is refused before anything is touched, and th
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(cut.metadata.nextdcp.author, "main")
   assert.match(cut.summary, /STAGED_EDIT/)
+})
+
+test("a refused validation keeps nothing and says so; over a staged edit, that edit still lands its cut", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  const beside = [fileEdit("edit-1")]
+  assert.match((await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "FIRST_STANDS" }), true, toolContext, beside)).output, /edit staged/)
+  settle(beside[0])
+  // The tool's schema is open, so the stray key arrives here and is named; nothing of the edit is kept.
+  const stray = await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "STRAY_NEVER_LANDS", progres: "a typo" }), true, callAt(2), [fileEdit("edit-2")])
+  assert.match(stray.output, /^Not admitted: Invalid checkpoint edit schema: unknown field progres; working takes objective, replyLanguage, constraints, lanes, state, next, references\. Nothing of this edit was kept: send it whole again\. The earlier staged edit stands and its cut lands at your next step\.$/)
+  assert.equal((await h.store.getCall("edit-2").catch(() => undefined)), undefined, "the refused call's step rides live: nothing of it was applied early")
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(cut.metadata.nextdcp.author, "main")
+  assert.match(cut.summary, /FIRST_STANDS/)
+  assert.doesNotMatch(cut.summary, /STRAY_NEVER_LANDS/)
 })
 
 test("a size refusal over a staged edit leaves the earlier hold whole with its record: the sibling edit beside the earlier call still lands", async () => {
@@ -4951,7 +4970,7 @@ test("a spilled batch of a staged edit that gave way is named in the note, one b
 })
 
 test("a blank objective is not sent: over a prior state it carries like an omitted one, and at a first seed it is the objective refusal with its repair", async () => {
-  const repair = /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing was truncated or requested\.$/
+  const repair = /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing of this edit was kept: send it whole again\.$/
   const first = harness({ idle: false, budget: false })
   first.state.rows = [user("u1", "work")]
   for (const blank of ["", " ", "\n\t"]) {

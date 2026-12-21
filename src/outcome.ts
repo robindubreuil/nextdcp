@@ -18,6 +18,12 @@ export const TEXT = {
   /** A refusal for size alone, which goes on with its ceiling and advice. */
   size: "the merged state is ~",
   untouched: ". Nothing was truncated or requested.",
+  /** A refusal for what the edit says — its schema, language or proof: no base is kept. */
+  editRefused: ". Nothing of this edit was kept: send it whole again.",
+  /** Over a staged edit: its cut lands anyway. */
+  stands: " The earlier staged edit stands and its cut lands at your next step.",
+  /** The base a refusal kept is spent: its round ended or a cut landed. */
+  dead: " Nothing carries from the edit refused earlier: its round ended or a cut landed.",
   resent: " re-sent — already kept",
   restaged: " Re-staged over the earlier call of this round",
   builtOver: " Built over the refused edit of this round",
@@ -190,7 +196,9 @@ export function read(result: unknown, status: unknown, errorType: unknown = null
     for (const { kind, reason } of dropped(note)) why.push(`dropped: ${kind}: ${dropReason(kind, reason)}`)
     return { class: "staged", notes, why: [...new Set(why)] }
   }
-  const rest = (opening: string) => text.slice(opening.length).replace(TEXT.untouched, "")
+  // What a refusal ends with says what was kept or still stands, never why: left unread.
+  const rest = (opening: string) => [TEXT.untouched, TEXT.editRefused, TEXT.stands, TEXT.dead]
+    .reduce((said, tail) => said.replace(tail, ""), text.slice(opening.length))
   if (text.startsWith(OPEN.refused)) {
     return rest(OPEN.refused).includes(TEXT.size) ? { class: "size", notes, why: [] }
       : { class: "refused", notes, why: [`refused: ${head(rest(OPEN.refused)) || "no reason given"}`] }

@@ -27,6 +27,11 @@ type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>
 type Store = ReturnType<typeof createStore>
 type RecallInput = { readonly id?: string; readonly query?: string; readonly episode?: string; readonly layer?: Layer; readonly page?: number }
+/** What recall takes. Open, like the checkpoint's: the host deletes an unlisted key of a closed
+ *  object without a word, so a stray key is checked at execution and refused by name. */
+const RECALL_INPUT = {
+  type: "object", properties: { id: { type: "string" }, query: { type: "string" }, episode: { type: "string", pattern: "^E[1-9][0-9]*$", description: "Optional query-only scope: one exact episode label, e.g. E57." }, layer: { type: "string", enum: [...LAYERS] }, page: { type: "integer", minimum: 1 } },
+} as const
 /** When a render was taken: under which of the session's write journals (the store drops
  *  one with its session) and at what absolute write position. */
 type Rendered = { readonly journal: WriteJournal; readonly at: number }
@@ -222,6 +227,11 @@ const SWEEP_PAGES = 10
 const SWEEP_ROWS = 200
 
 /** Controller is independent of hook registration so fallback and concurrency can be tested. */
+/** An edit the validation refused for what it says — its schema, its language, its proof.
+ *  Nothing of it is kept: told apart from a step's refusal and the ceiling's, which keep
+ *  a base or a staged cut. */
+class EditRefused extends HandoffError {}
+
 export function createController(context: Plugin.Context) {
   const rawStorage = context.storage, lifecycle = createLifecycle(rawStorage)
   const ctx = { ...context, storage: lifecycle.storage }
@@ -1436,6 +1446,9 @@ export function createController(context: Plugin.Context) {
       const scope = typeof input.episode === "string" ? input.episode.trim() : undefined
       const page = input.page
       const layer: Layer = input.layer ?? "conversation"
+      // The schema is open (RECALL_INPUT): the host would delete a misspelled key unnamed.
+      const unknown = Object.keys(input).filter((key) => !(Object.keys(RECALL_INPUT.properties) as string[]).includes(key))
+      if (unknown.length) return `Unknown ${unknown.join(", ")}; recall takes ${Object.keys(RECALL_INPUT.properties).join(", ")}.`
       if ((!id && !query) || (id && query)) return "Provide either id or query."
       if (input.episode !== undefined && id) return "episode applies only to a query, not an id fetch."
       if (input.episode !== undefined && (scope === undefined || !/^E[1-9]\d*$/.test(scope))) return "episode must be an exact episode label, such as E57."
@@ -1771,7 +1784,7 @@ export function createController(context: Plugin.Context) {
     const retry = edited && kept?.checkpoint === checkpoint && sameRound(kept.round, info) ? kept : undefined
     const carried = retry?.handoff
     // A base outlived by its round or its checkpoint carries nothing: the next edit stands whole, and is told why.
-    const dead = edited && kept !== undefined && retry === undefined ? " Nothing carries from the edit refused earlier: its round ended or a cut landed." : ""
+    const dead = edited && kept !== undefined && retry === undefined ? TEXT.dead : ""
     entry.refused = retry
     const earlier = staged?.proposal?.handoff ?? carried
     const restaged = staged !== undefined
@@ -1801,8 +1814,13 @@ export function createController(context: Plugin.Context) {
       const current = stagedStep(cycle, context)
       const record = "reason" in current ? current.reason : [...steps, current.step]
       const existing = await memoryAt(sessionID, rows, checkpoint)
-      const parsed = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
-        new Set(existing.catalog.keys()), archived)))
+      // The validation's own refusal is marked: it kept nothing, where a step's or the
+      // ceiling's keeps a base or a staged cut, and its result says so (the catch below).
+      let parsed: Handoff
+      try {
+        parsed = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
+          new Set(existing.catalog.keys()), archived)))
+      } catch (error) { throw error instanceof HandoffError ? new EditRefused(error.message) : error }
       // Over a refused base, the handoff that stands tells what that edit dropped: its
       // refusal returned no digest. Size, notes and proposal all read the composed handoff,
       // so a second refusal keeps telling it too.
@@ -1872,7 +1890,10 @@ export function createController(context: Plugin.Context) {
     } catch (error) {
       entry.hold = staged
       log("checkpoint edit", error)
-      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${TEXT.untouched}${dead}`
+      // A refused validation kept nothing of the edit — no base, as the ceiling's refusal does —
+      // so it is sent whole; over a staged edit that edit still lands its cut at the next step.
+      const kept = error instanceof EditRefused ? `${TEXT.editRefused}${staged?.proposal ? TEXT.stands : ""}` : TEXT.untouched
+      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${kept}${dead}`
         : "Failed: the working-state edit could not be validated, so no checkpoint was requested."
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
@@ -2015,7 +2036,7 @@ export async function install(ctx: Plugin.Context) {
     editor.add({
       name: "recall",
       description: RECALL_DESCRIPTION,
-      input: { type: "object", properties: { id: { type: "string" }, query: { type: "string" }, episode: { type: "string", pattern: "^E[1-9][0-9]*$", description: "Optional query-only scope: one exact episode label, e.g. E57." }, layer: { type: "string", enum: [...LAYERS] }, page: { type: "integer", minimum: 1 } }, additionalProperties: false },
+      input: RECALL_INPUT,
       options: { codemode: false },
       execute: async (input, context) => ({ content: await controller.recall(context.sessionID, input as RecallInput) }),
     })

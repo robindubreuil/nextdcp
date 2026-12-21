@@ -33,8 +33,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.46.0: the spill is not said here — the author need do nothing about it up front, the
   // result sentence and the state's own pointer say it, and an advertised spill invites long
   // items; 1,240 measured, the cap itself.
+  // 0.47.0: nothing is closed — the host deletes an unlisted key of a closed object without a
+  // word, so a stray key never reached the refusal that names it; 15 fewer, 1,225 measured, the cap
+  // moves to 1,230.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1240, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1230, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -98,8 +101,16 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /unverified/i, "the rule is said once, in the field it governs")
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /your formulation|archived messages count|gather standing ones/, "the shapes live in the field descriptions, never twice")
-  for (const [schema, label] of [[CHECKPOINT_INPUT, "root"], [CHECKPOINT_INPUT.properties.working, "working"]])
-    assert.equal(schema.additionalProperties, false, `${label} stays closed; nested items are the validator's to name`)
+  // 0.47.0: open, because the host deletes an unlisted key of a closed object without a word
+  // whenever its required list is met — here always — so a stray key never reached the refusal.
+  // No schema library is in the deps, so the rule is walked, not simulated: nothing is closed.
+  const closed = (schema, path = "$") => [
+    ...(schema.additionalProperties === false ? [path] : []),
+    ...Object.entries(schema.properties ?? {}).flatMap(([key, inner]) => closed(inner, `${path}.${key}`)),
+    ...(schema.items ? closed(schema.items, `${path}[]`) : []),
+    ...(schema.anyOf ?? []).flatMap((inner, at) => closed(inner, `${path}|${at}`)),
+  ]
+  assert.deepEqual(closed(CHECKPOINT_INPUT), [], "a stray key reaches the validator at every depth, which names it")
 })
 
 test("the compactor is asked for continuation state and written conclusions, never a quota-filling recap", () => {

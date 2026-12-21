@@ -58,12 +58,33 @@ test("a first seed needs only the objective; a malformed field still fails close
 })
 
 test("rejections name the defect and the repair so a model recovers in one call", () => {
-  assert.throws(() => parseCheckpoint(edit({ extra: true }), base, [], ids), /unknown field extra/)
+  // Matched on the message: a regexp form reads String(error), which opens with "Error: ".
+  assert.throws(() => parseCheckpoint(edit({ extra: true }), base, [], ids),
+    (error) => error.message === "Invalid checkpoint edit schema: unknown field extra; working takes objective, replyLanguage, constraints, lanes, state, next, references")
   assert.throws(() => parseCheckpoint(edit({ state: "not a list" }), base, [], ids), /state must be a string list/)
   assert.throws(() => parseCheckpoint(edit({ objective: "Ship", constraints: [], state: "not a list", next: [], references: [] }), undefined, [], [], ids), /state must be a string list/)
   assert.throws(() => parseCheckpoint({ ...edit(), summary: "extra" }, base, [], ids), /unknown summary; expect archive, working, retire/)
   assert.throws(() => parseCheckpoint({ ...edit(), retire: "no" }, base, [], ids), /retire must be an array/)
   assert.equal(parseCheckpoint({ archive: "Sanitized outcome note without a title line." }, base, [], ids).archive, "Title: Sanitized outcome note without a title line.")
+})
+
+test("a stray key refuses the whole edit by name: its place, and where or how it was meant", () => {
+  const refuses = (input, problem) => assert.throws(() => parseCheckpoint(input, base, [], ids),
+    (error) => error.message === `Invalid checkpoint edit schema: ${problem}`, problem)
+  // The tool's schema is open for this (prompts.test.mjs): closed, the host deleted a stray key unnamed.
+  refuses({ archive: edit().archive, state: ["Misplaced"] }, "state is a working field: send it under working")
+  refuses(edit({ ...working, archive: edit().archive }), "archive is a root key: send it beside working, not under it")
+  refuses(edit({ ...working, retire: [] }), "retire is a root key: send it beside working, not under it")
+  refuses(edit({ ...working, spilled: { file: "spill.md", batches: [] } }), "working.spilled is the tool's own, carried from the base: send the edit without it")
+  refuses(edit({ ...working, lanes: [{ lane: "review", status: "done", progres: "half" }] }), "working.lanes[0]: unknown progres; expect lane, status, doneWhen, evidence")
+  refuses(edit({ ...working, constraints: [{ rule: "A rule.", quote: "Preserve local changes.", replacs: ["old"] }] }), "constraints[0]: unknown replacs")
+  refuses(edit({ ...working, references: [{ id: "E1", why: "Prior decision", becaus: "again" }] }), "references[0]: unknown becaus")
+  // Everything it names is said at once, and the same entries without the stray key are admitted.
+  refuses({ archive: edit().archive, objective: "Ship", lanes: [], summary: "x" }, "objective is a working field: send it under working; lanes is a working field: send it under working; unknown summary; expect archive, working, retire")
+  const whole = edit({ ...working, lanes: [{ lane: "review", status: "done", doneWhen: "agreed", evidence: "E12" }],
+    constraints: [{ rule: "A rule.", quote: "Preserve local changes.", replaces: [] }], references: [{ id: "E1", why: "Prior decision" }] })
+  assert.deepEqual(parseCheckpoint(whole, base, [], ids).working.lanes, [{ lane: "review", status: "done", evidence: "E12" }], "admitted; a done lane reads its evidence alone")
+  assert.deepEqual(parseCheckpoint({ ...edit(), retire: [] }, base, [], ids).working, { ...working, constraints: standing })
 })
 
 test("conclusions are required of a main author: no note or a bare title is refused by name, a one-line note is not", () => {
@@ -120,7 +141,7 @@ test("constraint omission is not retirement; a withdrawal needs a new-user quote
 test("malformed main edits fail without coercion or ignored fields; an invented reference or an unprovable retirement is refused", () => {
   for (const input of [null, [], { keep: "obsolete API" }, { ...edit(), extra: true }, edit({ state: "not a list" }), edit({ state: [""] }),
     edit({ extra: true }), { ...edit(), retire: null }, { archive: 7, working: {} },
-  ]) assert.throws(() => parseCheckpoint(input, base, [], ids), /Invalid checkpoint edit schema|invalid handoff schema/)
+  ]) assert.throws(() => parseCheckpoint(input, base, [], ids), /Invalid checkpoint edit schema: /, JSON.stringify(input))
   const invented = parseCheckpoint(edit({ references: [{ id: "E999", why: "Invented" }] }), base, [], ids)
   assert.deepEqual(invented.working.references, [])
   assert.deepEqual(invented.refused, [refusal("reference", "E999", "not an archived episode id")])

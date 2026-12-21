@@ -91,6 +91,10 @@ alone: a server outlives many sessions, and one put out is read again when it
 returns — rather than at each read of a chain.
 If the relevant episode is known, add a query-only scope, for example
 `recall({ query: "requestCompact", episode: "E16", layer: "tools" })`.
+`recall` takes `id`, `query`, `episode`, `layer` and `page` alone, and its schema,
+like `checkpoint_now`'s, is open: a key it does not take is refused by name
+(`Unknown querry; recall takes id, query, episode, layer, page.`) rather than
+deleted by the host without a word.
 This searches only that active episode's evidence; it never silently widens a
 miss to other episodes, off-chain originals or project graduated notes.
 Archive-note matches — the author's written conclusions — rank at every layer as

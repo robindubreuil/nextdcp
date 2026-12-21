@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, OBJECTIVE_REQUIRED, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
+import { AUTHOR_FIELDS, HandoffError, HANDOFF_SCHEMA, OBJECTIVE_REQUIRED, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
@@ -14,6 +14,10 @@ type Users = Parameters<typeof parseHandoff>[2]
 type Archived = Parameters<typeof parseHandoff>[4]
 export type Publication = { readonly messageID: string; readonly id: string }
 export type Evidence = readonly (readonly [string, string])[]
+
+/** How every schema refusal of an authored edit opens: an author edits a checkpoint, never a handoff. */
+export const EDIT_SCHEMA = "Invalid checkpoint edit schema: "
+const ROOT_KEYS: readonly string[] = ["archive", "working", "retire"]
 
 /** The one whole-edit refusal left to a main author. A thinking model's reasoning
  *  is neither replayed after the cut nor searched, so what it worked out must be
@@ -34,14 +38,28 @@ export const noteWords = (archive: string): number => (conclusions(archive).matc
  *  assistant statements or arbitrary tool output. An unprovable retirement is
  *  refused like any other entry, and a note or prose not in English comes back
  *  as `noteDrift` and `proseDrift`: the caller refuses it by name — no user
- *  message authorizes another language, so the archive is never asked. */
+ *  message authorizes another language, so the archive is never asked.
+ *
+ *  A stray key refuses the whole edit by name. The tool's schema is open for it
+ *  (CHECKPOINT_INPUT): the host deletes an unlisted key of a closed object without a
+ *  word whenever the object's required list is met, which here is always, so a
+ *  misspelled or misplaced key would vanish before this function saw it. */
 export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, archived: Archived = []): Handoff {
-  if (!object(input)) throw new HandoffError("Invalid checkpoint edit schema: input must be an object")
-  const unknown = Object.keys(input).filter((key) => !["archive", "working", "retire"].includes(key))
-  if (unknown.length) throw new HandoffError(`Invalid checkpoint edit schema: unknown ${unknown.join(", ")}; expect archive, working, retire`)
-  if (input.retire !== undefined && !Array.isArray(input.retire))
-    throw new HandoffError("Invalid checkpoint edit schema: retire must be an array of {constraint, quote}")
-  if (input.archive !== undefined && typeof input.archive !== "string") throw new HandoffError("Invalid checkpoint edit schema: archive must be text")
+  if (!object(input)) throw new HandoffError(`${EDIT_SCHEMA}input must be an object`)
+  // A working field sent at the root is the edit misplaced, said with its repair; anything else is unknown.
+  const root = Object.keys(input).filter((key) => !ROOT_KEYS.includes(key))
+  const misplaced = root.filter((key) => AUTHOR_FIELDS.includes(key)), unknown = root.filter((key) => !AUTHOR_FIELDS.includes(key))
+  if (root.length) throw new HandoffError(EDIT_SCHEMA + [
+    ...misplaced.map((key) => `${key} is a working field: send it under working`),
+    ...(unknown.length ? [`unknown ${unknown.join(", ")}; expect archive, working, retire`] : []),
+  ].join("; "))
+  if (input.retire !== undefined && !Array.isArray(input.retire)) throw new HandoffError(`${EDIT_SCHEMA}retire must be an array of {constraint, quote}`)
+  if (input.archive !== undefined && typeof input.archive !== "string") throw new HandoffError(`${EDIT_SCHEMA}archive must be text`)
+  if (input.working != null && !object(input.working)) throw new HandoffError(`${EDIT_SCHEMA}working must be an object`)
+  // A root key sent under working, and the tool's own field: an edit's working is adopted, not merged.
+  const under = Object.keys(input.working ?? {}), atRoot = under.find((key) => ROOT_KEYS.includes(key))
+  if (atRoot) throw new HandoffError(`${EDIT_SCHEMA}${atRoot} is a root key: send it beside working, not under it`)
+  if (under.includes("spilled")) throw new HandoffError(`${EDIT_SCHEMA}working.spilled is the tool's own, carried from the base: send the edit without it`)
   const note = (input.archive ?? "").trim()
   if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED)
   // A first seed needs only the objective: the other fields start empty, and models
@@ -53,9 +71,9 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   try {
     return parseHandoff(JSON.stringify({ archive: note, working: working ?? {}, retiredConstraints: input.retire ?? [] }), base, users, ids, archived, true)
   } catch (error) {
-    if (error instanceof HandoffError && error.message.endsWith(OBJECTIVE_REQUIRED))
-      throw new HandoffError(`${error.message}: send {"working":{"objective":"…"}} or {} for compactor generation`)
-    throw error
+    if (!(error instanceof HandoffError)) throw error
+    const message = error.message.startsWith(HANDOFF_SCHEMA) ? EDIT_SCHEMA + error.message.slice(HANDOFF_SCHEMA.length) : error.message
+    throw new HandoffError(message.endsWith(OBJECTIVE_REQUIRED) ? `${message}: send {"working":{"objective":"…"}} or {} for compactor generation` : message)
   }
 }
 
@@ -164,18 +182,21 @@ export function changedEvidence(before: Evidence, rows: readonly Row[], publicat
 
 // Always-on with the two tool descriptions, this schema stays under the cap
 // test/prompts.test.mjs sets. The validator names every defect anyway — an empty
-// string, an unknown field — so the schema spends nothing on minLength or on closing
-// nested items; only the top-level objects are closed. A constraint is a union with the
-// entry first: a consumer that flattens a union to its first branch sees the entry alone,
-// and the order is the instruction — the entry is a new rule's shape, a string a
-// restatement or the user's own words, which the validator judges.
+// string, an unknown field — so the schema spends nothing on minLength, and nothing is
+// closed: the host deletes an unlisted key of a closed object without a word whenever
+// the object's required list is met, which here is always, so until 0.47.0 a misspelled
+// or misplaced key never reached the refusal that names it. Open, it does, and the whole
+// edit is refused by name. A constraint is a union with the entry first: a consumer that
+// flattens a union to its first branch sees the entry alone, and the order is the
+// instruction — the entry is a new rule's shape, a string a restatement or the user's own
+// words, which the validator judges.
 const text = { type: "string" } as const
 const list = { type: "array", items: text } as const
 const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
 export const CHECKPOINT_INPUT = {
-  type: "object", additionalProperties: false, properties: {
+  type: "object", properties: {
     archive: { ...text, description: "Required unless an edit of this round since the last cut carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
-    working: { type: "object", additionalProperties: false, properties: {
+    working: { type: "object", properties: {
       objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",

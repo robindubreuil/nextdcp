@@ -20,6 +20,12 @@ test("read: the opening that places a result in its class", () => {
     { class: "refused", notes: [], why: ["refused: checkpointing needs an active round without a staged revert"] })
   assert.deepEqual(read("Not admitted: Invalid constraint retirement. Nothing was truncated or requested.", "completed"),
     { class: "refused", notes: [], why: ["refused: Invalid constraint retirement"] })
+  // 0.47.0: what a refusal ends with says what was kept or still stands, never why: left unread.
+  // The head stays the schema's opening, as ever: a reason's class, gathered across builds.
+  const editRefused = { class: "refused", notes: [], why: ["refused: Invalid checkpoint edit schema"] }
+  assert.deepEqual(read("Not admitted: Invalid checkpoint edit schema: state must be a string list. Nothing of this edit was kept: send it whole again.", "completed"), editRefused)
+  assert.deepEqual(read("Not admitted: Invalid checkpoint edit schema: state must be a string list. Nothing of this edit was kept: send it whole again. The earlier staged edit stands and its cut lands at your next step.", "completed"), editRefused)
+  assert.deepEqual(read("Not admitted: Invalid checkpoint edit schema: state must be a string list. Nothing of this edit was kept: send it whole again. Nothing carries from the edit refused earlier: its round ended or a cut landed.", "completed"), editRefused)
   assert.deepEqual(read("Not admitted: provide a working-state edit object, or {} for compactor generation.", "completed"),
     { class: "refused", notes: [], why: ["refused: provide a working-state edit object"] })
   assert.deepEqual(read("Not admitted:", "completed"), { class: "refused", notes: [], why: ["refused: no reason given"] })

@@ -153,6 +153,9 @@ export { QUEUED }
  *  next cut to prove. As in the corpus, a quote that echoes a standing rule's
  *  wording counts only where the user wrote exactly that. */
 const inQueued = (admitting: readonly UserSource[], quote: string, echoes: boolean): boolean => !!matchSource(admitting, quote, undefined, !echoes)
+/** How the validator refuses a handoff's schema. An authored edit hears its own wording
+ *  (checkpoint.ts): an author edits a checkpoint, never a handoff. */
+export const HANDOFF_SCHEMA = "Handoff has an invalid handoff schema: "
 /** The one field a first seed cannot carry. Bare to the compactor, which retries itself; the
  *  author's refusal appends its repair (checkpoint.ts). */
 export const OBJECTIVE_REQUIRED = "working.objective is required because no prior working state can supply it"
@@ -181,23 +184,37 @@ const text = (value: unknown): value is string => typeof value === "string" && !
 const list = (value: unknown): value is string[] => Array.isArray(value) && value.every(text)
 const keys = (value: Record<string, unknown>, expected: readonly string[]) => Object.keys(value).every((key) => expected.includes(key))
 const source = (value: unknown): value is UserSource => object(value) && keys(value, ["id", "text"]) && text(value.id) && text(value.text)
-/** One entry as an author sends it: a quote alone, or a formulated rule with the
- *  user's words behind it and the standing rules it gathers. */
-const ruleInput = (value: unknown): value is string | RuleInput => text(value) || (object(value) && keys(value, ["rule", "quote", "replaces", "messageID", "sources"]) &&
-  text(value.rule) && (value.quote === undefined || text(value.quote)) && (value.replaces === undefined || list(value.replaces)) &&
-  (value.messageID === undefined || typeof value.messageID === "string") && (value.sources === undefined || (Array.isArray(value.sources) && value.sources.every(source))))
+/** The keys an entry may not hold, named; undefined when it holds none. */
+const stray = (value: Record<string, unknown>, allowed: readonly string[]): string | undefined => {
+  const unknown = Object.keys(value).filter((key) => !allowed.includes(key))
+  return unknown.length ? `unknown ${unknown.join(", ")}` : undefined
+}
+const RULE_KEYS = ["rule", "quote", "replaces", "messageID", "sources"] as const
+const RULE_SHAPE = "{rule, quote?, replaces?, messageID?, sources?}"
+/** One entry as an author sends it — a quote alone, or a formulated rule with the user's words
+ *  behind it and the standing rules it gathers — and its defect, named key by key: a list
+ *  that fails names the entry's place (fieldProblems), never the whole list. */
+const ruleProblem = (value: unknown): string | undefined => {
+  if (text(value)) return undefined
+  if (!object(value)) return `must be a rule ${RULE_SHAPE} or a user quote`
+  const { rule, quote, replaces, messageID, sources } = value
+  return stray(value, RULE_KEYS) ?? (!text(rule) ? "rule must be text" : quote !== undefined && !text(quote) ? "quote must be text"
+    : replaces !== undefined && !list(replaces) ? "replaces must be a string list" : messageID !== undefined && typeof messageID !== "string" ? "messageID must be text"
+    : sources !== undefined && !(Array.isArray(sources) && sources.every(source)) ? "sources must be a list of {id, text}" : undefined)
+}
+const refProblem = (value: unknown): string | undefined => !object(value) ? "must be {id, why}"
+  : stray(value, ["id", "why"]) ?? (!text(value.id) ? "id must be text" : !text(value.why) ? "why must be text" : undefined)
 
 const validField = {
   objective: (value: unknown): value is string => text(value),
   // Blank clears the reply language, so any string is its shape.
   replyLanguage: (value: unknown): value is string => typeof value === "string",
-  constraints: (value: unknown): value is (string | RuleInput)[] => Array.isArray(value) && value.every(ruleInput),
+  constraints: (value: unknown): value is (string | RuleInput)[] => Array.isArray(value) && value.every((item) => ruleProblem(item) === undefined),
   // Only a lanes field that is no list fails the handoff; each lane is admitted on its own.
   lanes: (value: unknown): value is unknown[] => Array.isArray(value),
   state: (value: unknown): value is string[] => list(value),
   next: (value: unknown): value is string[] => list(value),
-  references: (value: unknown): value is WorkingMemory["references"] =>
-    Array.isArray(value) && value.every((ref) => object(ref) && keys(ref, ["id", "why"]) && text(ref.id) && text(ref.why)),
+  references: (value: unknown): value is WorkingMemory["references"] => Array.isArray(value) && value.every((ref) => refProblem(ref) === undefined),
   spilled: (value: unknown): value is Spilled => object(value) && keys(value, ["file", "batches"]) && text(value.file) && Array.isArray(value.batches) &&
     value.batches.length <= SPILL_KEPT && value.batches.every((batch) => object(batch) && keys(batch, ["at", "gists"]) && text(batch.at) && list(batch.gists)),
 } as const
@@ -205,16 +222,29 @@ const validField = {
 /** Every field a working state can hold. A reader shows these and no others:
  *  one stored beyond them was written by another build, and is named, not skipped silently. */
 export const WORKING_FIELDS: readonly string[] = Object.keys(validField)
+/** The fields an author sends: every one but `spilled`, the tool's own, which the base carries. */
+export const AUTHOR_FIELDS: readonly string[] = WORKING_FIELDS.filter((key) => key !== "spilled")
+/** The lanes an entry may hold, beside its place in a refusal. */
+const LANE_KEYS = ["lane", "status", "doneWhen", "evidence"] as const
 
-/** Per-field shape failures, named: the offending key and its accepted shape. */
+/** Per-field shape failures, named: the offending key and its accepted shape; a list's first
+ *  bad entry by its place and its own defect; an unknown key, and the fields working takes. */
 const fieldProblems = (fields: Record<string, unknown>): string[] => {
   // Keyed by the shared list: a field admitted without a message here fails the typecheck, not a handoff as "unknown".
   const shape: Record<keyof typeof validField, string> = { objective: "must be text", replyLanguage: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
-    constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
+    constraints: `must be a list of rules ${RULE_SHAPE} or user quotes`, state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs", spilled: "must be {file, batches: [{at, gists}]}" }
-  return Object.keys(fields).map((key) => key in shape
-    ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key as keyof typeof validField]}`
-    : `unknown field ${key}`).filter((problem): problem is string => problem !== undefined)
+  const entries: Readonly<Record<string, ((item: unknown) => string | undefined) | undefined>> = { constraints: ruleProblem, references: refProblem }
+  const sent = Object.keys(fields), unknown = sent.filter((key) => !(key in shape))
+  const problems = sent.filter((key) => key in shape).flatMap((key) => {
+    if (validField[key as keyof typeof validField](fields[key])) return []
+    const items = fields[key], defect = entries[key], whole = `${key} ${shape[key as keyof typeof shape]}`
+    if (!defect || !Array.isArray(items)) return [whole]
+    const at = items.findIndex((item) => defect(item) !== undefined)
+    return [at >= 0 ? `${key}[${at}]: ${defect(items[at]!)}` : whole]
+  })
+  if (unknown.length) problems.push(`unknown field${unknown.length > 1 ? "s" : ""} ${unknown.join(", ")}; working takes ${AUTHOR_FIELDS.join(", ")}`)
+  return problems
 }
 
 /** A lane's status as an author sends it: read past case, separators and the
@@ -269,7 +299,13 @@ const settleLanes = (sent: readonly unknown[] | undefined, prior: readonly Lane[
   const open = prior.filter((lane) => lane.status !== "done")
   /** The one lane among `among` that a name matches loosely, as its place in `prior`; none or two is no match. */
   const oneOf = (name: string, among: readonly Lane[]) => { const hits = among.filter((lane) => sameLane(name, lane.lane)); return hits.length === 1 ? prior.indexOf(hits[0]) : -1 }
-  for (const item of sent) {
+  for (const [at, item] of sent.entries()) {
+    // An edit is refused for an entry's stray key, named by its place: what it meant to say is
+    // lost on admission. Under generation every entry is admitted on its own, as ever.
+    if (replace && object(item)) {
+      const unknown = stray(item, LANE_KEYS)
+      if (unknown) throw new HandoffError(`${HANDOFF_SCHEMA}working.lanes[${at}]: ${unknown}; expect ${LANE_KEYS.join(", ")}`)
+    }
     const lane = laneOf(item, refused)
     if (!lane) continue
     // Under generation a loosely repeated entry is one lane sent twice; an edit may split a lane.
@@ -578,14 +614,14 @@ function extractObject(raw: string): unknown {
 
 /** The shell failure, named: which top-level piece is wrong, never a generic rejection. */
 const shellProblem = (value: unknown): string => {
-  if (!object(value)) return "Handoff has an invalid handoff schema: top level must be an object"
+  if (!object(value)) return `${HANDOFF_SCHEMA}top level must be an object`
   const problems: string[] = []
   const unknown = Object.keys(value).filter((key) => !["archive", "working", "retiredConstraints"].includes(key))
   if (unknown.length) problems.push(`unknown top-level ${unknown.join(", ")}`)
   if (!text(value.archive)) problems.push("archive must be text")
   if (value.working !== undefined && !object(value.working)) problems.push("working must be an object")
   if (value.retiredConstraints !== undefined && !Array.isArray(value.retiredConstraints)) problems.push("retiredConstraints must be an array")
-  return `Handoff has an invalid handoff schema: ${problems.join("; ")}`
+  return `${HANDOFF_SCHEMA}${problems.join("; ")}`
 }
 
 /** Parse a model response shell (fence-stripped): archive note, working object, retirements. */
@@ -988,12 +1024,12 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
 export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = [], replace = false, queued = ""): Handoff {
   const value = parseShell(raw)
   const problems = fieldProblems(value.working)
-  if (problems.length) throw new HandoffError(`Handoff has an invalid handoff schema: ${problems.join("; ")}`)
+  if (problems.length) throw new HandoffError(`${HANDOFF_SCHEMA}${problems.join("; ")}`)
   const fields = value.working as unknown as Partial<WorkingMemory>, prior = base?.working
   const said = prior?.objective ?? ""
   const kept = !replace && said.trim() ? said : undefined
   const objective = kept ?? fields.objective ?? prior?.objective
-  if (objective === undefined) throw new HandoffError(`Handoff has an invalid handoff schema: ${OBJECTIVE_REQUIRED}`)
+  if (objective === undefined) throw new HandoffError(`${HANDOFF_SCHEMA}${OBJECTIVE_REQUIRED}`)
   const proposal: { objective?: string; replyLanguage?: string } = {}
   if (kept !== undefined && fields.objective && wording(fields.objective) !== wording(kept)) proposal.objective = fields.objective
   const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []

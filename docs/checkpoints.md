@@ -34,6 +34,17 @@ checkpoint_now({
   blank objective counts as an omitted one — carried from the prior state — and at
   a first state its refusal ends `: send {"working":{"objective":"…"}} or {} for
   compactor generation`.
+- **A key the edit does not take refuses the whole edit, named with its repair**: a
+  working field sent at the root (`state is a working field: send it under working`), a
+  root key sent under `working` (`archive is a root key: send it beside working, not
+  under it`), a misspelled field (`unknown field stte; working takes objective,
+  replyLanguage, constraints, lanes, state, next, references`), and a lane's, a rule's
+  or a reference's key by its place (`working.lanes[2]: unknown staus; expect lane,
+  status, doneWhen, evidence`). Nothing of a refused edit is kept — its result ends
+  `Nothing of this edit was kept: send it whole again.` — where a refusal for size keeps
+  the edit as the round's base. Before 0.47.0 the tool's schema was closed at its two
+  objects and the host deleted a key they did not list without a word: a misspelled
+  `state` or a field sent at the root vanished before anything could name it.
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
@@ -180,7 +191,9 @@ checkpoint_now({
   in English, whatever the user's language — quotes verbatim, a term that is not
   English in backticks; text carried unchanged from the prior state is never
   judged, nor a rule that is its own quote. Drift is never fatal: a main edit is
-  refused by name and nothing is staged; a compactor's handoff is repaired once,
+  refused by name and nothing is staged — over a staged edit its result adds `The
+  earlier staged edit stands and its cut lands at your next step.`; a compactor's
+  handoff is repaired once,
   then its note reduced to its episode name and the fields it sent kept and named
   — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
