@@ -25,7 +25,7 @@ loads what was resolved, while `/reload` loads the previous resolution again.
 ```
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
+ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
@@ -51,12 +51,14 @@ order with status, duration, estimated in/out tokens and the call's input,
 filtered in SQL by `--name`, `--status`, `--grep` (over the call's stored
 JSON) and `--seq`. The duration, MS, is a call's birth to its end, split
 into GEN (birth to the moment the tool started: the model's generation)
-and EXEC (the tool's own run), both read from the record the host keeps
+and EXEC (the tool's own run), all read from the record the host keeps
 beside the call — so MS is not a tool's speed, and a slow MS with a short
 EXEC is time spent before the tool. A call still going is timed to the
 present, so its MS and EXEC grow as long as it runs. A call the record
-does not time — a row of the older inline era — keeps only its row's
-span, and GEN and EXEC print `-` (`null` in `--json`).
+does not time prints `-` for all three (`null` in `--json`): a row of the
+older inline era, which keeps no record, and a call whose tool never
+started — one that failed on its arguments, or is not yet running — whose
+wait was the step's, not a tool's.
 A name matches whole and as typed, also where the database
 stores it JSON-escaped (a quote or backslash in it). `calls all` sweeps every
 session's the same way, newest
@@ -71,7 +73,20 @@ one compact object to a line, for a reader that takes a big export as
 it comes (`--lines` wins when both are passed). Either is written as
 it is read, a row at a time, so `ocq calls all --all` over the whole
 database needs no more memory than a bounded one, and every row comes
-from one snapshot of the store.
+from one snapshot of the store. `--build a,b` keeps the calls laid to one
+nextdcp build, by the rule `ocq health` lays a call to a build: the
+build that wrote the plugin's latest cut at or before it anywhere in
+the store — `pre-0.35` where an older build left no version, `none`
+before the first — so the label is what the store's cuts evidence at
+the call's time, never a claim that the build ran it; a call that
+staged state takes the build of the plugin's cut that answers it. The
+table then carries `BUILD` after `NAME`, and `--json` and `--lines` a
+`build` field. A build the store's cuts never name is refused, naming
+those that exist. The rule reads the store's cuts, and its checkpoint
+calls too unless `--name` admits none — about five seconds over a 5 GB
+database, where the same call without `--build` takes two and a half —
+and narrows before `--limit` cuts, so `ocq calls all --build 0.45.1
+--limit 5` reports the build's count, not the store's.
 `show <session> <seq> --part N` then prints one call's
 full input and output. `show` prints a message as labeled blocks (text,
 reasoning, tool input/output, compaction summary and recent transcript) with
@@ -112,18 +127,24 @@ record.
 
 `ocq health` counts the plugin's own calls — `checkpoint_now`, in every
 session — instead of listing them: one row per build with each call's
-outcome as a share, then every reason the calls name with its count per
-build, then the cuts by author. A staged call's outcome is read from the
+outcome as a share, then one line per upgrade from one build to the
+next, then every reason the calls name with its count per build, then
+the cuts by author. A staged call's outcome is read from the
 rows after it: `CUT` (a compaction landed before a later call staged
 again), `NATIVE` (the host compacted on its own, reading no staged state),
 `SUPERSEDED` (a later call staged first) or `OPEN` (nothing followed); a
 call that staged nothing is `SIZE`, `REFUSED`, `PENDING`, `FAILED` or
-`UNKNOWN`, and the nine partition a build's calls. A call's build is the
-one that wrote the cut it landed as, else the nearest plugin cut in its
-session; a session without one has `none`. The newest six builds are
-shown, the rest as `older`, unless `--all`. Rows a forked session repeats
-are folded, so a count is of the calls made, not the copies; `--limit` is
-refused, since every row is counted. The reasons table is the one to read
+`UNKNOWN`, and the nine partition a build's calls. A call carries no
+build of its own: it is laid to the one that wrote the plugin's latest
+cut at or before it anywhere in the store — `pre-0.35` where an older
+build left no version — else `none`; a staged call takes the build of
+the cut that answers it, its own work. `upgrades` then spans each
+build's last cut to its successor's first with the calls made in that
+stretch, laid to the older build above — though the newer may have made
+them, the upgrade having fallen somewhere inside it. The newest six
+builds are shown, the rest as `older`, unless `--all`. Rows a forked
+session repeats are folded, so a count is of the calls made, not the
+copies; `--limit` is refused, since every row is counted. The reasons table is the one to read
 first: `note: state above target` (builds before 0.43.0), a refusal's head, a
 failed call's error type and the fields an invalid-argument error names, or what
 a dropped entry was dropped for — each reason once per call.

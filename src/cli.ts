@@ -3,7 +3,7 @@
 //
 //   ocq sessions [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 //   ocq messages [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-//   ocq calls    [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq calls    [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
 //   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
 //   ocq cuts     [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 //   ocq state    [session|all] [--limit N | --all] [--json]
@@ -18,9 +18,11 @@
 // inspects the session it runs in without the model having to know its id.
 //
 // `health` is the count of the plugin's own calls in every session: which
-// build made each, how each ended, what the calls that staged nothing
-// blamed, and who wrote the compactions. Nothing narrows it — a part of
-// the rows would tell of that part alone — so --limit is refused.
+// build each is laid to, how each ended, what the calls that staged nothing
+// blamed, who wrote the compactions, and the stretch each upgrade took.
+// Nothing narrows it — a part of the rows would tell of that part alone —
+// so --limit is refused. `calls --build` keeps the calls of one build by
+// the same rule.
 //
 // Assistant parts moved to session_part on 2026-11-25; older rows keep them
 // inline in the message JSON. Both are read alike, so every message is
@@ -48,7 +50,7 @@ import { defaultDatabase } from "./host.ts"
 import { RECORD_FIELDS, type Row } from "./memory.ts"
 import { rowCalls } from "./store.ts"
 import { CLASSES, read } from "./outcome.ts"
-import { health } from "./health.ts"
+import { Builds, endings, health, type Call as HealthCall, type Cut as HealthCut, type Health } from "./health.ts"
 
 const PROGRAM = "ocq"
 
@@ -57,7 +59,7 @@ const USAGE = `ocq — read-only inspector for the local OpenCode session databa
 usage:
   ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
   ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-  ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
+  ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
   ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
@@ -79,11 +81,23 @@ newest first with SESSION first (--seq numbers one session's rows, so it
 is refused there) — then 'ocq show <session> <seq> --part N' for a call's
 full input and output. MS is a call's birth to its end, apart into GEN
 (birth to the tool's start) and EXEC (the tool's start to the end); a
-call still going is timed to the present, and a span its record does
-not time prints -. --json prints the rows as one array whatever
+call still going is timed to the present, and one the tool never
+started is not timed — nor is a row of the older inline era, which
+keeps no record of a call's times — so all three print -, as does a
+span its record does not time. --json prints the rows as one array whatever
 their count; --lines prints the same rows one compact object to a
 line, for a reader that takes a big export as it comes. Both are
 written as they are read, from one snapshot of the store.
+
+--build a,b keeps the calls laid to one nextdcp build by the rule
+'ocq health' counts by: the build that wrote the plugin's latest cut
+anywhere in the store at or before the call — pre-0.35 where no version
+was recorded, none before the first —; a call that staged state takes
+the build of the compaction answering it. The label is what the cuts
+evidence at the call's time, not a claim that the build ran it. It
+narrows before --limit, and the rows then carry BUILD. The rule reads
+every checkpoint call of the store, as health does — unless --name
+admits none.
 
 --limit (default 30) keeps the rows nearest the present: the first N of a
 listing ranked newest or largest first (sessions, calls all, cuts all,
@@ -110,25 +124,29 @@ cannot read is named, not skipped.
 
 'ocq health' counts the plugin's checkpoint calls in
 every session — nothing narrows them, and --limit is
-refused — by the build that made each, with the date of
+refused — by the build each is laid to, with the date of
 its latest call, and by how it ended: cut (the plugin's
 compaction landed after it), native (the host compacted
 on its own: the staged state went unused — the fallback
 nextdcp reports as a warning), superseded (a later call
 staged again first), open (neither followed), size,
 refused, pending, failed, unknown, as a share of its
-build's calls. A staged call's build is the one that
-wrote the compaction answering it; any other call's is
-the one that wrote the nearest compaction of the plugin
-in its session, the first after it, else the last before
-it, else none — one an earlier build left without a
-version counts as pre-0.35. The six newest builds are
-shown, older ones are folded into older, and --all shows
-every one. WHY lists what the calls staged nothing for
-and what a staged call dropped, each reason once per
-call; AUTHOR CUTS counts the completed compactions by
-who wrote them. A session forked from another repeats
-that session's rows: a repeated row is counted once.`
+build's calls. A call's build is that of the latest
+compaction of the plugin anywhere in the store at or
+before it, none before the first — a build runs in every
+session alike; one that staged state takes the build of
+the compaction answering it; one an earlier build left
+without a version counts as pre-0.35. The six newest
+builds are shown, older ones are folded into older, and
+--all shows every one. UPGRADES lists, oldest first, the
+stretch from each build's last cut to its successor's
+first with the calls made in it: laid to the older build
+above, though the newer may have made them. WHY lists
+what the calls staged nothing for and what a staged call
+dropped, each reason once per call; AUTHOR CUTS counts
+the completed compactions by who wrote them. A session
+forked from another repeats that session's rows: a
+repeated row is counted once.`
 
 function fail(message: string): never {
   console.error(`${PROGRAM}: ${message}`)
@@ -137,7 +155,7 @@ function fail(message: string): never {
 
 // --- arguments -----------------------------------------------------------------
 
-const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "author", "part", "max-chars"])
+const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "build", "author", "part", "max-chars"])
 const FLAG_OPTIONS = new Set(["all", "json", "lines", "help", "unread", "version"])
 
 type Options = Record<string, string | true>
@@ -620,12 +638,17 @@ type CallKey = CallWhere & {
 type CallPayload = CallWhere & { data: unknown }
 
 type Call = {
-  seq: number; ordinal: number; id: string | null; name: string; status: string; model: string | null; ms: number
-  /** Generation — from the call's birth to the tool's start, or to its end when the tool never runs —
-   *  and execution, from the tool's start to the call's end: so far, for a call still going; null where
-   *  the record does not time the span. */
+  seq: number; ordinal: number; id: string | null; name: string; status: string; model: string | null
+  /** Birth to end — generation and execution together — or null for a call the tool never
+   *  started, and for a row of the older inline era, which keeps no record of a call's times. */
+  ms: number | null
+  /** Generation — from the call's birth to the tool's start — and execution, from the tool's
+   *  start to the call's end: so far, for a call still going; null where the record does not
+   *  time the span — and both for a call the tool never started. */
   gen: number | null; exec: number | null
   input: unknown; output: unknown; error: unknown; inTokens: number; outTokens: number; created: number
+  /** The build the call is laid to, by `health`'s rule — a field only under --build. */
+  build?: string
 }
 
 /** A span between two of a call's own times, in ms: null unless the record holds
@@ -641,8 +664,11 @@ const CALL_OVER = new Set(["completed", "error"])
  *  Timed from the call's own record, `time` beside its state: created when the
  *  model began it, ran when the tool started, completed when it ended. A call
  *  the record timed into being whose status is not final is still going: it
- *  ends at the present. A call the record does not time — an inline-era row —
- *  keeps the span of the row that holds it. */
+ *  ends at the present. One it timed into running but not out — a final status
+ *  without an end — takes the span of the row that holds it. One the tool never
+ *  started is not timed: its end is the step's, not its own — the step may have
+ *  run on for hours beside it — and a row of the inline era, which keeps no
+ *  record, is not timed either. */
 function toCall(key: CallKey, data: unknown, now: number): Call {
   const parsed = rawJson(data), part = object(parsed) ? parsed : {}
   const state = object(part.state) ? part.state : {}, time = object(part.time) ? part.time : {}
@@ -654,8 +680,8 @@ function toCall(key: CallKey, data: unknown, now: number): Call {
   return {
     seq: key.seq, ordinal: key.ordinal, id: typeof part.id === "string" ? part.id : null, name, status,
     model: modelLabel({ id: key.model_id, variant: key.model_variant }),
-    ms: span(created, completed) ?? key.time_updated - key.time_created,
-    gen: span(created, ran ?? completed), exec: span(ran, completed), created: key.time_created,
+    ms: ran === undefined ? null : span(created, completed) ?? key.time_updated - key.time_created,
+    gen: span(created, ran), exec: span(ran, completed), created: key.time_created,
     input: state.input ?? null, output: state.content ?? null, error: state.error ?? null,
     inTokens: partTokens({ type: "tool-call", name, input: state.input } as Part),
     outTokens: call ? partTokens({ type: "tool-result", ...call } as Part) : 0,
@@ -667,8 +693,9 @@ function toCall(key: CallKey, data: unknown, now: number): Call {
  *  order is not the statement's, so a message's calls may lie apart and its
  *  parts are read again then — a lookup by primary key, not a pass over the
  *  store. A key whose payload was not read is not shown. One row is built at a
- *  time: a whole-store export is past what memory or one string can hold. */
-function* callRows(database: Database, kept: readonly CallKey[], now: number): Generator<{ key: CallKey; call: Call }> {
+ *  time: a whole-store export is past what memory or one string can hold. A `lay` names
+ *  the build each row's call is laid to, for it to carry. */
+function* callRows(database: Database, kept: readonly CallKey[], now: number, lay?: (key: CallKey) => string): Generator<{ key: CallKey; call: Call }> {
   const read = database.prepare(overEras(
     (era, index) => `${index} AS era, m.id AS message_id, ${era.ordinal} AS ordinal, ${era.payload} AS data`,
     () => "m.id IN (SELECT value FROM json_each(?))",
@@ -681,7 +708,10 @@ function* callRows(database: Database, kept: readonly CallKey[], now: number): G
       held = key.message_id
     }
     const data = parts.get(callKey(key))
-    if (data !== undefined) yield { key, call: toCall(key, data, now) }
+    if (data === undefined) continue
+    const call = toCall(key, data, now)
+    if (lay !== undefined) call.build = lay(key)
+    yield { key, call }
   }
 }
 
@@ -739,6 +769,7 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
   const names = list(options, "name")
   // A name is first sought in the text around an inline payload before it is parsed.
   if (names !== undefined) inside.push((era) => nameWithin(era, narrow, names))
+  const builds = list(options, "build")
   const filters = CALL_FILTERS.filter(([option]) => list(options, option) !== undefined)
   // The eras are composed first: their values are bound as their text is
   // read, once per era, before the values of the filters wrapped around them.
@@ -760,11 +791,15 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
   // shorten the export.
   database.exec("BEGIN")
   try {
+    // --build narrows by what no row holds: the rule that lays a call to a build reads the store's
+    // cuts and its checkpoint calls in this snapshot, and narrows before --limit cuts the rows.
+    const rule = builds === undefined ? undefined : buildRule(database, builds, names === undefined || names.includes(CHECKPOINT))
     const keys = database
       .prepare(`SELECT * FROM (${calls})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${every ? "time_created DESC, session_id, seq DESC, ordinal DESC" : "seq, ordinal"}`)
       .all(...params) as unknown as CallKey[]
+    const chosen = rule === undefined ? keys : keys.filter((key) => rule.wanted.has(rule.lays(key)))
     // One clock for the export: a call still going ends here, and TIME counts from here.
-    const now = Date.now(), rows = callRows(database, bounded(keys, options, every ? "first" : "last"), now)
+    const now = Date.now(), rows = callRows(database, bounded(chosen, options, every ? "first" : "last"), now, rule?.lays)
     const asJson = ({ key, call }: { key: CallKey; call: Call }): Call | ({ session: string } & Call) => (every ? { session: key.session_id, ...call } : call)
     // --lines takes precedence: the format follows the flag, not whether --json is passed too.
     if (options.lines === true) {
@@ -777,13 +812,13 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
     }
     // The cells, not the rows: a table of a whole store keeps a short line per call, never its payload.
     printTable(
-      [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", "STATUS", "MS", "GEN", "EXEC", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
+      [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", ...(rule ? ["BUILD"] : []), "STATUS", "MS", "GEN", "EXEC", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
       Array.from(rows, ({ key, call }) => [
-        ...(every ? [key.session_id] : []), String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
-        duration(call.gen ?? undefined), duration(call.exec ?? undefined),
+        ...(every ? [key.session_id] : []), String(call.seq), String(call.ordinal), call.name, ...(rule ? [call.build!] : []), call.status,
+        duration(call.ms ?? undefined), duration(call.gen ?? undefined), duration(call.exec ?? undefined),
         compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body, ...(every ? [since(call.created, now)] : []),
       ]),
-      [...(every ? [false] : []), true, true, false, false, true, true, true, true, true, false, ...(every ? [false] : [])],
+      [...(every ? [false] : []), true, true, false, ...(rule ? [false] : []), false, true, true, true, true, true, false, ...(every ? [false] : [])],
     )
   } finally {
     database.exec("COMMIT")
@@ -1197,11 +1232,11 @@ function stateCommand(args: readonly string[], options: Options, database: Datab
 
 // --- health ----------------------------------------------------------------------
 
-/** The one tool `health` reads: the plugin's checkpoint call. */
+/** The one tool `health` reads, and `calls --build` lays calls by. */
 const CHECKPOINT = "checkpoint_now"
 
 type HealthCallRow = {
-  session_id: string; seq: number; time_created: number; call_id: string | null
+  ordinal: number; session_id: string; seq: number; time_created: number; call_id: string | null
   status: unknown; error_type: unknown; error_message: unknown; result: unknown
 }
 type HealthCutRow = { session_id: string; seq: number; time_created: number; next: unknown; sub: number; unread: number }
@@ -1220,46 +1255,77 @@ function forkRoots(database: Database): Map<string, string> {
   return roots
 }
 
+/** A session's root — itself, or the first session whose rows a fork of it repeats — as `fold` names a row's. */
+function rooted(database: Database): (session: string) => string {
+  const roots = forkRoots(database)
+  return (session) => roots.get(session) ?? session
+}
+
+/** The plugin's checkpoint calls as `health` counts them and `calls --build` lays calls by: every
+ *  one, each with what its result said and the time `calls` shows it by — its row's, which the two
+ *  eras read from different tables. Unlike `calls`, every row's result is read: every row is
+ *  counted, and a row after a staged call tells how that call ended. */
+function checkpointCalls(database: Database): HealthCall[] {
+  const scoped: SQLInputValue[] = [], narrow = binder(scoped)
+  // A result's text parts in their stored order: an aggregate's order is arbitrary without
+  // ORDER BY, which SQLite 3.44 takes — the floor Node 22.18 bundles 3.50.2.
+  const result = (payload: string) => `(SELECT group_concat(json_extract(o.value, '$.text'), '') FROM json_each(${payload}, '$.state.content') o WHERE json_extract(o.value, '$.type') = 'text' ORDER BY o.key)`
+  const rows = database
+    .prepare(overEras((era) => [
+      `${era.ordinal} AS ordinal, ${era.session} AS session_id, m.seq, ${era.times}`, `json_extract(${era.payload}, '$.id') AS call_id`,
+      `json_extract(${era.payload}, '$.state.status') AS status`, `json_extract(${era.payload}, '$.state.error.type') AS error_type`,
+      `json_extract(${era.payload}, '$.state.error.message') AS error_message`, `${result(era.payload)} AS result`,
+    ].join(", "), (era) => underScope(era, [(era) => nameWithin(era, narrow, [CHECKPOINT]), (era) => `json_extract(${era.payload}, '$.name') = ${narrow(CHECKPOINT)}`])))
+    .all(...scoped) as unknown as HealthCallRow[]
+  const root = rooted(database)
+  return rows.map((row) => ({
+    session: row.session_id, root: root(row.session_id), seq: row.seq, ordinal: row.ordinal, created: row.time_created, id: row.call_id,
+    reading: read(row.result, row.status, row.error_type, row.error_message),
+  }))
+}
+
+/** The completed compactions with the flags `cuts` shows; a failed one carries no state. */
+function healthCuts(database: Database): HealthCut[] {
+  const root = rooted(database)
+  return (database.prepare(`SELECT m.session_id, m.seq, m.time_created, json_extract(m.data, '$.metadata.nextdcp') AS next, ${SUB("m")} AS sub, NOT ${READ("m")} AS unread
+              FROM session_message m WHERE m.type = 'compaction' AND json_extract(m.data, '$.status') = 'completed'`)
+    .all() as unknown as HealthCutRow[]).map((row) => {
+    const { author, build } = cutAuthor({ metadata: { nextdcp: rawJson(row.next) } })
+    return { session: row.session_id, root: root(row.session_id), seq: row.seq, created: row.time_created, author, build, sub: row.sub === 1, unread: row.unread === 1 }
+  })
+}
+
+/** For `calls --build`: the rule that lays a call to a build, read from the store's cuts and —
+ *  unless no kept call can be a staged one, under a --name that admits no checkpoint call — its
+ *  checkpoint calls, the sweep `health` makes. Fails when a wanted build is none of the store's. */
+function buildRule(database: Database, wanted: readonly string[], sweep: boolean): { lays: (key: CallKey) => string; wanted: Set<string> } {
+  const cuts = healthCuts(database)
+  const store = new Builds(cuts, endings(sweep ? checkpointCalls(database) : [], cuts).ended)
+  const unknown = wanted.filter((build) => !store.labels.includes(build))
+  if (unknown.length) fail(`--build expects ${store.labels.join(", ")}; not known: ${unknown.join(", ")}`)
+  return {
+    lays: (key) => store.of({ session: key.session_id, seq: key.seq, ordinal: key.ordinal, created: key.time_created }),
+    wanted: new Set(wanted),
+  }
+}
+
 /** A class's share of a build's calls: zero as 0, under a tenth of a percent as <0.1, else one decimal. */
 const share = (part: number, total: number) => (total === 0 || part === 0 ? "0" : (part / total) * 100 < 0.1 ? "<0.1" : ((part / total) * 100).toFixed(1))
 
 function healthCommand(args: readonly string[], options: Options, database: Database) {
   if (args.length) fail("health takes no arguments: it counts the checkpoint calls of every session")
   if (options.limit !== undefined) fail("--limit is refused here — health counts every call; --all shows every build")
-  // One pass over the calls of both eras, each carrying what its result says:
-  // unlike `calls`, every row is read, since every row is counted.
-  const scoped: SQLInputValue[] = [], narrow = binder(scoped)
-  // A result's text parts in their stored order: an aggregate's order is arbitrary without
-  // ORDER BY, which SQLite 3.44 takes — the floor Node 22.18 bundles 3.50.2.
-  const result = (payload: string) => `(SELECT group_concat(json_extract(o.value, '$.text'), '') FROM json_each(${payload}, '$.state.content') o WHERE json_extract(o.value, '$.type') = 'text' ORDER BY o.key)`
-  const calls = database
-    .prepare(overEras((era) => [
-      `${era.session} AS session_id, m.seq, m.time_created`, `json_extract(${era.payload}, '$.id') AS call_id`,
-      `json_extract(${era.payload}, '$.state.status') AS status`, `json_extract(${era.payload}, '$.state.error.type') AS error_type`,
-      `json_extract(${era.payload}, '$.state.error.message') AS error_message`, `${result(era.payload)} AS result`,
-    ].join(", "), (era) => underScope(era, [(era) => nameWithin(era, narrow, [CHECKPOINT]), (era) => `json_extract(${era.payload}, '$.name') = ${narrow(CHECKPOINT)}`])))
-    .all(...scoped) as unknown as HealthCallRow[]
-  // The completed compactions with the flags `cuts` shows; a failed one carries no state.
-  const cuts = database
-    .prepare(`SELECT m.session_id, m.seq, m.time_created, json_extract(m.data, '$.metadata.nextdcp') AS next, ${SUB("m")} AS sub, NOT ${READ("m")} AS unread
-              FROM session_message m WHERE m.type = 'compaction' AND json_extract(m.data, '$.status') = 'completed'`)
-    .all() as unknown as HealthCutRow[]
-  const roots = forkRoots(database), root = (session: string) => roots.get(session) ?? session
-  const report = health(
-    calls.map((row) => ({
-      session: row.session_id, root: root(row.session_id), seq: row.seq, created: row.time_created, id: row.call_id,
-      reading: read(row.result, row.status, row.error_type, row.error_message),
-    })),
-    cuts.map((row) => {
-      const { author, build } = cutAuthor({ metadata: { nextdcp: rawJson(row.next) } })
-      return { session: row.session_id, root: root(row.session_id), seq: row.seq, created: row.time_created, author, build, sub: row.sub === 1, unread: row.unread === 1 }
-    }),
-    options.all === true,
-  )
+  // Both reads in one transaction: the store is WAL, so the server writes on meanwhile, and a
+  // cut landing between them would leave the staged call it answers open.
+  database.exec("BEGIN")
+  let report: Health
+  try { report = health(checkpointCalls(database), healthCuts(database), options.all === true) } finally { database.exec("COMMIT") }
   if (options.json === true) { console.log(JSON.stringify(report, null, 2)); return }
-  if (!calls.length) fail("no checkpoint calls in any session")
+  if (!report.calls.rows) fail("no checkpoint calls in any session")
   const day = (time: number) => new Date(time).toISOString().slice(0, 10)
-  const { calls: counted, cuts: written, builds, reasons, authors } = report
+  // A build's last cut and its successor's first can lie within an hour: the day is too coarse here.
+  const moment = (time: number) => new Date(time).toISOString().slice(0, 16).replace("T", " ")
+  const { calls: counted, cuts: written, builds, windows, reasons, authors } = report
   const folded = (repeats: number) => (repeats ? `, ${repeats} repeats folded` : "")
   console.log(`calls ${counted.rows} rows${folded(counted.folded)}, ${counted.sessions} sessions, ${day(counted.first!)} to ${day(counted.latest!)};  cuts ${written.rows} rows${folded(written.folded)}`)
   console.log("\nby build:")
@@ -1271,6 +1337,15 @@ function healthCommand(args: readonly string[], options: Options, database: Data
     ]),
     [false, true, ...CLASSES.map(() => true), false],
   )
+  // One build only, and nothing was upgraded: no window to show.
+  if (windows.length) {
+    console.log("\nupgrades: from each build's last cut to its successor's first — the calls made there are laid to the older build above, though the newer may have made them")
+    printTable(
+      ["FROM", "TO", "LAST CUT", "FIRST CUT", "CALLS"],
+      windows.map((window) => [window.from, window.to, moment(window.lastCut), moment(window.firstCut), String(window.calls)]),
+      [false, false, false, false, true],
+    )
+  }
   console.log("\nwhy: calls naming each reason, by build — a call counts once per reason it reports")
   const window = builds.map((build) => build.build.toUpperCase())
   printTable(
@@ -1307,7 +1382,7 @@ const commands: Record<string, (args: readonly string[], options: Options, datab
 const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
 const specific: readonly string[] = {
-  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "grep", "seq", "lines"], show: ["part", "max-chars"],
+  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "build", "grep", "seq", "lines"], show: ["part", "max-chars"],
   cuts: ["author", "seq", "unread"], state: [], health: [],
 }[command]!
 for (const name of Object.keys(options)) {

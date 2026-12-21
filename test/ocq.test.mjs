@@ -36,6 +36,8 @@ const SHELL_RUNNING = tool("call_s2", "shell", { status: "running", input: { com
 const READ_B1 = tool("call_r3", "read", { status: "completed", input: { path: "b.ts" }, metadata: {}, content: [{ type: "text", text: "file body" }] })
 const EDIT_B1 = tool("call_e1", "edit", { status: "completed", input: { path: "b.ts", oldString: "x", newString: "y" }, metadata: {}, content: [] })
 const READ_B2 = tool("call_r4", "read", { status: "completed", input: { path: "c.ts" }, metadata: {}, content: [{ type: "text", text: "c body" }] })
+/** A staged checkpoint call's result, as the runtime writes it. */
+const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
 
 // Two sessions share an id prefix (ses_alpha0…) so ambiguity is reachable; one
 // session has no messages; token and cost orders intentionally disagree.
@@ -43,13 +45,13 @@ const READ_B2 = tool("call_r4", "read", { status: "completed", input: { path: "c
 // inline in the message JSON before that: ses_alpha0001 and ses_alpha0002 are
 // current-era, ses_beta0002 spans the split with one legacy row and one current
 // row. session_message and session_part mirror the host's tables and indexes;
-// session_v2 stays loosely typed so null columns stay reachable.
+// session_v2 keeps its columns loosely typed so null columns stay reachable.
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "nextdcp-ocq-test-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const { DatabaseSync } = await import("node:sqlite")
   const db = new DatabaseSync(join(root, "test.db"))
-  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, slug TEXT, title TEXT, directory TEXT, cost REAL,
+  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, fork_session_id TEXT, slug TEXT, title TEXT, directory TEXT, cost REAL,
     tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
     tokens_cache_write INTEGER, time_created INTEGER, time_updated INTEGER)`)
   db.exec(`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
@@ -59,11 +61,11 @@ async function fixture(t) {
     type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (message_id, ordinal))`)
   db.exec("CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id, ordinal)")
-  const session = db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-  session.run("ses_alpha0001", null, "alpha-one", "Alpha first", "/w", 2.0, 100, 50, 0, 0, 0, 1000, 5000)
-  session.run("ses_beta0002", null, "beta-two", "Beta second", "/w", 0.5, 500, 0, 0, 0, 0, 1000, 4000)
-  session.run("ses_alpha0002", null, "alpha-two", "Alpha sibling", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
-  session.run("ses_empty0003", null, "empty", "Empty", null, null, null, null, null, null, null, 1000, 2000)
+  const session = db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  session.run("ses_alpha0001", null, null, "alpha-one", "Alpha first", "/w", 2.0, 100, 50, 0, 0, 0, 1000, 5000)
+  session.run("ses_beta0002", null, null, "beta-two", "Beta second", "/w", 0.5, 500, 0, 0, 0, 0, 1000, 4000)
+  session.run("ses_alpha0002", null, null, "alpha-two", "Alpha sibling", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
+  session.run("ses_empty0003", null, null, "empty", "Empty", null, null, null, null, null, null, null, 1000, 2000)
   const message = db.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
   const part = db.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
   // A session_part row for a part; type and call_id follow the part's JSON as the host writes them.
@@ -118,7 +120,7 @@ async function fixture(t) {
 
   // Compaction rows of every author, and nextdcp's records for them. The host
   // wraps every kv value it stores, so a record is JSON inside a JSON string.
-  session.run("ses_cut0004", null, "cut-four", "Cut four", "/w", 0, 0, 0, 0, 0, 0, 1000, 1500)
+  session.run("ses_cut0004", null, null, "cut-four", "Cut four", "/w", 0, 0, 0, 0, 0, 0, 1000, 1500)
   compaction("msg_k1", "ses_cut0004", 10, 10_000, "标题: 旧摘要和搜索线索", { nextdcp: { version: 2 } })
   compaction("msg_k4", "ses_cut0004", 15, 15_000, "native summary")
   compaction("msg_k2", "ses_cut0004", 20, 20_000, "compactor summary", { nextdcp: { version: 2, author: "compactor", model: "gen#1" } })
@@ -147,7 +149,7 @@ async function fixture(t) {
   // before a later cut replaced them (4, 18) or ever (6, 22), and the rows
   // around them in both storage eras. Its tools are named so that the --tool
   // lists above stay as they are.
-  session.run("ses_sub0005", "ses_alpha0001", "sub-five", "Sub five", "/w", 0, 0, 0, 0, 0, 0, 1000, 3300)
+  session.run("ses_sub0005", "ses_alpha0001", null, "sub-five", "Sub five", "/w", 0, 0, 0, 0, 0, 0, 1000, 3300)
   const sub = (seq, type, data) => {
     const created = 1000 + seq * 100
     message.run(`msg_u${seq}`, "ses_sub0005", type, seq, created, created, JSON.stringify(data))
@@ -285,7 +287,7 @@ test("a tool name a JSON writer escapes is found by --name and --tool alike, in 
   // the exact test alone may find it.
   const { DatabaseSync } = await import("node:sqlite")
   const db = new DatabaseSync(file)
-  db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_quote001", null, null, "Quoted", "/w", 0, 0, 0, 0, 0, 0, 1000, 9000)
+  db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_quote001", null, null, null, "Quoted", "/w", 0, 0, 0, 0, 0, 0, 1000, 9000)
   const message = db.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
   const quoted = tool("call_q1", 'qu"oted', { status: "completed" }), slashed = tool("call_q2", "back\\slash", { status: "completed" })
   message.run("msg_q0", "ses_quote001", "assistant", 0, 8000, 8000, JSON.stringify({ model: { id: "m", providerID: "p" }, content: [] }))
@@ -306,7 +308,7 @@ test("sessions breaks ties on the id, so a listing does not depend on the order 
   // Inserted after ses_alpha0002 and its equal on every sort, it sorts first.
   const { DatabaseSync } = await import("node:sqlite")
   const db = new DatabaseSync(file)
-  db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_alpha0000", null, null, "Alpha elder", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
+  db.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_alpha0000", null, null, null, "Alpha elder", "/w", 0, 10, 10, 0, 0, 0, 1000, 3000)
   db.close()
   for (const sort of ["date", "tokens", "cost"]) {
     const order = json(file, "sessions", "--sort", sort).map((row) => row.id)
@@ -443,26 +445,26 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   // ses_beta0002 spans the split: an inline call and an edit, then a session_part call.
   const table = lines(run(db, "calls", "beta-two", "--all").out)
   assert.match(table[0], /^SEQ\s+ORD\s+NAME\s+STATUS\s+MS\s+GEN\s+EXEC\s+IN\s+OUT\s+INPUT$/)
-  // The legacy row's calls take their timing from the message row.
+  // The legacy rows keep no record of a tool's start, so none of their calls is timed.
   assert.deepEqual(table.slice(1), [
-    '  1    1  read  completed  800ms    -     -   5    2  {"path":"b.ts"}',
-    '  1    2  edit  completed  800ms    -     -  13    0  {"path":"b.ts","oldString":"x","newString":"y"}',
-    '  2    1  read  completed  100ms    -     -   5    2  {"path":"c.ts"}'
+    '  1    1  read  completed   -    -     -   5    2  {"path":"b.ts"}',
+    '  1    2  edit  completed   -    -     -  13    0  {"path":"b.ts","oldString":"x","newString":"y"}',
+    '  2    1  read  completed   -    -     -   5    2  {"path":"c.ts"}'
   ])
   // A call carries the model of the message that made it: the inline era's from the legacy row as well.
   assert.deepEqual(json(db, "calls", "beta-two"), [
-    { seq: 1, ordinal: 1, id: "call_r3", name: "read", status: "completed", model: "m2", ms: 800, gen: null, exec: null, input: { path: "b.ts" }, output: [{ type: "text", text: "file body" }], error: null, inTokens: 5, outTokens: 2, created: 2100 },
-    { seq: 1, ordinal: 2, id: "call_e1", name: "edit", status: "completed", model: "m2", ms: 800, gen: null, exec: null, input: { path: "b.ts", oldString: "x", newString: "y" }, output: [], error: null, inTokens: 13, outTokens: 0, created: 2100 },
-    { seq: 2, ordinal: 1, id: "call_r4", name: "read", status: "completed", model: "m2", ms: 100, gen: null, exec: null, input: { path: "c.ts" }, output: [{ type: "text", text: "c body" }], error: null, inTokens: 5, outTokens: 2, created: 3200 },
+    { seq: 1, ordinal: 1, id: "call_r3", name: "read", status: "completed", model: "m2", ms: null, gen: null, exec: null, input: { path: "b.ts" }, output: [{ type: "text", text: "file body" }], error: null, inTokens: 5, outTokens: 2, created: 2100 },
+    { seq: 1, ordinal: 2, id: "call_e1", name: "edit", status: "completed", model: "m2", ms: null, gen: null, exec: null, input: { path: "b.ts", oldString: "x", newString: "y" }, output: [], error: null, inTokens: 13, outTokens: 0, created: 2100 },
+    { seq: 2, ordinal: 1, id: "call_r4", name: "read", status: "completed", model: "m2", ms: null, gen: null, exec: null, input: { path: "c.ts" }, output: [{ type: "text", text: "c body" }], error: null, inTokens: 5, outTokens: 2, created: 3200 },
   ])
   // A failed call meters its error payload as the plugin does; a running call has no result yet.
   assert.deepEqual(json(db, "calls", "alpha-one", "--status", "error"), [
-    { seq: 1, ordinal: 4, id: "call_s1", name: "shell", status: "error", model: "m", ms: 90, gen: 90, exec: null, input: { command: "ls" }, output: null, error: "boom", inTokens: 5, outTokens: 7, created: 2810 },
+    { seq: 1, ordinal: 4, id: "call_s1", name: "shell", status: "error", model: "m", ms: null, gen: null, exec: null, input: { command: "ls" }, output: null, error: "boom", inTokens: 5, outTokens: 7, created: 2810 },
   ])
   assert.deepEqual(frozenJson(db, "calls", "alpha-two"), [
     { seq: 0, ordinal: 0, id: "call_s2", name: "shell", status: "running", model: "m", ms: 3000, gen: 10, exec: 2990, input: { command: "npm test" }, output: null, error: null, inTokens: 7, outTokens: 0, created: 7000 },
   ])
-  assert.match(lines(run(db, "calls", "alpha-one", "--all").out)[3], /^\s*1\s+4\s+shell\s+error\s+90ms\s+90ms\s+-\s+5\s+7\s+\{"command":"ls"\}$/)
+  assert.match(lines(run(db, "calls", "alpha-one", "--all").out)[3], /^\s*1\s+4\s+shell\s+error\s+-\s+-\s+-\s+5\s+7\s+\{"command":"ls"\}$/)
   const names = (...args) => json(db, "calls", "alpha-one", ...args).map((call) => `${call.name}@${call.seq}.${call.ordinal}`)
   assert.deepEqual(names(), ["read@1.2", "read@1.3", "shell@1.4"])
   assert.deepEqual(names("--name", "read"), ["read@1.2", "read@1.3"])
@@ -481,22 +483,22 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   assert.deepEqual(json(db, "calls", "empty"), [])
 })
 
-test("calls time a call from the record the host keeps beside it, apart into generation and execution and until the present while it still runs — and from its row where no record times it", async (t) => {
+test("calls time a call from the record the host keeps beside it, apart into generation and execution and until the present while it still runs — and time none of a call whose tool never started", async (t) => {
   const { db } = await fixture(t)
   const timing = (call) => `${call.name} ${call.status} ${call.ms} ${call.gen} ${call.exec}`
   // The record, not the row: the second read's row was written once more after the call completed.
-  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0001").map(timing), ["read completed 150 80 70", "read completed 40 5 35", "shell error 90 90 null"],
-    "MS is birth to end; GEN birth to the tool's start, EXEC the tool's start to the end; a call that failed before the tool ran spent it all before the tool, which never ran")
+  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0001").map(timing), ["read completed 150 80 70", "read completed 40 5 35", "shell error null null null"],
+    "MS is birth to end; GEN birth to the tool's start, EXEC the tool's start to the end; a call that failed before its tool ran is not timed, its wait being no tool's measure")
   // A call still going ends at the present, so its MS, and the execution's share, grow as long as it runs.
   assert.deepEqual(frozenJson(db, "calls", "ses_alpha0002").map(timing), ["shell running 3000 10 2990"])
-  // An inline-era call has no record: the span of the row that holds it, with nothing to split.
-  assert.deepEqual(json(db, "calls", "ses_beta0002").map(timing), ["read completed 800 null null", "edit completed 800 null null", "read completed 100 null null"])
+  // An inline-era call has no record, and no start to time from.
+  assert.deepEqual(json(db, "calls", "ses_beta0002").map(timing), ["read completed null null null", "edit completed null null null", "read completed null null null"])
   assert.deepEqual(lines(frozen(db, "calls", "ses_alpha0001", "--all").out), [
     "SEQ  ORD  NAME   STATUS        MS   GEN  EXEC  IN  OUT  INPUT",
     "  1    2  read   completed  150ms  80ms  70ms   6    5  {\"path\":\"src/a.ts\"}",
     "  1    3  read   completed   40ms   5ms  35ms   9    2  {\"path\":\"src/b.ts\",\"offset\":10}",
-    "  1    4  shell  error       90ms  90ms     -   5    7  {\"command\":\"ls\"}",
-  ], "the table carries both spans; a span the record does not time prints as a dash")
+    "  1    4  shell  error          -     -     -   5    7  {\"command\":\"ls\"}",
+  ], "the table carries both spans; what the record does not time prints as a dash")
   assert.deepEqual(lines(frozen(db, "calls", "ses_alpha0002", "--all").out), [
     "SEQ  ORD  NAME   STATUS   MS   GEN  EXEC  IN  OUT  INPUT",
     "  0    0  shell  running  3s  10ms    3s   7    0  {\"command\":\"npm test\"}"
@@ -511,8 +513,8 @@ test("calls time a call from the record the host keeps beside it, apart into gen
   part.run("msg_c0", "ses_alpha0002", 1, "tool", "call_s3", 9500, 9500, unstarted)
   part.run("msg_c0", "ses_alpha0002", 2, "tool", "call_r5", 9600, 9850, unended)
   writer.close()
-  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0002").map(timing), ["shell running 3000 10 2990", "shell pending 500 500 null", "read completed 250 100 null"],
-    "the row's span stands in only where the record times no end")
+  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0002").map(timing), ["shell running 3000 10 2990", "shell pending null null null", "read completed 250 100 null"],
+    "born and not yet started is not timed; where the record notes a start but no end, the row's span stands in for the end")
 })
 
 test("calls all sweeps every session's calls, newest first, and reads each row's payload under its key", async (t) => {
@@ -565,6 +567,63 @@ test("calls all sweeps every session's calls, newest first, and reads each row's
   }
 })
 
+test("calls --build keeps the calls one nextdcp build made, by health's rule: narrowed before --limit, BUILD after NAME, a build field in JSON and --lines under --build alone — and names the builds the store never wrote", async (t) => {
+  const { db } = await fixture(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  const writer = new DatabaseSync(db)
+  const message = writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
+  const part = writer.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+  const cut = (id, sessionID, seq, created, build) => message.run(id, sessionID, "compaction", seq, created, created, JSON.stringify({
+    status: "completed", summary: `${build} summary`, model: { id: "m", providerID: "p" }, time: { created }, metadata: { nextdcp: { version: 2, author: "main", build } },
+  }))
+  const turn = (seq, created, ...calls) => {
+    message.run(`msg_v${seq}`, "ses_alpha0002", "assistant", seq, created, created, JSON.stringify({ agent: "build", model: { id: "m", providerID: "p" }, time: { created }, content: [] }))
+    calls.forEach((call, ordinal) => part.run(`msg_v${seq}`, "ses_alpha0002", ordinal, "tool", JSON.parse(call).id, created, created, call))
+  }
+  // Cuts of two builds after the fixture's own — which an earlier build or the host wrote — and
+  // calls made under each.
+  cut("msg_v1", "ses_cut0004", 35, 35_000, "0.40.0")
+  cut("msg_v2", "ses_cut0004", 36, 40_000, "0.41.0")
+  turn(3, 36_000,
+    tool("call_v1", "read", { status: "completed", input: { path: "d.ts" }, metadata: {}, content: [{ type: "text", text: "d body" }] }),
+    tool("call_v2", "shell", { status: "completed", input: { command: "ls" }, metadata: {}, content: [{ type: "text", text: "a" }] }))
+  turn(4, 41_000, tool("call_v3", "read", { status: "completed", input: { path: "e.ts" }, metadata: {}, content: [{ type: "text", text: "e body" }] }))
+  // A staged checkpoint call answered by a cut of a third build, which cut nowhere before it.
+  turn(5, 42_000, tool("call_v4", "checkpoint_now", { status: "completed", input: {}, content: [{ type: "text", text: STAGED }] }))
+  cut("msg_v6", "ses_alpha0002", 6, 42_500, "0.42.0")
+  writer.close()
+  const laid = (...args) => json(db, "calls", "all", ...args).map((call) => `${call.id} ${call.build}`)
+  // Newest first; a row carries the build the rule lays it to.
+  assert.deepEqual(laid("--build", "0.40.0,0.41.0"), ["call_v3 0.41.0", "call_v2 0.40.0", "call_v1 0.40.0"])
+  assert.deepEqual(laid("--build", "0.42.0"), ["call_v4 0.42.0"], "a staged call is the work of the cut answering it, not of the build that cut last before it")
+  assert.deepEqual(laid("--build", "0.41.0", "--name", "checkpoint_now"), [], "so the build that cut last before it does not own it")
+  assert.deepEqual(laid("--name", "read", "--build", "0.40.0"), ["call_v1 0.40.0"], "a --name that admits no checkpoint call narrows with --build")
+  // The store's rule over the fixture: its one main-authored cut — older than the first build to
+  // record its version — lays every call from it to the 0.40.0 cut to pre-0.35, and a call before it to none.
+  const place = (call) => `${call.session.slice(4, 9)}:${call.seq}.${call.ordinal}`
+  assert.deepEqual(json(db, "calls", "all", "--build", "pre-0.35").map(place), [
+    "alpha:0.0", "beta0:2.1", "sub00:21.0", "sub00:20.0", "alpha:1.4", "alpha:1.3", "alpha:1.2", "beta0:1.2", "beta0:1.1",
+  ])
+  assert.deepEqual(json(db, "calls", "all", "--build", "none").map(place), ["sub00:3.2", "sub00:3.1", "sub00:3.0", "sub00:1.3", "sub00:1.2", "sub00:1.1", "sub00:1.0"])
+  // The build narrows before the limit cuts, and the count reported is the build's — the store holds twenty calls.
+  const truncated = run(db, "calls", "all", "--build", "0.40.0", "--limit", "1", "--json")
+  assert.match(truncated.err, /^ocq: showing 1 of 2 — pass --all or --limit N\n$/)
+  assert.deepEqual(JSON.parse(truncated.out).map((call) => call.id), ["call_v2"])
+  // A build the store's cuts never name is refused, by the names that exist.
+  const unknown = run(db, "calls", "all", "--build", "0.39.0")
+  assert.equal(unknown.status, 1)
+  assert.match(unknown.err, /^ocq: --build expects 0\.42\.0, 0\.41\.0, 0\.40\.0, pre-0\.35, none; not known: 0\.39\.0\n$/)
+  // BUILD follows NAME in the table; a row in JSON or --lines carries `build` under --build and not otherwise.
+  const table = lines(frozen(db, "calls", "alpha-two", "--build", "0.40.0,0.41.0,0.42.0", "--all").out)
+  assert.match(table[0], /^SEQ\s+ORD\s+NAME\s+BUILD\s+STATUS\s+MS\s+GEN\s+EXEC\s+IN\s+OUT\s+INPUT$/)
+  assert.deepEqual(table.slice(1).map((line) => cells(line).slice(0, 5)), [
+    ["3", "0", "read", "0.40.0", "completed"], ["3", "1", "shell", "0.40.0", "completed"], ["4", "0", "read", "0.41.0", "completed"], ["5", "0", "checkpoint_now", "0.42.0", "completed"],
+  ])
+  assert.deepEqual(run(db, "calls", "alpha-two", "--build", "0.42.0", "--lines").out.trim(), JSON.stringify(json(db, "calls", "alpha-two", "--build", "0.42.0")[0]))
+  assert.ok(json(db, "calls", "alpha-two").every((call) => !("build" in call)), "no build field without --build")
+  assert.deepEqual(json(db, "calls", "alpha-two", "--build", "0.40.0,0.42.0", "--seq", "3:5").map((call) => call.id), ["call_v1", "call_v2", "call_v4"], "--seq narrows with --build")
+})
+
 /** An input with every character a JSON writer escapes, on several lines. */
 const ESCAPED = {
   command: "git commit -m 'line one\nline two' \\\n  --flag", note: "tab\there \"quoted\" back\\slash 中文 \u0000 nul \ud83d\ude00",
@@ -577,8 +636,8 @@ async function bulk(t, { messages = 400, input = ESCAPED } = {}) {
   const { DatabaseSync } = await import("node:sqlite")
   const writer = new DatabaseSync(db)
   writer.exec("BEGIN")
-  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run("ses_bulk0006", null, "bulk", "Bulk", "/w", 0, 0, 0, 0, 0, 0, 1000, 500_000)
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run("ses_bulk0006", null, null, "bulk", "Bulk", "/w", 0, 0, 0, 0, 0, 0, 1000, 500_000)
   const message = writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`)
   const part = writer.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
   const names = ["read", "write", "shell"]
@@ -852,7 +911,7 @@ test("state names what its own build cannot show — a stored field it does not 
   // dropped long ago, a working field it has never known, and entries reshaped.
   const { DatabaseSync } = await import("node:sqlite")
   const writer = new DatabaseSync(db)
-  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_new0006", null, "new-six", "New six", "/w", 0, 0, 0, 0, 0, 0, 1000, 7000)
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_new0006", null, null, "new-six", "New six", "/w", 0, 0, 0, 0, 0, 0, 1000, 7000)
   writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_n7", "ses_new0006", "compaction", 7, 7000, 7000,
     JSON.stringify({ status: "completed", summary: "new summary", time: { created: 7000 }, metadata: { nextdcp: { version: 2, author: "main" } } }))
   writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run("plugin:006e006500780074006400630070:sessions/ses_new0006/checkpoints/msg_n7", JSON.stringify(JSON.stringify({
@@ -862,7 +921,7 @@ test("state names what its own build cannot show — a stored field it does not 
       state: ["src/a.ts: done", { step: "an entry of a shape this build does not read" }], next: [], references: [] },
   })), 7000, 7000)
   // A chain whose first record outlived its compaction row: still shown, without a place in the transcript.
-  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_gone0007", null, "gone-seven", "Gone seven", "/w", 0, 0, 0, 0, 0, 0, 1000, 8000)
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_gone0007", null, null, "gone-seven", "Gone seven", "/w", 0, 0, 0, 0, 0, 0, 1000, 8000)
   writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_g8", "ses_gone0007", "compaction", 8, 8000, 8000,
     JSON.stringify({ status: "completed", summary: "summary", time: { created: 8000 }, metadata: { nextdcp: { version: 2, author: "main" } } }))
   for (const [id, parent, episode] of [["msg_g0", null, "E1"], ["msg_g8", "msg_g0", "E2"]]) {
@@ -870,7 +929,7 @@ test("state names what its own build cannot show — a stored field it does not 
       JSON.stringify(JSON.stringify({ id, parent, episode: { id: episode, summary: `Title: ${episode}`, rowIDs: [] }, author: "main" })), 8000, 8000)
   }
   // A working state stored as something else than an object: nothing of it can be shown.
-  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_bad00008", null, "bad-eight", "Bad eight", "/w", 0, 0, 0, 0, 0, 0, 1000, 9000)
+  writer.prepare(`INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("ses_bad00008", null, null, "bad-eight", "Bad eight", "/w", 0, 0, 0, 0, 0, 0, 1000, 9000)
   writer.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`).run("msg_b9", "ses_bad00008", "compaction", 9, 9000, 9000,
     JSON.stringify({ status: "completed", summary: "bad summary", time: { created: 9000 }, metadata: { nextdcp: { version: 2, author: "main", build: "0.35.0" } } }))
   writer.prepare(`INSERT INTO kv VALUES (?, ?, ?, ?)`).run("plugin:006e006500780074006400630070:sessions/ses_bad00008/checkpoints/msg_b9", JSON.stringify(JSON.stringify({

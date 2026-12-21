@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
-import { health, PRE } from "../src/health.ts"
+import { Builds, endings, health, PRE } from "../src/health.ts"
 import { CLASSES, read } from "../src/outcome.ts"
 
 const CLI = fileURLToPath(new URL("../bin/ocq.mjs", import.meta.url))
@@ -54,33 +54,51 @@ test("health: a fork's repeats fold away and the original's copy stands", () => 
 })
 
 test("health: each class a call falls into, and the build it is laid to", () => {
-  // A session of two builds and the host's own compaction: the first compaction after a staged call ends it.
-  const a = [1, 3, 5, 6].map((seq) => call("ses_a", seq, STAGED))
-  a.push(call("ses_a", 8, SIZE), call("ses_a", 9, REFUSED))
+  const calls = [], cuts = []
+  /** A row as the store holds it: the clock moves on with each, and a call takes the build of the latest labelled cut anywhere at or before it. */
+  const said = (session, seq, result) => { const row = call(session, seq, result); calls.push(row); return row }
+  const wrote = (session, seq, extra) => { const row = cut(session, seq, extra); cuts.push(row); return row }
+  // A session the plugin never cut: the host's own compaction anchors no call.
+  wrote("ses_c", 1, { author: "native", build: null, unread: true })
+  said("ses_c", 2, PENDING); said("ses_c", 3, FAILED)
+  const other = said("ses_c", 4, OTHER)
   // An old session: a cut a build before 0.35.0 left, and what followed it there.
-  const b = [call("ses_b", 2, REFUSED), call("ses_b", 3, REQUESTED)]
-  // A session the plugin never cut, and one whose only cut came before its call.
-  const c = [call("ses_c", 2, PENDING), call("ses_c", 3, FAILED), call("ses_c", 4, OTHER)]
-  const d = [call("ses_d", 2, PENDING)]
-  const written = [
-    cut("ses_a", 2, { build: "0.40.0" }), cut("ses_a", 4, { author: "native", build: null }), cut("ses_a", 7, { build: "0.41.0" }),
-    cut("ses_b", 1, { author: "legacy", build: null }), cut("ses_c", 1, { author: "native", build: null, unread: true }),
-    cut("ses_d", 1, { author: "compactor", build: "0.39.0", sub: true }),
-  ]
-  const report = health([...a, ...b, ...c, ...d], written, false)
-  // A staged call answered by the host's own compaction is native, and laid to the next plugin cut of its session.
+  const old = wrote("ses_b", 1, { author: "legacy", build: null })
+  said("ses_b", 2, REFUSED)
+  const requested = said("ses_b", 3, REQUESTED)
+  // A subagent's session, cut by a build older than the main session's.
+  const sub = wrote("ses_d", 1, { author: "compactor", build: "0.39.0", sub: true })
+  const pending = said("ses_d", 2, PENDING)
+  // A session of two builds and the host's own compaction: the first compaction after a staged call ends it.
+  const first40 = wrote("ses_a", 1, { build: "0.40.0" })
+  said("ses_a", 2, STAGED)
+  const last40 = wrote("ses_a", 3, { build: "0.40.0" })
+  said("ses_a", 4, STAGED)
+  wrote("ses_a", 5, { author: "native", build: null })
+  said("ses_a", 6, SIZE)
+  const superseded = said("ses_a", 7, STAGED)
+  said("ses_a", 8, STAGED)
+  const first41 = wrote("ses_a", 9, { build: "0.41.0" })
+  const refused = said("ses_a", 10, REFUSED)
+  const report = health(calls, cuts, false)
+  // A staged call answered by the host's own compaction is native, and laid to the build its time names like any other call.
   assert.deepEqual(tally(report), [
-    ["0.41.0", 5, "cut 1 native 1 superseded 1 size 1 refused 1"],
-    ["0.40.0", 1, "cut 1"],
+    ["0.41.0", 2, "cut 1 refused 1"],
+    ["0.40.0", 4, "cut 1 native 1 superseded 1 size 1"],
     ["0.39.0", 1, "pending 1"],
     [PRE, 2, "open 1 refused 1"],
     ["none", 3, "pending 1 failed 1 unknown 1"],
-  ], "newest build first, pre-0.35 before the first versioned one, then the sessions without a plugin cut")
+  ], "newest build first, pre-0.35 before the first versioned one, then the calls made before any labelled cut")
   for (const build of report.builds) {
     assert.equal(Object.values(build.classes).reduce((sum, calls) => sum + calls, 0), build.calls, `${build.build}: its classes partition its calls`)
   }
-  assert.deepEqual(report.builds.map((build) => build.latest), [a.at(-1).created, a[0].created, d[0].created, b.at(-1).created, c.at(-1).created])
-  assert.deepEqual([report.calls.rows, report.calls.folded, report.calls.sessions, report.calls.first, report.calls.latest], [12, 0, 4, a[0].created, d[0].created])
+  assert.deepEqual(report.windows, [
+    { from: PRE, to: "0.39.0", lastCut: old.created, firstCut: sub.created, calls: 2 },
+    { from: "0.39.0", to: "0.40.0", lastCut: sub.created, firstCut: first40.created, calls: 1 },
+    { from: "0.40.0", to: "0.41.0", lastCut: last40.created, firstCut: first41.created, calls: 3 },
+  ], "oldest first; a staged call that the newer build's cut answered is not among a window's calls, that cut naming its build")
+  assert.deepEqual(report.builds.map((build) => build.latest), [refused.created, superseded.created, pending.created, requested.created, other.created])
+  assert.deepEqual([report.calls.rows, report.calls.folded, report.calls.sessions, report.calls.first, report.calls.latest], [12, 0, 4, calls[0].created, refused.created])
   assert.deepEqual(report.reasons, [
     { why: "pending: a compaction is running", total: 2, byBuild: [0, 0, 1, 0, 1] },
     { why: "refused: checkpointing needs an active round without a staged revert", total: 2, byBuild: [1, 0, 0, 1, 0] },
@@ -88,23 +106,25 @@ test("health: each class a call falls into, and the build it is laid to", () => 
     { why: `unknown: ${OTHER}`, total: 1, byBuild: [0, 0, 0, 0, 1] },
   ], "by total, the greatest first, then by their words")
   assert.deepEqual(report.authors, [
-    { author: "main", cuts: 2, sub: 0, unread: 0 },
+    { author: "main", cuts: 3, sub: 0, unread: 0 },
     { author: "native", cuts: 2, sub: 0, unread: 1 },
     { author: "compactor", cuts: 1, sub: 1, unread: 0 },
     { author: "legacy", cuts: 1, sub: 0, unread: 0 },
   ], "by cuts, the greatest first, then by name")
 })
 
-test("health: the six newest builds are shown, the rest as older, sessions without a plugin cut as none", () => {
+test("health: the six newest builds are shown, the rest as older, calls made before the first cut as none", () => {
   // Versions as strings sort by their numbers: 0.10.0 is newer than 0.9.0.
   const versions = ["0.9.0", "0.10.0", "0.35.0", "0.36.0", "0.37.0", "0.38.0", "0.39.0"]
   const calls = [], cuts = []
+  // Before any cut: laid to none. Every cut after it anchors the calls that follow, whatever session made them.
+  calls.push(call("ses_bare", 1, PENDING))
   for (const [index, version] of versions.entries()) {
     cuts.push(cut(`ses_${index}`, 1, { build: version }))
     calls.push(call(`ses_${index}`, 2, PENDING))
   }
   cuts.push(cut("ses_old", 1, { author: "legacy", build: null }))
-  calls.push(call("ses_old", 2, PENDING), call("ses_bare", 1, PENDING))
+  calls.push(call("ses_old", 2, PENDING))
   const report = health(calls, cuts, false)
   assert.deepEqual(report.builds.map((build) => [build.build, build.calls]), [
     ["0.39.0", 1], ["0.38.0", 1], ["0.37.0", 1], ["0.36.0", 1], ["0.35.0", 1], ["0.10.0", 1], ["older", 2], ["none", 1],
@@ -127,8 +147,30 @@ test("health: the notes a staged call carries are its reasons, each once, to the
 
 test("health: nothing to read", () => {
   assert.deepEqual(health([], [], false), {
-    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], reasons: [], authors: [],
+    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], windows: [], reasons: [], authors: [],
   })
+})
+
+test("Builds: a call is laid to the build of the store's latest labelled cut at or before it; a staged one, to the cut answering it", () => {
+  // Two builds cut at one moment: seq, then session, breaks the tie, so a read does not depend on the order the rows came in.
+  const cuts = [
+    cut("ses_b", 1, { build: "0.40.0", created: 9000 }),
+    cut("ses_a", 1, { build: "0.41.0", created: 9000 }),
+    cut("ses_c", 1, { author: "native", build: null, created: 10_000 }),
+    cut("ses_old", 1, { author: "legacy", build: null, created: 1000 }),
+  ]
+  const store = new Builds(cuts, new Map())
+  assert.deepEqual(store.labels, ["0.41.0", "0.40.0", PRE, "none"], "newest first, pre-0.35 after the versions, then none")
+  assert.deepEqual([0, 1000, 8999, 9000, 10_000].map((time) => store.at(time)), ["none", PRE, PRE, "0.40.0", "0.40.0"], "none before the first labelled cut; the host's own cut anchors nothing")
+  assert.equal(new Builds([...cuts].reverse(), new Map()).at(9000), "0.40.0")
+  // A staged call is the work of the cut that answers it, whatever build cut last before it.
+  const staged = call("ses_a", 2, STAGED, { created: 9500 }), answer = cut("ses_a", 3, { build: "0.42.0", created: 9600 })
+  const { ended } = endings([staged], [...cuts, answer])
+  assert.equal(new Builds([...cuts, answer], ended).of(staged), "0.42.0")
+  // One that a later call replaced before any cut landed is laid by its time, like every other call.
+  const replaced = call("ses_a", 4, STAGED, { created: 9700 }), later = call("ses_a", 5, STAGED, { created: 9750 }), last = cut("ses_a", 6, { build: "0.43.0", created: 9800 })
+  const store_ = new Builds([...cuts, answer, last], endings([replaced, later], [...cuts, answer, last]).ended)
+  assert.deepEqual([store_.of(replaced), store_.of(later)], ["0.42.0", "0.43.0"])
 })
 
 // --- the command ---------------------------------------------------------------------
@@ -149,6 +191,10 @@ const REPORT = {
     { build: "0.40.0", calls: 2, classes: classes({ cut: 1, size: 1 }), latest: DEC + 9 * DAY },
     { build: "0.39.0", calls: 1, classes: classes({ pending: 1 }), latest: NOV + 20 * DAY + HOUR },
     { build: PRE, calls: 3, classes: classes({ open: 1, refused: 1, failed: 1 }), latest: NOV + 3 * HOUR },
+  ],
+  windows: [
+    { from: PRE, to: "0.39.0", lastCut: NOV, firstCut: NOV + 20 * DAY, calls: 3 },
+    { from: "0.39.0", to: "0.40.0", lastCut: NOV + 20 * DAY, firstCut: DEC + HOUR, calls: 1 },
   ],
   reasons: [
     { why: "failed: invalid arguments: state[]: Expected string", total: 1, byBuild: [0, 0, 1] },
@@ -239,7 +285,7 @@ test("ocq health: the calls of every session, by build, reason and author", asyn
   const { db } = await fixture(t)
   assert.deepEqual(JSON.parse(run(db, "health", "--json").out), REPORT, "eight call rows, two repeated, in three sessions; five compactions stand")
   assert.deepEqual(JSON.parse(run(db, "health", "--all", "--json").out), REPORT, "fewer builds than the window: --all shows the same")
-  const [counted, byBuild, why, authors] = run(db, "health").out.split("\n\n")
+  const [counted, byBuild, upgrades, why, authors] = run(db, "health").out.split("\n\n")
   assert.equal(counted, "calls 8 rows, 2 repeats folded, 3 sessions, 2026-11-01 to 2026-12-10;  cuts 7 rows, 2 repeats folded")
   assert.deepEqual(cells(byBuild), [
     ["by build:"],
@@ -248,6 +294,12 @@ test("ocq health: the calls of every session, by build, reason and author", asyn
     ["0.39.0", "1", "0", "0", "0", "0", "0", "0", "100.0", "0", "0", "2026-11-21"],
     [PRE, "3", "0", "0", "0", "33.3", "0", "33.3", "0", "33.3", "0", "2026-11-01"],
   ], "a class's share of a build's calls")
+  assert.deepEqual(cells(upgrades), [
+    ["upgrades: from each build's last cut to its successor's first — the calls made there are laid to the older build above, though the newer may have made them"],
+    ["FROM", "TO", "LAST CUT", "FIRST CUT", "CALLS"],
+    ["pre-0.35", "0.39.0", "2026-11-01 00:00", "2026-11-21 00:00", "3"],
+    ["0.39.0", "0.40.0", "2026-11-21 00:00", "2026-12-01 01:00", "1"],
+  ], "oldest first, to the minute")
   assert.deepEqual(cells(why), [
     ["why: calls naming each reason, by build — a call counts once per reason it reports"],
     ["WHY", "0.40.0", "0.39.0", "PRE-0.35", "TOTAL"],
@@ -273,7 +325,7 @@ test("ocq health: a database without a checkpoint call", async (t) => {
   const json = run(db, "health", "--json")
   assert.equal(json.status, 0, "a report of nothing is still a report")
   assert.deepEqual(JSON.parse(json.out), {
-    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], reasons: [], authors: [],
+    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], windows: [], reasons: [], authors: [],
   })
 })
 

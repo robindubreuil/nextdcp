@@ -1303,14 +1303,28 @@ Pagination preserves surrogate pairs and exact original reconstruction.
 Media returns as native file content on the page containing its label, including
 direct row/call fetches, not JSON/base64 expansion. The current model must support
 that media, and URI-only files must still exist. Archived inline text is decoded
-for search. Immutable transcript rendering uses a bounded 8-million-character LRU.
-The search corpus is cached per session under the checkpoint and an archive serial
-(every local archive, chain, fork or cut bumps it), LRU-evicted whole corpora at a
-time under its own 160-million-character ceiling, which holds the largest real one
-(145 M). A mutation outdates an entry instead of dropping it: the next build carries
-its documents over by id and renders only what is new or has changed episode, so a cut
-costs one episode rather than the archive, and queries arriving during a build
-share it. Lexing a document is cached with it, keyed by the document object, so
+for search. Immutable transcript rendering uses a bounded 8-million-character LRU,
+and a checkpoint record is parsed once per session and record id — filled by a read,
+written through by a save — for the eight sessions used most recently, 32 million
+characters each (the largest real chain, 973 records, is 13 MB of JSON).
+The search corpus is cached per session under the checkpoint, the archive serial
+(every local archive, chain, fork or cut bumps it) and the write journal position
+its facts were read at, LRU-evicted whole corpora at a time under its own
+160-million-character limit, never the one in use: one larger than the limit is kept
+alone, up to twice it, and one above that is not kept. The largest real archive (191 M
+characters, 34,492 documents) is above the limit and kept alone, at 322 MB of heap,
+where a build from the archive costs 7–8 s and a kept corpus answers in 1.4 s (0.7 s
+at the default layer).
+A mutation outdates an entry instead of dropping it. A write journal per session,
+shared across store instances and dropped with the session or the process, names
+every landed archive write in order — a row archived, a call saved, a row stripped of
+the output copies its calls hold, which changes nothing a corpus renders — and drops
+the entries a corpus has consumed, folding the rest into its base past 100,000. The
+next build applies the entries since the position it holds — a full scan when that
+position no longer survives, as after a process start — carries its documents over by
+id, and renders again only what a write can have changed, so a cut costs its own rows
+rather than the archive, and queries arriving during a build share it.
+Lexing a document is cached with it, keyed by the document object, so
 repeat queries never re-tokenize the corpus; a document therefore carries every
 field it will have before anything lexes it — a thinking document names its
 episode when it is built, where a copy made afterwards re-lexed each one on the
@@ -1426,7 +1440,7 @@ where its conclusions are); printing the stored author in place of the label
 (the JSON view has it, and the label is one `--author` value).
 
 `ocq health` is the view that counts instead of lists: the plugin's
-`checkpoint_now` calls in every session, by the build that made each and how
+`checkpoint_now` calls in every session, by the build each is laid to and how
 it ended. It takes no session and no `--limit` — every row is read, since
 every row is counted. What a result says is read by one module, `outcome.ts`,
 which defines every phrase the reading depends on, so the writers
@@ -1437,9 +1451,27 @@ a later call staged again (the plugin's cut, or the host's own, which read no
 staged state and counts `native`), a later call staged first (`superseded`), or
 nothing followed (`open`). Those four and the five a result states by itself
 (`size`, `refused`, `pending`, `failed`, `unknown`) partition a build's calls.
-A call carries no build of its own: the build is the one that wrote the cut a
-staged call landed as, else the nearest plugin cut in its session, and a
-session without one has `none`. A session forked from another repeats its rows
+A call carries no build of its own, so the store's cuts tell it: the build
+that wrote the latest labelled cut at or before the call anywhere in the store
+— by time, then seq, then session — `pre-0.35` where a cut of that era carries
+no version, `none` before the first; a native cut is no mark, no build having
+written it. A staged call answered by a compaction takes that compaction's
+build instead: its cut lands right after the call and is the call's own work.
+The label is what the cuts evidence at the call's time, never a claim that the
+build ran it — a build that wrote no cut in the store takes its predecessor's
+name. One rule, `Builds` in `health.ts`, serves this view and `ocq calls
+--build a,b`, which keeps the calls laid to the named builds (`BUILD` after
+`NAME`, a `build` field under `--json` and `--lines`), refuses a build the
+cuts never name by naming those that exist, and narrows before `--limit` cuts
+the rows, so `calls all --build 0.46.0 --limit 5` reports the build's count,
+not the store's. It reads the cuts and the checkpoint calls in the listing's
+one snapshot, and the calls only when `--name` admits `checkpoint_now`: about
+five seconds over a 5 GB database, where the listing without `--build` takes
+two and a half. `upgrades` spans each build's last cut to its successor's
+first — every pair, those folded into `older` too — with the checkpoint calls
+made in that stretch, which the rule lays to the older build: the newer may
+have made them, the upgrade having fallen somewhere inside the stretch, and
+the store does not say where. A session forked from another repeats its rows
 up to the fork: a repeat is folded — the copy in the session that was not
 forked stands and, among copies of one, the lowest session id — so a count is
 the same whatever order the rows came in. The newest six builds are shown and
@@ -1449,7 +1481,11 @@ indices folded. A result's text parts are joined in stored order — `ORDER BY`
 inside `group_concat`, which SQLite 3.44 takes and the floor Node 22.18
 (3.50.2) bundles — since an aggregate's order is arbitrary without it. Not
 taken: stamping each call with its build (it would change the result text
-every model reads, for one view's label); `--by model` (the calls listing
+every model reads, for one view's label); a rule by the call's own session (one
+store runs one install, so the build in force is a property of the moment, and
+a session with no plugin cut of its own showed `none` under a build in force);
+splitting an upgrade's stretch between its two builds (the store does not say
+where in it the upgrade fell); `--by model` (the calls listing
 names each call's model already); `json_valid` over each payload (the host
 writes these rows, and a malformed one fails loudly in every `ocq` command
 rather than being counted as one more class); a per-entry unreadable row for a
@@ -1526,7 +1562,7 @@ src/
   host.ts        host-database location
   cli.ts         ocq, a read-only inspector for the local OpenCode session database
   outcome.ts     what a checkpoint result says — phrases, classes and reasons — as the runtime writes it and ocq reads it back
-  health.ts      ocq health: checkpoint calls by build and outcome, reasons per build, cuts by author
+  health.ts      the build a call is laid to (Builds); ocq health: calls by build and outcome, upgrade windows, cuts by author
   guards.ts      shared tolerant-input guards
   recall.ts      readable originals, media, pagination, addresses and BM25
   tokens.ts      text/media estimates

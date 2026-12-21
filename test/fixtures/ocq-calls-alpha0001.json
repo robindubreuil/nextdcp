@@ -55,8 +55,8 @@
     "name": "shell",
     "status": "error",
     "model": "m",
-    "ms": 90,
-    "gen": 90,
+    "ms": null,
+    "gen": null,
     "exec": null,
     "created": 2810,
     "input": {
