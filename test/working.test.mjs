@@ -247,18 +247,34 @@ test("the state renders from one table byte for byte, each section is weighed on
   assert.equal(noteWeights([rules, state], 2_000), "heaviest: state ~900 (31 items)")
   // The retry a size refusal names: the heaviest field the author shrinks alone — never the rules — at the
   // size it lands: the overshoot out, then half of it again or 200, whichever is larger, rounded down to tens.
+  // A list lands at 100 at the least, the note at 200, its 150-word target; under that the heavy ones are
+  // shortened together — unless together they cannot cover it either, when the sentence stays what it was.
   const alone = (at, now, name = "state") => `send ${name} alone at ~${at} tokens or less (now ~${now}), leaving the other fields out — they carry from this edit: {"working":{"${name}":[…]}}`
+  const together = (fields, call) => `no one field covers it: shorten ${fields} and send only those — the rest carry from this edit: ${call}`
   assert.equal(retryClause(2_160, 2_000, [weigh("state", 40, "1 item")]), RESEND, "no field heavy: the sentence as it was")
   assert.equal(retryClause(2_160, 2_000, [rules]), RESEND, "the rules are no lever, however heavy")
   assert.equal(retryClause(2_160, 2_000, [steps, state]), alone(540, 900), "the heaviest alone, with the overshoot and 200 out")
   assert.equal(retryClause(3_100, 2_000, [weigh("state", 3_000, "60 items")]), alone(1350, 3000), "a large overshoot keeps half of itself as the margin")
   assert.equal(retryClause(2_100, 2_000, [weigh("state", 400)]), alone(100, 400), "a landing of 100 is named")
+  assert.equal(retryClause(2_100, 2_000, [weigh("archive note", 500)]),
+    'send archive note alone at ~200 tokens or less (now ~500), leaving the other fields out — they carry from this edit: {"archive":"Title: <name>\\n…"}', "the note's floor is 200, its 150-word target")
   assert.equal(retryClause(2_100, 2_000, [weigh("archive note", 1_200)]),
     'send archive note alone at ~900 tokens or less (now ~1200), leaving the other fields out — they carry from this edit: {"archive":"Title: <name>\\n…"}', "the note is sent alone as the archive")
-  assert.equal(retryClause(4_746, 2_000, [weigh("state", 3_000, "60 items"), archive, weigh("next", 200, "5 steps")]),
-    'no one field covers it: shorten state, archive note and next and send only those — the rest carry from this edit: {"working":{"state":[…],"next":[…]},"archive":"Title: <name>\\n…"}',
-    "under 100 the heavy ones are shortened together — by weight, at most three, no share among them, no second count")
-  assert.equal(retryClause(2_100, 2_000, [weigh("state", 399)]), 'no one field covers it: shorten state and send only those — the rest carry from this edit: {"working":{"state":[…]}}', "99 is under")
+  // A retry sent at the named size lands at the ceiling less the margin, so the author's count against the tool's is covered.
+  for (const [size, sections] of [[2_160, [steps, state]], [3_100, [weigh("state", 3_000, "60 items")]], [2_100, [weigh("archive note", 1_200)]], [2_105, [state]]]) {
+    const landed = size - heavySections(sections, 2_000)[0].size + Number(/alone at ~(\d+)/.exec(retryClause(size, 2_000, sections))[1]), at = 2_000 - Math.max(200, (size - 2_000) / 2)
+    assert.ok(landed <= at && landed > at - 10, `${size}: the retry lands at ${landed}, at ${at} less the rounding`)
+  }
+  assert.equal(retryClause(3_100, 2_000, [weigh("state", 1_500, "60 items"), archive, weigh("next", 200, "5 steps")]),
+    together("state, archive note and next", '{"working":{"state":[…],"next":[…]},"archive":"Title: <name>\\n…"}'),
+    "under the floor the heavy ones are shortened together — by weight, at most three, no share among them, no second count")
+  assert.equal(retryClause(4_746, 2_000, [weigh("state", 3_000, "60 items"), archive, weigh("next", 200, "5 steps")]), RESEND,
+    "levers that together cannot cover it: the sentence as it was — naming them would outlaw a lighter field that could")
+  assert.equal(retryClause(2_100, 2_000, [weigh("state", 399)]), RESEND, "99 is under, and one lever cannot cover it")
+  assert.equal(retryClause(2_100, 2_000, [weigh("state", 399), weigh("next", 300, "5 steps")]),
+    together("state and next", '{"working":{"state":[…],"next":[…]}}'), "under the floor alone, covered together")
+  assert.equal(retryClause(2_100, 2_000, [weigh("archive note", 490), weigh("state", 300)]),
+    together("archive note and state", '{"working":{"state":[…]},"archive":"Title: <name>\\n…"}'), "a note landing under its floor is not sent alone")
   assert.equal(retryClause(2_100, 2_000, [weigh("lanes", 500, "2 lanes")]), alone(200, 500, "lanes"), "one of them, by name")
   assert.equal(noteWeights([rules], 2_000), "", "the rules alone heavy: no line — nothing there to aim a cut at")
   assert.equal(weightsLine([weigh("state", 40, "1 item")], 2_000, true), "", "nothing heavy: no line")

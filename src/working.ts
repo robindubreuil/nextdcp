@@ -433,22 +433,31 @@ const joined = (names: readonly string[]): string => names.length < 2 ? names[0]
 /** The call that sends these sections alone: the lists under working, in reading order, and the note beside them. */
 const aloneCall = (sections: readonly Section[]): string =>
   `{"working":{${sections.filter((section) => section.name !== "archive note").map((section) => `"${section.name}":[…]`).join(",")}}${sections.some((section) => section.name === "archive note") ? ',"archive":"Title: <name>\\n…"' : ""}}`
+/** The least a field lands at to carry a cut alone: a list keeps 100 tokens,
+ *  the note its 150-word target — a note named under it would be written
+ *  below the target its own description sets. */
+const FLOOR: Readonly<Record<string, number>> = { "archive note": 200 }
+const floor = (section: Section): number => FLOOR[section.name] ?? 100
 /** What the retry of a size-refused edit sends, so that it cannot overshoot
  *  again: the heaviest field the author shrinks alone, with the size it lands
  *  at — the overshoot out, then a margin of 200 tokens or half the overshoot,
  *  whichever is larger, for the author's count against the tool's, rounded
- *  down to tens. A field that would land under 100 cannot carry the cut alone;
- *  then the heavy ones are named to shorten together, with no share among them
- *  and no second count. No field heavy, and the sentence stays what it was. */
+ *  down to tens. A field that would land under its floor cannot carry the cut
+ *  alone; then the heavy ones are named to shorten together, with no share
+ *  among them and no second count — unless together they cannot cover it
+ *  either, when naming them would outlaw a field that could: the sentence
+ *  stays what it was. No field heavy, and the sentence stays what it was. */
 export const retryClause = (size: number, budget: number, sections: readonly Section[]): string => {
   const levers = heavySections(sections.filter((section) => section.name in ALONE), budget)
   if (!levers.length) return RESEND
+  const overshoot = size - budget, rest = overshoot + Math.max(200, overshoot / 2)
+  const landing = (section: Section): number => section.size - rest
   const [field] = levers
-  const overshoot = size - budget
-  const landing = field.size - overshoot - Math.max(200, overshoot / 2)
-  return landing < 100
-    ? `no one field covers it: shorten ${joined(levers.map((section) => section.name))} and send only those — the rest carry from this edit: ${aloneCall(levers)}`
-    : `send ${field.name} alone at ~${Math.floor(landing / 10) * 10} tokens or less (now ~${field.size}), leaving the other fields out — they carry from this edit: ${ALONE[field.name]!}`
+  if (landing(field) >= floor(field))
+    return `send ${field.name} alone at ~${Math.floor(landing(field) / 10) * 10} tokens or less (now ~${field.size}), leaving the other fields out — they carry from this edit: ${ALONE[field.name]!}`
+  return levers.reduce((sum, section) => sum + section.size, 0) - rest < 100
+    ? RESEND
+    : `no one field covers it: shorten ${joined(levers.map((section) => section.name))} and send only those — the rest carry from this edit: ${aloneCall(levers)}`
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
