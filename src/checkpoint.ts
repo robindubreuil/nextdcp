@@ -164,7 +164,7 @@ const list = { type: "array", items: text } as const
 const entry = <P extends Record<string, unknown>>(required: readonly string[], properties: P) => ({ type: "object" as const, required, properties })
 export const CHECKPOINT_INPUT = {
   type: "object", additionalProperties: false, properties: {
-    archive: { ...text, description: "Required: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
+    archive: { ...text, description: "Required unless an earlier edit of this round carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", additionalProperties: false, properties: {
       objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
