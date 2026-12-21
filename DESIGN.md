@@ -211,12 +211,21 @@ at least the overshoot, more rather than less — out of the heaviest sections, 
 ceiling (lanes, constraints, state, next, references, the archive note), at most
 three, the rules with the levers the main model alone holds — gather
 near-duplicates with `replaces`, retire only what the user withdrew, quoting
-their words — then the repair: re-send the changed fields alone or send `{}`
-for compactor generation. A refusal for size alone keeps the refused edit as
-the round's base (under staging, below): the retry's archive and omitted
+their words — then the repair: send the heaviest of the state, the steps, the
+lanes and the archive note alone at the size it lands — the overshoot out, then
+200 tokens or half the overshoot more, whichever is larger, rounded down to
+tens, since the author's count runs under the tool's; never the rules, since the
+kept ones shrink nothing; under 100 it would not cover the cut, and the heavy
+ones are named to shorten together, with the call that sends them — or send
+`{}` for compactor generation. A refusal for size alone keeps the refused edit
+as the round's base (under staging, below): the retry's archive and omitted
 fields carry from it, and a field it sends replaces its list, empty included.
+The old sentence — re-send the changed fields alone — was read as every field
+the author had changed: the retry wrote 955 tokens at the median over 284
+refusals on the live store, ≈640 of them the next, the archive and the lanes
+re-sent whole.
 The compactor's repair prompt names the same sections with
-the rules kept whole and no re-send clause: a second failure there is accepted over
+the rules kept whole and no retry clause: a second failure there is accepted over
 the ceiling. The result carries a digest of what the edit became — item counts,
 estimated size (past three quarters of the ceiling, with the headroom: `~127
 under the 2000 ceiling`), its lanes by status,
@@ -284,11 +293,15 @@ result says `Built over the refused edit of this round`, its digest compares
 against the committed state, since the refused edit's own was never returned,
 and what the refused edit dropped is reported by the handoff that stands unless
 the retry settles it; a second size refusal stores the composed handoff, so a
-third call still reports the first edit's loss. The base is consumed by the
-first call built on it that validates — the regenerate path too — and by `{}`;
-a retry refused for its schema, language or conclusions keeps it; the round's
-end, a staged revert, a later round or another checkpoint drops it. It is never
-a hold: no cut is staged at the refused call's boundary.
+third call still reports the first edit's loss. The base is spent by a proposal
+alone — the first call built over it that stages an edit — and by `{}`; a call
+that stages none keeps it, the regenerate path and a retry whose own step
+cannot carry the cut included: its result says to send the checkpoint again,
+and that call, the state alone, still has the base's archive (before 0.45.0
+the base went with the first validating call, and the "again" was refused for
+want of conclusions). A retry refused for its schema, language or conclusions
+keeps it; the round's end, a staged revert, a later round or another checkpoint
+drops it. It is never a hold: no cut is staged at the refused call's boundary.
 
 Both carry paths carry the step record: a re-stage's proposal holds the earlier
 staging's steps and then its own, and a size-refused base keeps its step for the
@@ -779,7 +792,10 @@ itself: a size-refused edit is now a base the next call continues on, and the
 terms of that carry stayed in the refusal — and 1,228 with 0.40.0, the cap 1,230:
 eight tokens for the constraint union, which ends a host refusal measured on 1.66%
 of checkpoint calls — and 1,220 with 0.43.0, the cap 1,220: the ~1k aim left the
-description, since no size under the ceiling is a finding.
+description, since no size under the ceiling is a finding — and 1,232 with
+0.45.0, the cap 1,240: twelve for the archive's *required unless an earlier
+edit of this round carries one*, since a retry over a size-refused edit sends
+the state alone.
 Every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
@@ -792,14 +808,16 @@ cut — at least that much, more rather than less — its heaviest sections, at
 most three, each of at least a
 twentieth of the ceiling, with a lever for
 the rules — and the repair named (move
-reference detail into a file, then re-send the changed fields alone over the
+reference detail into a file, then send the one field the refusal names — the
+heaviest of the state, the steps, the lanes and the archive note — alone at the
+size it lands, or the heavy ones together when no one covers it, over the
 refused edit, or send `{}` for compactor generation; a refused re-stage says
 instead that the earlier staging stands and its cut lands at the next step);
 a staged edit that revalidates over the ceiling at the cut is
 refused with the overshoot alone — its text reaches the next context beside a
 state generated in its place, where section advice would be stale — and the
 compactor regenerates once, its repair prompt naming the same sections with the
-rules kept whole and no re-send clause: a second failure there is accepted over
+rules kept whole and no retry clause: a second failure there is accepted over
 the ceiling. Past three quarters of the ceiling, every size named to the
 model — the digest and the cut's note — names the headroom too, and the cut's
 note, for either author, the heavy sections the next edit's author can shorten,

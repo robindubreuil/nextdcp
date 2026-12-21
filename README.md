@@ -564,11 +564,18 @@ checkpoint_now({
   quoting their words), archive note ~400` — every section of at least a
   twentieth of the ceiling (~100 tokens at the default), heaviest first, at most
   three, the rules with the levers the main model alone holds — then the repair:
-  move the detail, then re-send the changed fields alone, or send `{}` for
-  compactor generation. A refused edit stays the round's base: the next call of
-  the same round over the same checkpoint sends only what changed — the archive
-  and the fields it leaves out carry from the refused edit, and a field it does
-  send replaces its list, empty included, which is how the state shrinks. That
+  move the detail, then send the heaviest of `state`, `next`, `lanes` and the
+  archive note alone at the size it lands — `send state alone at ~540 tokens or
+  less (now ~900), leaving the other fields out — they carry from this edit:
+  {"working":{"state":[…]}}`: the overshoot out, then 200 tokens or half the
+  overshoot more, whichever is larger, rounded down to tens, for the author's
+  count against the tool's; never the rules, since the kept ones shrink nothing.
+  When no one of the four would land at 100 or more, they are named to shorten
+  together, with the call that sends them — or send `{}` for compactor
+  generation. A refused edit stays the round's base: the next call of the same
+  round over the same checkpoint sends only what it shortened — the archive and
+  the fields it leaves out carry from the refused edit, and a field it does send
+  replaces its list, empty included, which is how the state shrinks. That
   call's result says `Built over the refused edit of this round: the archive and
   the omitted fields carry from it.`, compares its digest against the committed
   state and reports what the refused edit dropped. The round's end, another cut
@@ -576,7 +583,7 @@ checkpoint_now({
   instead: its cut lands at the next step and the refusal says so, since a
   re-stage cannot be retried. The
   compactor's repair prompt names the same sections with the rules **kept
-  whole** — a generated gather is refused by name — and without the re-send
+  whole** — a generated gather is refused by name — and without the retry
   clause: a second failure there is accepted over the ceiling, never refused, and
   the next context is told how far over. The result
   reports what the edit became — item counts, estimated size (past three quarters
@@ -678,7 +685,9 @@ the boundary. A later call in the same round **re-stages** instead of being turn
 away: the boundary moves to that call, omitted fields carry forward from the state
 the earlier edit staged, its archive note stands when the later edit sends none,
 and its retirements stand. An edit refused for its size alone is a base the same
-way, with nothing staged. Only a concurrent duplicate of the same call shares the staging.
+way, with nothing staged, until a later call stages an edit over it — one that
+stages none, a regenerate or a retry whose step cannot carry the cut, leaves it
+whole. Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
 its own step to finish.
