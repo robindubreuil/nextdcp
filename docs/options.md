@@ -1,0 +1,26 @@
+# Options
+
+Reference for nextdcp; the overview is in the [README](../README.md).
+
+## Options
+
+All options are optional and go inside the plugin's `options` object. Token
+counts are estimates, not provider billing counts: text is estimated at four
+characters per token, except Han, kana and hangul characters, which count as
+roughly one token each. Where estimates are compared against a model's window,
+they are calibrated toward real tokens using the provider's own reported usage
+from recent completed requests; without such usage the raw estimate applies.
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
+| `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](safeguard.md#checkpoint-guidance-and-the-overdue-safeguard). |
+| `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions, references and the spill pointer. A main-authored edit above it spills its longest state items to the session's spill file when that lands it under, and otherwise is not admitted; the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; under it the edit commits whole at any size, its size stated in the tool result as a fact and never a finding, without regeneration; past three quarters of the ceiling every size named to the model carries the headroom, and the cut's note names the heaviest sections the author can shorten, by weight — the rules apart, their levers being a refusal's. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless, and so is a failed step that leaves scheduled work undone — a staged cut not applied, a crossing not repaid, a deferred compaction not resumed, a continuation notice not delivered. Each says what is undone and what the next build or prompt does instead; a deleted session's cancelled work is not reported. |
+
+If the model's window is unavailable, the plugin does not guess it: the
+auto soft trigger and plugin capacity checks are skipped. Explicit soft thresholds
+still work; nextdcp does not disable native host overflow recovery. A separate model must
+advertise enough safe input capacity. `idle: false` and `budget: false` do not
+disable manual compaction or the complete-request capacity check for known windows.

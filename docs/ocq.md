@@ -1,0 +1,139 @@
+# ocq — reading the session database
+
+Reference for nextdcp; the overview is in the [README](../README.md).
+
+## ocq — reading the session database
+
+`ocq` is a strictly read-only inspector for the OpenCode session database that
+ships with nextdcp. It complements the curated recall archive with raw
+facts straight from the live database: which sessions exist, what each message
+cost in estimated tokens, and exactly what a message stored. The database is
+opened with `node:sqlite` in read-only mode and no code path writes, creates,
+or moves anything.
+
+An `install:local` release puts `ocq` on `PATH` as described in [installation.md](installation.md). A GitHub
+plugin install keeps its files to itself, so for the command alone run
+`npm install -g 'github:robindubreuil/nextdcp#semver:>=0.27.0'`; it needs Node
+22.18+ on `PATH`, and re-running it installs the newest tag in the range;
+`ocq --version` names the build on `PATH`, the nextdcp version it ships with.
+A system-wide Node keeps npm's global prefix to itself (`npm config get
+prefix`): where that directory is not yours to write to, add `--prefix
+~/.local` and keep `~/.local/bin` on `PATH`. The command and the plugin
+update separately: starting opencode re-resolves the range and the server
+loads what was resolved, while `/reload` loads the previous resolution again.
+
+```
+ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
+ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
+ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
+ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
+ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
+ocq state     [session|all] [--limit N | --all] [--json]
+ocq health    [--all] [--json]
+ocq --version
+```
+
+`<session>` is a full or shortened `ses_` id, a slug, or a unique prefix of
+either; an ambiguous prefix lists the candidates instead of guessing. It is
+optional: inside an OpenCode session (`OPENCODE_SESSION_ID` set) the current
+session is used, so `ocq state` with no argument shows where you stand.
+`sessions` ranks by recency, total stored token columns, or cost — sessions
+equal on the sort's key come out by id, so a listing reads the same on every
+run — greps titles and slugs, and with `--tool NAME` lists only the sessions
+that called that tool, each with a `CALLS` count over both storage eras.
+`messages` walks one conversation with
+per-message part counts, first-token and streaming timings, and `EST` —
+nextdcp's chars/4 estimator run over the stored rows, including compaction
+summaries, so the numbers match what live metering would have counted.
+Providers do not store per-message usage in the database, so estimates are
+the honest ceiling available. `calls` lists one session's tool calls in
+order with status, duration, estimated in/out tokens and the call's input,
+filtered in SQL by `--name`, `--status`, `--grep` (over the call's stored
+JSON) and `--seq`. A name matches whole and as typed, also where the database
+stores it JSON-escaped (a quote or backslash in it). `calls all` sweeps every
+session's the same way, newest
+first, with `SESSION` first and a `session` field in `--json`, which makes
+a question about one tool across the whole database one line — `ocq calls
+all --name checkpoint_now --json` — for about two seconds over a 5 GB
+database (`--seq` numbers one session's rows, so it is refused there).
+In `--json` each call also names the model of the message that made it
+(`model`), so a question can be split per model. `--json` prints the
+rows as one array whatever their count; `--lines` prints the same rows
+one compact object to a line, for a reader that takes a big export as
+it comes (`--lines` wins when both are passed). Either is written as
+it is read, a row at a time, so `ocq calls all --all` over the whole
+database needs no more memory than a bounded one, and every row comes
+from one snapshot of the store.
+`show <session> <seq> --part N` then prints one call's
+full input and output. `show` prints a message as labeled blocks (text,
+reasoning, tool input/output, compaction summary and recent transcript) with
+`--max-chars` clipping, or a single part with `--part N`; `--json` returns
+the message's stored JSON with its parts attached — the shape the host hands
+the plugin. `--db PATH` inspects another database.
+
+Since 2026-11-25 OpenCode stores an assistant message's parts as
+`session_part` rows; older messages keep them inline in the message JSON.
+`ocq` reads both alike and re-attaches the parts, so a message, its part
+count, its estimate and its calls come out the same whichever era wrote it.
+
+`ocq cuts` lists every compaction row with its author — `main` (the session
+model wrote the state), `compactor` (a selected compaction model, named in
+`MODEL`), `legacy` (a record with neither an author nor a build — an older nextdcp build),
+`native`
+(the host compacted on its own: the fallback nextdcp reports as a warning,
+and the one to look for first) or `unknown` (one this ocq does not know: a
+newer nextdcp build's — update nextdcp) — with the row's status, estimated
+size and summary; `--author`
+and `--seq` narrow the list. `FLAGS` marks a cut made in a subagent's
+session (`sub`) and one that `--unread` keeps: a cut no later row read — no
+user message and no tool-calling turn came after it before a later cut
+replaced it — so its summary was written for nobody. `BEFORE` is what a cut
+replaced: its four nearest earlier rows, with the tools they called, nearest
+last; in `--json` every cut carries `sub`, `unread` and the rows `before` and
+`after` it in full, `after` ending at the first row that read or replaced it.
+`ocq state` reads nextdcp's own records: the
+checkpoint chain with the latest working state (objective, the reply language
+when one is set, lanes, constraints — each rule with the user's words that prove
+it beneath — state, next, references, and the note the last cut left), and the
+fallback warnings kept per session. `--limit N` or `--all` opens the chain
+behind the head — the latest N checkpoints or all of them, oldest first, each
+numbered by its place, the warnings printed once — which is how to watch lanes
+and rules drift over a long session; `--json` returns every checkpoint's stored
+record.
+`cuts all` and `state all` sweep every session, `--limit` bounding both.
+
+`ocq health` counts the plugin's own calls — `checkpoint_now`, in every
+session — instead of listing them: one row per build with each call's
+outcome as a share, then every reason the calls name with its count per
+build, then the cuts by author. A staged call's outcome is read from the
+rows after it: `CUT` (a compaction landed before a later call staged
+again), `NATIVE` (the host compacted on its own, reading no staged state),
+`SUPERSEDED` (a later call staged first) or `OPEN` (nothing followed); a
+call that staged nothing is `SIZE`, `REFUSED`, `PENDING`, `FAILED` or
+`UNKNOWN`, and the nine partition a build's calls. A call's build is the
+one that wrote the cut it landed as, else the nearest plugin cut in its
+session; a session without one has `none`. The newest six builds are
+shown, the rest as `older`, unless `--all`. Rows a forked session repeats
+are folded, so a count is of the calls made, not the copies; `--limit` is
+refused, since every row is counted. The reasons table is the one to read
+first: `note: state above target` (builds before 0.43.0), a refusal's head, a
+failed call's error type and the fields an invalid-argument error names, or what
+a dropped entry was dropped for — each reason once per call.
+
+`--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
+present: the first N of a listing ranked newest or largest first (`sessions`,
+`calls all`, `cuts all`, `state all`), and the latest N of one read oldest
+first (`messages`, a session's `calls`, a session's cuts, a session's
+`state`), up to the end
+`--seq` names (`:B`, `A:B`). A `--seq` that names a
+start and no end (`A`, `A:`) anchors there instead — the first N from that
+row, where the reading goes forward — since its latest rows would be the
+listing's own. `ocq state` names every stored field its own build does not
+know (`unknown fields (N): …`) and every entry of a shape it cannot read, a
+stored `working` that is not an object included (`not shown (N), of a shape
+this build does not read: state 2, working 1`), each as stored by a writer
+this build does not know — a newer nextdcp or another tool — and not shown
+here, instead of printing a state that silently lacks them. The check reads the
+shape, not the writer, so the notice claims no more: a test, an adapter or a
+hand edit stores the same shape. `cuts --json` and `state --json` give each
+record's `build` when it has one — the nextdcp version that wrote it (0.35.0 on).
