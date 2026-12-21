@@ -181,33 +181,6 @@ reported usage when compared against a model's window.
 The options in full are in [docs/options.md](docs/options.md), and the automatic
 threshold in [docs/safeguard.md](docs/safeguard.md#adaptive-baseline).
 
-## Thinking variants
-
-OpenCode has no per-task variant selection, and nextdcp adds none: a variant is
-a static choice — per session (**Ctrl+T**, `#variant`) or pinned per agent — and
-nextdcp registers no model hook and never changes a variant. Why it selects none
-per step, from the glm-5.4 steps recorded on one machine:
-
-- **Little to gain.** About 47% of steps at `#max` think under 200 tokens, and
-  they hold 19.1% of wall time — 13.1% of the time that is not tool execution,
-  which is the ceiling of a perfect selector.
-- **Nothing to predict with.** The best pre-request signal, the previous step's
-  tool, reaches 70% against a 47% base rate, and turns interleave thinking and
-  non-thinking steps: turns that never think hold 0.3% of wall time.
-- **Much to lose.** Effort is a level, not a verified cap — at `#max` steps reach
-  131,071 reasoning tokens — and it moves correctness: in
-  [Synthorai's GLM 5.4 run](https://synthorai.io/blog/glm-5-4-marathon-thinking) on
-  short reasoning tasks, `low`, `high` and `max` scored 29, 32 and 37 of 39. A step
-  given too little effort costs correctness; the seconds a lower level saves are
-  not measured by any history.
-
-Any plugin that does lower effort per step inherits one hazard: in a session with
-neither a session nor an agent model, the host's fallback is the last assistant
-message's model *and variant*, so a lowered step becomes the next base until
-something raises it back.
-
-Provider variants and the `/compact-model` policy: [docs/models.md](docs/models.md).
-
 ## Limitations
 
 The full list is in [docs/limitations.md](docs/limitations.md). What shapes
