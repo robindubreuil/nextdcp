@@ -402,7 +402,10 @@ checkpoint_now({
 - The base is the **latest canonical working state**, including earlier main-authored
   edits and the compactor's. Send only the changed fields: omitted fields carry
   forward, and a changed list replaces the old list rather than appending to it.
-  With no prior state, supply `objective`; the other fields then start empty.
+  With no prior state, supply `objective`; the other fields then start empty. A
+  blank objective counts as an omitted one — carried from the prior state — and at
+  a first state its refusal ends `: send {"working":{"objective":"…"}} or {} for
+  compactor generation`.
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
@@ -555,8 +558,20 @@ checkpoint_now({
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
   entire merged state is measured, and no size under `memory.budget` (default 2k)
   is a finding: the result states it and the edit commits whole. Above the budget
-  the edit is **not admitted**, and the refusal names the overshoot and where to
-  cut —
+  an edit whose weight is its `state` **spills** first: the fewest of its longest
+  items that land the state under the ceiling move, verbatim, to the session's
+  spill file — `<data>/opencode/nextdcp/spill/<session>.md`, `<data>` being
+  `$XDG_DATA_HOME`, else `~/.local/share` (`~/Library/Application Support` on
+  macOS); directory `0700`, file `0600`; one `## <minute UTC> — N items` batch
+  per spill, its gists then its items numbered, appended and never deleted — and
+  the state keeps a pointer to the latest three batches. The result says
+  `Spilled 2 state items to <file>: "<gist>"; "<gist>".` Nothing else moves —
+  rules, lanes, steps, references and the archive note stay whole — and the
+  spill is the one exception to *commits whole*: the items are moved, never cut.
+  Only when no spill lands — the weight sits outside `state`, the state is one
+  item, or no removal leaves both 100 tokens of room and a State block of 150
+  tokens — is the edit **not admitted**, and the refusal names the overshoot of
+  the edit as sent and where to cut —
   `above the 2000 ceiling by ~160: cut at least ~160, more rather than less;
   heaviest: state ~900 (31 items),
   constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather
@@ -594,7 +609,8 @@ checkpoint_now({
   reports what the edit became — item counts, estimated size (past three quarters
   of the ceiling with its headroom: `~1873 tokens, ~127 under the 2000 ceiling`),
   its lanes by status (`Lanes: 3 (1 done,
-  1 active, 1 pending).`), what it did to the objective and the lanes, each
+  1 active, 1 pending).`), what it did to the objective and the lanes, a spill
+  when one landed, as above, each
   admitted rule, the standing rules it re-sent (`2 standing rules re-sent —
   already kept; send only new rules.`, each wording named, a rewording with the
   way out), the rules a gather replaced (`Replaced: "old", … → "new"`), lanes
@@ -627,7 +643,10 @@ regeneration instead of committing stale state; work after the boundary simply r
 live. Malformed edits are refused before admission. An uncommitted edit is transient;
 a committed state and its authorship are durable.
 
-The summary carries the working state, then **`Conclusions of the last cut
+The summary carries the working state — with a `Spilled state (…)` block after
+its lists when the state points at a spill file: where the file is, and each
+kept batch by its minute and gists, to read when a decision needs an item — then
+**`Conclusions of the last cut
 (<episode>):`** — the archive note's body, so the cut's written conclusions reach
 the next context without a fetch; a note that is all title carries none — then one
 pointer to everything older (`Older episodes and exact evidence: recall
@@ -883,7 +902,7 @@ from recent completed requests; without such usage the raw estimate applies.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. Automatic mode compares the retained conversation; a positive number compares new durable growth; `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. See [Checkpoint guidance](#checkpoint-guidance-and-the-overdue-safeguard). |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message (no cached-prefix churn); `system` uses a system part for providers that drop trailing messages and disables optional reminders. The working state carried over a native cut always rides the tail. |
-| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions and references. A main-authored edit above it is not admitted, and the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; under it the edit commits whole at any size, its size stated in the tool result as a fact and never a finding, without regeneration; past three quarters of the ceiling every size named to the model carries the headroom, and the cut's note names the heaviest sections the author can shorten, by weight — the rules apart, their levers being a refusal's. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions, references and the spill pointer. A main-authored edit above it spills its longest state items to the session's spill file when that lands it under, and otherwise is not admitted; the refusal names the overshoot and its heaviest sections — at most three, each with the lever its author holds; under it the edit commits whole at any size, its size stated in the tool result as a fact and never a finding, without regeneration; past three quarters of the ceiling every size named to the model carries the headroom, and the cut's note names the heaviest sections the author can shorten, by weight — the rules apart, their levers being a refusal's. Compactor generation aims about 1000 or less and can use one repair attempt; constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Archive, inheritance and native-fallback warnings are logged regardless, and so is a failed step that leaves scheduled work undone — a staged cut not applied, a crossing not repaid, a deferred compaction not resumed, a continuation notice not delivered. Each says what is undone and what the next build or prompt does instead; a deleted session's cancelled work is not reported. |
 
 If the model's window is unavailable, the plugin does not guess it: the
@@ -1070,9 +1089,14 @@ and backups accordingly.
   or produce a valid handoff falls back to native compaction.
 - The memory budget is checked against the entire rendered state. A main edit
   commits whole at any size under it, its size stated once in the tool result,
-  with no generation; one above the budget is not admitted, its refusal naming the repair,
+  with no generation; one above the budget spills its longest state items
+  verbatim to the session's spill file when that lands it under — the one
+  exception to *commits whole*; the file is appended to and never deleted by the
+  plugin — and otherwise is not admitted, its refusal naming the repair,
   and a staged edit that outgrows the budget by its cut is refused with the
-  overshoot alone, and regenerated.
+  overshoot alone, and regenerated; a batch the staged edit had spilled, which
+  no state points at now, is named in the cut's note
+  (`its batch <minute> in <file> is unreferenced`).
   When generation is required, the plugin gets at most two attempts; unsupported-input checks
   conservatively consume an attempt too. Native host fallback can make its own
   request afterward. Constraints are never truncated to make the budget pass. When
@@ -1084,9 +1108,10 @@ and backups accordingly.
   and is a reported exception to the plugin's memory budget, not a secretly
   successful bounded checkpoint.
 - A native textual fallback keeps the **stable half** of the working state — the
-  objective, lanes, standing constraints and references — and empties `state` and
-  `next`: its summary is authoritative for the conclusions, and a stale "run the
-  suite" must not resume as if nothing had been cut. While that cut is the active
+  objective, lanes, standing constraints, references and the spill pointer — and
+  empties `state` and `next`: its summary is authoritative for the conclusions,
+  and a stale "run the suite" must not resume as if nothing had been cut; the
+  spilled items stay on disk, and no native summary carries them verbatim. While that cut is the active
   checkpoint, every build appends the stable half as one request-scoped tail
   notice, framed as automated and needing no acknowledgement. It never rides the
   system part (whatever `notice` says), never appears while a compaction runs or a

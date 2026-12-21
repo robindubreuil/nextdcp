@@ -311,7 +311,8 @@ test("omitted fields carry forward and present lists replace; without a prior st
   assert.deepEqual(parseHandoff(raw({ working: { objective: "Only an objective" } }), undefined, [], ids).working,
     { objective: "Only an objective", constraints: [], state: [], next: [], references: [] })
   for (const base of [undefined, native([constraint])]) {
-    const required = /Handoff has an invalid handoff schema: working\.objective is required because no prior working state can supply it/
+    // Bare to the end: the compactor retries itself, and the author's repair is appended in checkpoint.ts.
+    const required = /Handoff has an invalid handoff schema: working\.objective is required because no prior working state can supply it$/
     assert.throws(() => parseHandoff(raw({ working: {} }), base, [], ids), required)
   }
 })

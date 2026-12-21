@@ -68,9 +68,10 @@ export function planCut(rows: readonly Row[], checkpoint?: string): { checkpoint
 }
 
 /** The stable half of a working state as a native cut continues it: objective, lanes,
- *  constraints and references. State and next start empty — the native summary is
- *  authoritative and carries the conclusions; a stale "patch mode is active" or
- *  "run the suite" must not resume as if nothing had been cut. */
+ *  constraints, references and the spill pointer. State and next start empty — the native summary
+ *  is authoritative and carries the conclusions; a stale "patch mode is active" or
+ *  "run the suite" must not resume as if nothing had been cut. The pointer stays: its items are
+ *  on disk, verbatim, and no native summary carries them. */
 const carried = (parent: WorkingMemory): WorkingMemory => ({ ...parent, state: [], next: [] })
 export const carriedNote = (id: string): string => `Native compaction ran without a nextdcp handoff; the working state is carried over from ${id}.`
 

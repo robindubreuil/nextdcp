@@ -2,11 +2,12 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
+import { HandoffError, OBJECTIVE_REQUIRED, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
-  readonly working?: Partial<Omit<WorkingMemory, "constraints">> & { readonly constraints?: readonly (string | RuleInput)[] }
+  // `spilled` is the tool's own: written by its plan, never by an author.
+  readonly working?: Partial<Omit<WorkingMemory, "constraints" | "spilled">> & { readonly constraints?: readonly (string | RuleInput)[] }
   readonly retire?: readonly { readonly constraint: string; readonly quote: string }[]
 }
 type Users = Parameters<typeof parseHandoff>[2]
@@ -45,8 +46,17 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED)
   // A first seed needs only the objective: the other fields start empty, and models
   // habitually omit an empty list. A main model's edit may gather standing rules.
-  return parseHandoff(JSON.stringify({ archive: note, working: input.working ?? {}, retiredConstraints: input.retire ?? [] }),
-    base, users, ids, archived, true)
+  // A blank objective is not sent: it carries from the prior state as an omitted one does, and
+  // at a first seed it is the one refusal — with its repair for the author, who reads a refusal
+  // once. The compactor's own feedback stays bare: it retries itself.
+  const working = input.working && typeof input.working.objective === "string" && !input.working.objective.trim() ? { ...input.working, objective: undefined } : input.working
+  try {
+    return parseHandoff(JSON.stringify({ archive: note, working: working ?? {}, retiredConstraints: input.retire ?? [] }), base, users, ids, archived, true)
+  } catch (error) {
+    if (error instanceof HandoffError && error.message.endsWith(OBJECTIVE_REQUIRED))
+      throw new HandoffError(`${error.message}: send {"working":{"objective":"…"}} or {} for compactor generation`)
+    throw error
+  }
 }
 
 /** Hash semantic evidence, not mutable timing, billing or provider bookkeeping.

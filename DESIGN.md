@@ -147,8 +147,8 @@ state and catalog. Previously archived branch originals are not erased by revert
 
 A structured prior state is the base every later handoff continues: omitted
 fields carry forward from it. A **native textual checkpoint keeps the stable half
-of that state** — objective, lanes, standing constraints, references and
-retirements — and empties `state` and `next`: its summary is authoritative for the
+of that state** — objective, lanes, standing constraints, references, the spill
+pointer and retirements — and empties `state` and `next`: its summary is authoritative for the
 conclusions, and a stale "patch mode is active" must not resume as if nothing had
 been cut. A saved native record holding no working state (records from before
 0.34) is completed in memory from the nearest ancestor that holds one; nothing
@@ -201,11 +201,18 @@ compactor, whose handoff already requires a note. There is no appended notes log
 
 Validate the merged edit before admission. Without structured prior state, only
 the objective is required; the other fields start empty, or `{}` requests
-compactor seeding. `{}` always chooses generation. No obsolete `keep` input or
+compactor seeding. `{}` always chooses generation. A blank objective counts as an
+omitted one — carried from the prior state — and at a first state its refusal
+ends with the repair: `send {"working":{"objective":"…"}} or {} for compactor
+generation`. No obsolete `keep` input or
 once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the complete
 merged state is measured: under the `memory.budget` ceiling its size is a fact
-the result states; past it the edit
+the result states; past it an edit whose weight is its `state` spills first —
+the fewest of its longest items that land the rendered state, pointer included,
+under the ceiling less 100 while its State block keeps 150 move verbatim to the
+session's spill file, and the state points at the batch (section 4); when no
+plan lands the edit
 is not admitted, and the refusal names the overshoot and where to cut:
 at least the overshoot, more rather than less — out of the heaviest sections, each of at least a twentieth of the
 ceiling (lanes, constraints, state, next, references, the archive note), at most
@@ -223,14 +230,17 @@ fields carry from it, and a field it sends replaces its list, empty included.
 The old sentence — re-send the changed fields alone — was read as every field
 the author had changed: the retry wrote 955 tokens at the median over 284
 refusals on the live store, ≈640 of them the next, the archive and the lanes
-re-sent whole.
+re-sent whole. The retry clause that replaced it in 0.45.0 stays: ten
+clause-bearing refusals since, every one retried over its refusal at a median
+of 479 tokens (p75 886), none refused again.
 The compactor's repair prompt names the same sections with
 the rules kept whole and no retry clause: a second failure there is accepted over
 the ceiling. The result carries a digest of what the edit became — item counts,
 estimated size (past three quarters of the ceiling, with the headroom: `~127
 under the 2000 ceiling`), its lanes by status,
 what it did to the objective and the lanes and the lane boundary it leaves for the
-cut (section 4), each admitted
+cut (section 4), a spill when one landed (`Spilled 2 state items to <file>:
+"<gist>"; "<gist>"`), each admitted
 rule, the rules a gather replaced (`Replaced: "old", … → "new"`) — and, when
 the rules alone pass about 200 tokens, a nudge to keep only rules that outlive
 the task and gather near-duplicates. There is no size target: under the ceiling a
@@ -796,7 +806,10 @@ description, since no size under the ceiling is a finding — and 1,232 with
 0.45.0, the cap 1,240: twelve for the archive's *required unless an earlier
 edit of this round carries one*, since a retry over a size-refused edit sends
 the state alone — and 1,240 with 0.45.1, the cap unchanged: eight for *since
-the last cut*, since a cut that lands mid-round ends the base.
+the last cut*, since a cut that lands mid-round ends the base — and 1,240 with
+0.46.0, the cap itself: the spill is not said in the description, since the
+author need do nothing about it up front — the result sentence and the state's
+pointer say it — and an advertised spill invites long items.
 Every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
@@ -804,7 +817,28 @@ the idle notice). A future plan-tool proposal re-reads this paragraph first.
 For a **valid main-authored edit**, the result states the digest of counts,
 size and pinned rules whatever the size — a fact, never a finding — and the edit
 commits whole: no truncation and no generation merely to
-shrink it. Past the ceiling it is not admitted, with the overshoot, how much to
+shrink it — with one exception, the **spill**. Past the ceiling, an edit whose
+weight is its `state` moves the fewest of its longest items that land the
+rendered state, pointer included, under the ceiling less 100 — room for the
+estimate and for the cut's own measure — while its State block keeps 150, so a
+spill has not emptied the state to save an edit whose weight sits elsewhere;
+one item alone cannot spill, and the pointer's own weight is counted, so a
+state of many small items plans against it. The items are appended verbatim to
+the session's file, `<data>/opencode/nextdcp/spill/<session>.md` — `<data>` is
+XDG's data home, else `~/.local/share` (`~/Library/Application Support` on
+macOS) — as one `## <minute UTC> — N items` batch, its gists then its items
+numbered; the directory is 0700 and the file 0600, a state holding the user's
+words and their paths; never deleted. The state keeps a pointer, `{file,
+batches}` — the latest three batches, each by its minute and gists — which
+renders after the lists and before the conclusions as `Spilled state (…)`, to
+read when a decision needs an item. The input schema has no such field: the
+tool writes the pointer, a generated handoff carries the base's, and a pointer
+to another file carries nothing — so a fork keeps its parent's pointer until
+its own first spill names the child's file alone. The write happens for an
+edit that stages, before its proposal is held: a failed write refuses the edit
+as it stood, with the sizes before the spill, and no refused edit leaves a
+batch behind. With no plan, the edit is not admitted, with the overshoot of
+the edit as sent, how much to
 cut — at least that much, more rather than less — its heaviest sections, at
 most three, each of at least a
 twentieth of the ceiling, with a lever for
@@ -823,7 +857,10 @@ refused with the overshoot alone — its text reaches the next context beside a
 state generated in its place, where section advice would be stale — and the
 compactor regenerates once, its repair prompt naming the same sections with the
 rules kept whole and no retry clause: a second failure there is accepted over
-the ceiling. Past three quarters of the ceiling, every size named to the
+the ceiling. A staged edit that gave way may have written a spill batch no state
+points at: the cut's note then ends `this state was generated at the cut; its
+batch <minute> in <file> is unreferenced`, since the file holds the items
+verbatim. Past three quarters of the ceiling, every size named to the
 model — the digest and the cut's note — names the headroom too, and the cut's
 note, for either author, the heavy sections the next edit's author can shorten,
 by weight alone — the refusal's `heaviest:` line with the rules left out and no
@@ -1481,6 +1518,7 @@ src/
   memory.ts      cut planning, native adoption, checkpoint chains with their user sources, and rendering
   working.ts      handoff shell and parser, constraint evidence, lanes, titles and rendered size
   checkpoint.ts   direct-edit input over the same parser, evidence hashes and the staged-span fence
+  spill.ts        state items too heavy for the ceiling: the plan, the gist and the session's spill file
   user-sources.ts user-row and question-answer spans; exact, folded and loose location of constraint quotes
   estimate.ts    retained/growth/evidence/request meters and calibration
   thermostat.ts  versioned adaptive baseline bounds and +50%/−20% updates

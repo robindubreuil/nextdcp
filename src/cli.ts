@@ -1107,6 +1107,12 @@ function printCheckpoint(session: string, label: string, record: Record<string, 
       ? working.references.flatMap((ref) => (object(ref) && typeof ref.id === "string" && typeof ref.why === "string" ? [`${ref.id}: ${ref.why}`] : [])) : []
     count("references", working.references, references.length)
     if (references.length) console.log(`references (${references.length}): ${references.join("; ")}`)
+    // The spill pointer, as the next context reads it: the file and how many batches it names.
+    const pointer: Record<string, unknown> = object(working.spilled) ? working.spilled : {}
+    const batches = Array.isArray(pointer.batches) ? pointer.batches : []
+    count("spilled", working.spilled, batches.length ? 1 : 0)
+    if (batches.length && typeof pointer.file === "string")
+      console.log(`spilled: ${batches.length} ${batches.length === 1 ? "batch" : "batches"} in ${pointer.file}`)
   } else {
     // A stored working state of another shape is not shown, and is counted, as a mis-shaped entry is.
     if (record.working !== undefined) unread.set("working", 1)

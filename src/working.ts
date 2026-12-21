@@ -64,7 +64,19 @@ export type WorkingMemory = {
   readonly state: readonly string[]
   readonly next: readonly string[]
   readonly references: readonly { readonly id: string; readonly why: string }[]
+  /** State items too long for the ceiling, moved verbatim to a file: the pointer the
+   *  next context reads. The tool's own — an author never sends it — and carried from
+   *  the base like the references. */
+  readonly spilled?: Spilled
 }
+/** One batch of state items moved to a session's spill file: when it was written and
+ *  a gist per item. `at` names the batch and is its heading in the file. */
+export type SpillBatch = { readonly at: string; readonly gists: readonly string[] }
+/** The batches the state still points to, the latest SPILL_KEPT. */
+export type Spilled = { readonly file: string; readonly batches: readonly SpillBatch[] }
+export const SPILL_KEPT = 3
+/** What makes two batches one: the minute and the gists, as the state's line reads them. */
+export const batchKey = (batch: SpillBatch): string => `${batch.at}|${batch.gists.join("\u0001")}`
 export type Retirement = { readonly constraint: string; readonly messageID: string; readonly quote: string }
 /** The state a handoff continues, in a checkpoint record's shape: its structured
  *  working state, or only the standing rules that survived a native checkpoint.
@@ -141,6 +153,9 @@ export { QUEUED }
  *  next cut to prove. As in the corpus, a quote that echoes a standing rule's
  *  wording counts only where the user wrote exactly that. */
 const inQueued = (admitting: readonly UserSource[], quote: string, echoes: boolean): boolean => !!matchSource(admitting, quote, undefined, !echoes)
+/** The one field a first seed cannot carry. Bare to the compactor, which retries itself; the
+ *  author's refusal appends its repair (checkpoint.ts). */
+export const OBJECTIVE_REQUIRED = "working.objective is required because no prior working state can supply it"
 /** The language refusal, named: carried verbatim into a main model's answer. */
 export const LANGUAGE_FAILURE = "Write the note and the working state in English; quotes stay verbatim — put a term that is not English in backticks"
 /** The refusal for what drifted: the note, the working fields sent, or both. */
@@ -183,6 +198,8 @@ const validField = {
   next: (value: unknown): value is string[] => list(value),
   references: (value: unknown): value is WorkingMemory["references"] =>
     Array.isArray(value) && value.every((ref) => object(ref) && keys(ref, ["id", "why"]) && text(ref.id) && text(ref.why)),
+  spilled: (value: unknown): value is Spilled => object(value) && keys(value, ["file", "batches"]) && text(value.file) && Array.isArray(value.batches) &&
+    value.batches.length <= SPILL_KEPT && value.batches.every((batch) => object(batch) && keys(batch, ["at", "gists"]) && text(batch.at) && list(batch.gists)),
 } as const
 
 /** Every field a working state can hold. A reader shows these and no others:
@@ -194,7 +211,7 @@ const fieldProblems = (fields: Record<string, unknown>): string[] => {
   // Keyed by the shared list: a field admitted without a message here fails the typecheck, not a handoff as "unknown".
   const shape: Record<keyof typeof validField, string> = { objective: "must be text", replyLanguage: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
     constraints: "must be a list of rules {rule, quote?, replaces?} or user quotes", state: "must be a string list",
-    next: "must be a string list", references: "must be a list of {id, why} pairs" }
+    next: "must be a string list", references: "must be a list of {id, why} pairs", spilled: "must be {file, batches: [{at, gists}]}" }
   return Object.keys(fields).map((key) => key in shape
     ? validField[key as keyof typeof validField](fields[key]) ? undefined : `${key} ${shape[key as keyof typeof validField]}`
     : `unknown field ${key}`).filter((problem): problem is string => problem !== undefined)
@@ -358,10 +375,29 @@ const LISTS = [
   { heading: "Next", name: "next", item: "step", items: (working: WorkingMemory) => working.next },
   { heading: "References", name: "references", item: "reference", items: (working: WorkingMemory) => working.references.map((ref) => `${ref.id}: ${ref.why}`) },
 ] as const
+/** The spilled state as the next context reads it: where the file is and what each batch
+ *  holds — enough to know when to read it, never the items themselves. */
+const spillBlock = (spilled: Spilled | undefined): string => !spilled?.batches.length ? "" :
+  `\n\nSpilled state (items moved out of this state, verbatim; newest batch last) — read ${spilled.file} when a decision needs an item:\n` +
+  spilled.batches.map((batch) => `- ${batch.at}: ${batch.gists.map((gist) => `"${gist}"`).join("; ")}`).join("\n")
+/** The spill pointer a handoff leaves: the sent batches after the base's, the latest three
+ *  kept. An edit that sends none carries the base's, as it does its references; a pointer to
+ *  another file carries nothing — its batches are not where this one says. */
+const settleSpilled = (sent: Spilled | undefined, prior: Spilled | undefined, replace: boolean): Spilled | undefined => {
+  // Only an authored edit's shell carries a pointer — its staged handoff re-read at the cut. An
+  // author never sends the field, and a generated handoff's is not its to write: both carry the base's.
+  if (!replace || !sent) return prior
+  const seen = new Set<string>(), batches: SpillBatch[] = []
+  for (const batch of [...(prior?.file === sent.file ? prior.batches : []), ...sent.batches]) {
+    const key = batchKey(batch)
+    if (!seen.has(key)) { seen.add(key); batches.push(batch) }
+  }
+  return { file: sent.file, batches: batches.slice(-SPILL_KEPT) }
+}
 export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
   // Objective first, the lanes second: the broader objective and the current lane are the first lines read.
   return `## Current working state\nObjective: ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") +
-    LISTS.map(({ heading, items }) => block(heading, items(working))).join("") +
+    LISTS.map(({ heading, items }) => block(heading, items(working))).join("") + spillBlock(working.spilled) +
     (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
     `\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).` +
     (gap ? " Some original history was not archived; recall reports these gaps." : "")
@@ -957,7 +993,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const said = prior?.objective ?? ""
   const kept = !replace && said.trim() ? said : undefined
   const objective = kept ?? fields.objective ?? prior?.objective
-  if (objective === undefined) throw new HandoffError("Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it")
+  if (objective === undefined) throw new HandoffError(`Handoff has an invalid handoff schema: ${OBJECTIVE_REQUIRED}`)
   const proposal: { objective?: string; replyLanguage?: string } = {}
   if (kept !== undefined && fields.objective && wording(fields.objective) !== wording(kept)) proposal.objective = fields.objective
   const users = userSources(rows), refused: Refused[] = [], references: { id: string; why: string }[] = []
@@ -979,6 +1015,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const retiredConstraints = [...earlier.filter((one) => !back.has(foldKey(one.constraint))), ...withdrawn]
   const { lanes, merged } = settleLanes(fields.lanes, lanesOf(prior), replace, refused)
   const replyLanguage = settleReply(fields.replyLanguage, prior?.replyLanguage, replace)
+  const spilled = settleSpilled(fields.spilled, prior?.spilled, replace)
   const working: WorkingMemory = {
     objective,
     ...(replyLanguage ? { replyLanguage } : {}),
@@ -987,6 +1024,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
     state: fields.state ?? prior?.state ?? [],
     next: fields.next ?? prior?.next ?? [],
     references,
+    ...(spilled ? { spilled } : {}),
   }
   // The reply language is the main model's too: under generation a differing one is a proposal.
   const standing = settleReply(undefined, prior?.replyLanguage, false)

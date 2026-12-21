@@ -4,7 +4,8 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
-import { anchored, asRule, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
+import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts"
+import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
@@ -1017,6 +1018,12 @@ export function createController(context: Plugin.Context) {
       // ceiling and its heaviest sections once in the zone, for either author —
       // and when the staged edit gave way to generation.
       const atCut = laneBoundary(handoff.working)
+      // A staged edit that gave way may have written a spill batch no state points at: the next
+      // context is told where it is, since the file holds the items verbatim.
+      const stagedSpill = staged?.proposal?.handoff.working.spilled
+      const orphaned = (stagedSpill?.batches ?? []).filter((batch) => !handoff.working.spilled?.batches.some((kept) => batchKey(kept) === batchKey(batch)))
+      const unreferenced = !stagedFailure || !stagedSpill || !orphaned.length ? ""
+        : `; its batch${orphaned.length === 1 ? ` ${orphaned[0].at} in ${stagedSpill.file} is` : `es ${orphaned.map((batch) => batch.at).join(", ")} in ${stagedSpill.file} are`} unreferenced`
       const note = [
         sizeFinding(size, memoryBudget, sections),
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
@@ -1027,7 +1034,7 @@ export function createController(context: Plugin.Context) {
         handoff.restored?.length ? `Restored on the user's newer words: ${quoted(handoff.restored)}.` : "",
         handoff.proposed?.objective ? `Objective kept; the compactor proposed: "${handoff.proposed.objective}" — stage an edit if the user changed the goal.` : "",
         handoff.proposed?.replyLanguage ? `Reply language kept; the compactor proposed: "${handoff.proposed.replyLanguage}" — stage an edit if the user changed it.` : "",
-        stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut.` : "",
+        stagedFailure ? `The staged edit was not used (${stagedFailure}); this state was generated at the cut${unreferenced}.` : "",
         reduced ? `The archive note was not in English; it was reduced to "Title: ${id}".` : "",
         handoff.proseDrift?.length ? `Sent not in English and kept: ${handoff.proseDrift.join(", ")} — rewrite in English at the next edit; quotes stay verbatim.` : "",
       ].filter(Boolean).join(" ")
@@ -1736,14 +1743,16 @@ export function createController(context: Plugin.Context) {
       // Over a refused base, the handoff that stands tells what that edit dropped: its
       // refusal returned no digest. Size, notes and proposal all read the composed handoff,
       // so a second refusal keeps telling it too.
-      const handoff = carried ? withRefusalsOf(parsed, [carried]) : parsed
-      const { size, sections } = measureWorking(handoff.working, "next", existing.episodes.some((item) => item.gap), episodeNote(handoff.archive).body)
+      // The edit as its author sent it, merged over its base: what a size refusal names and keeps.
+      const whole = carried ? withRefusalsOf(parsed, [carried]) : parsed
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
       // The author is the main model, so the heaviest sections come with the levers
-      // it alone holds over the standing rules.
-      if (size > memoryBudget) {
-        const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(handoff.working.constraints))
+      // it alone holds over the standing rules. It names the edit as sent, whatever
+      // a spill has moved out of it since.
+      const round: Round = { busy: info.time.busy, idle: info.time.idle }
+      const refuse = ({ size, sections }: { readonly size: number; readonly sections: readonly Section[] }): never => {
+        const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(whole.working.constraints))
         // Size is the one refusal that keeps a base, and only from a step that can carry a
         // cut: this handoff passed every check but its size, and the base keeps the record
         // for the retry built over it. Over a staged edit it keeps none: a retry carries from
@@ -1753,13 +1762,26 @@ export function createController(context: Plugin.Context) {
         // validates: a retry whose own step cannot carry a cut stages no edit, and its
         // "again" must still carry the base — a state-only re-send has no archive of its own.
         const baseKept = typeof record !== "string"
-        if (!staged?.proposal) entry.refused = baseKept ? { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff, steps: record } : undefined
+        if (!staged?.proposal) entry.refused = baseKept ? { round, checkpoint, handoff: whole, steps: record } : undefined
         const stands = staged ? `. The earlier staged ${staged.proposal ? "edit" : "boundary"} stands and its cut lands at your next step` : ""
         throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${typeof record === "string"
           ? `: ${record} Nothing carries from this edit: send it whole and shorter${stands}`
           : staged?.proposal ? stands
           : `, then ${retryClause(size, memoryBudget, sections)} — or send {} for compactor generation${staged ? ", either as the only call of your next step: any other tool call lands the cut at the staged boundary, the compactor generating" : ""}`}`)
       }
+      let handoff = whole
+      const gap = existing.episodes.some((item) => item.gap), conclusions = episodeNote(handoff.archive).body
+      const measured = measureWorking(handoff.working, "next", gap, conclusions)
+      // An edit whose weight is its state moves its longest items, verbatim, to the session's
+      // spill file and points at them, when the fewest that land under the ceiling leave a
+      // state worth carrying. No plan lands, and the refusal stands as ever.
+      let spill: Spill | undefined
+      if (measured.size > memoryBudget) {
+        try { spill = planSpill(handoff, memoryBudget, "next", gap, conclusions, spillFile(sessionID), minute(new Date())) } catch (error) { log("spill", error) }
+        if (!spill) refuse(measured)
+        else handoff = spill.handoff
+      }
+      const { size, sections } = spill ?? measured
       // A refused edit is the parse base alone: the retry takes the committed state's
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carried ? existing : undefined
@@ -1774,6 +1796,12 @@ export function createController(context: Plugin.Context) {
           : observed.checkpoint !== checkpoint ? "The base checkpoint changed."
           : changedEvidence(observed.value, cycle, context)
         if (!regenerate) {
+          // The spill is written for an edit that stages, and before its proposal is held: a
+          // failed write refuses the edit as it stood, and no refused edit leaves a batch behind.
+          if (spill) {
+            try { await writeSpill(spill.file, sessionID, spill.batch, spill.moved) } catch (error) { log("spill", error); refuse(spill.before) }
+            notes += ` Spilled ${spill.moved.length} state item${spill.moved.length === 1 ? "" : "s"} to ${spill.file}: ${spill.batch.gists.map((item) => `"${item}"`).join("; ")}.`
+          }
           proposal = { checkpoint, evidence: observed!.value, publication: { messageID: context.messageID, id: context.id }, handoff, steps: record }
           entry.refused = undefined // consumed by the proposal built over it: the staging carries from here
         }

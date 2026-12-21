@@ -180,7 +180,7 @@
   },
   {
     "row": 355,
-    "fresh": "Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it",
+    "fresh": "Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it: send {\"working\":{\"objective\":\"…\"}} or {} for compactor generation",
     "structured": "ok",
     "input": {
       "archive": "Title: Episode 355\nSanitized outcome note.",
@@ -205,7 +205,7 @@
   },
   {
     "row": 356,
-    "fresh": "Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it",
+    "fresh": "Handoff has an invalid handoff schema: working.objective is required because no prior working state can supply it: send {\"working\":{\"objective\":\"…\"}} or {} for compactor generation",
     "structured": "ok",
     "input": {
       "archive": "Title: Episode 356\nSanitized outcome note.",

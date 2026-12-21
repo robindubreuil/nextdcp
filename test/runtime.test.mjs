@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import { registerHooks } from "node:module"
 import { setImmediate } from "node:timers/promises"
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import test from "node:test"
 import { projectHistory } from "./support/history.ts"
+import { gist } from "../src/spill.ts"
 import { questionRow } from "./support/question.ts"
 import { WORKING_PROMPT, RECALL_DESCRIPTION, CHECKPOINT_NOW_DESCRIPTION, RESUME_NOTICE, budgetGateNotice } from "../src/prompts.ts"
 import { tokens } from "../src/tokens.ts"
@@ -3091,7 +3095,8 @@ test("malformed edits are refused before admission, and a first seed needs the o
   h.state.rows = [user("u1", "work")]
   for (const [input, problem] of [
     [{ keep: "obsolete API" }, /unknown keep; expect archive, working, retire/],
-    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it/],
+    // A first seed's missing objective carries its repair for the author, who reads a refusal once.
+    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing was truncated or requested\.$/],
     [edit({ ...h.state.handoff.working, state: "not a list" }), /state must be a string list/],
     [{ ...edit(h.state.handoff.working), retire: "no" }, /retire must be an array/],
   ]) {
@@ -4693,6 +4698,140 @@ test("the edit's digest names its headroom past three quarters of the ceiling an
   exact.state.rows = [user("u1", "work")]
   const at = await publishCheckpoint(exact, sized(360))
   assert.match(at.output, new RegExp(`, ~${size} tokens, at the ${size} ceiling\\.`), "admitted at the ceiling, and said to be at it")
+})
+
+/** A state item of about `weight` tokens: seven characters a word, four a token. */
+const spillItem = (weight) => `Fact ${"detail ".repeat(Math.ceil(weight * 4 / 7))}`
+/** The plugin's data home for one run: where a session's spill file goes. */
+async function withData(home, run) {
+  const saved = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = home
+  try { return await run() } finally { saved === undefined ? delete process.env.XDG_DATA_HOME : process.env.XDG_DATA_HOME = saved }
+}
+/** A data home of the test's own, removed after the run. */
+async function spillHome(run) {
+  const home = await mkdtemp(join(tmpdir(), "nextdcp-spill-test-"))
+  try { return await withData(home, () => run(home)) } finally { await rm(home, { recursive: true, force: true }) }
+}
+
+test("an edit over the ceiling moves its longest state items, verbatim, to the session's spill file and is admitted: the result names what moved, the cut carries the pointer under the ceiling, and a later edit carries it too", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "Ship the spill.")]
+  const heavy = spillItem(1990), middle = spillItem(1500), light = ["Fact: the retry lands.", "Fact: the cut re-judges the state."]
+  const kept = [light[0], middle, light[1]], lead = "Fact detail detail detail detail detail detail detail detail detail"
+  assert.equal(gist(heavy), lead, "the gist is the item's lead, ten words at most")
+  await spillHome(async (home) => {
+    const dir = join(home, "opencode", "nextdcp", "spill"), file = join(dir, "s.md")
+    const first = await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "Ship the spill", state: [light[0], heavy, middle, light[1]] }))
+    const [, to, named] = first.output.match(/ Spilled 1 state item to (\S+): "([^"]+)"\./) ?? []
+    assert.equal(to, file, `the result names the session's file: ${first.output}`)
+    assert.equal(named, lead, "and, in a gist, the one item that moved: the longest")
+    assert.match(first.output, /^Prepared: .*Validated working-state edit staged — Merged state: 3 state, 1 next, 0 constraints, ~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling\. Spilled 1 state item to \S+: "[^"]+"\./)
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, "the directory is the user's alone")
+    assert.equal((await stat(file)).mode & 0o777, 0o600, "and so is the file: it holds the state's items verbatim")
+    assert.deepEqual(await readdir(dir), ["s.md"], "one file per session")
+    const text = await readFile(file, "utf8")
+    const [, at] = text.match(/^# nextdcp spilled state — session s\n[^\n]+\n\n## (\d{4}-\d\d-\d\dT\d\d:\d\dZ) — 1 item\n/) ?? []
+    assert.ok(at, `the file opens with what it is, then the batch under its minute: ${text.slice(0, 160)}`)
+    assert.equal(text.slice(text.indexOf("\n## ")), `\n## ${at} — 1 item\nGists: ${lead}\n1. ${heavy}\n`, "the gists in the items' order, then the items themselves, numbered and verbatim")
+    const cut = await compactRows(h, [...h.state.rows, running("c1")])
+    assert.equal(cut.metadata.nextdcp.author, "main", "the staged edit is the cut's, spill and all")
+    const pointer = { file, batches: [{ at, gists: [lead] }] }
+    assert.deepEqual((await h.store.getCheckpoint("c1")).working, { objective: "Ship the spill", constraints: [], state: kept, next: ["Continue the task"], references: [], spilled: pointer })
+    assert.ok(cut.summary.includes(`\n\nSpilled state (items moved out of this state, verbatim; newest batch last) — read ${file} when a decision needs an item:\n- ${at}: "${lead}"\n\nConclusions of the last cut (E1):`), `the next context reads where the items went: ${cut.summary}`)
+    assert.match(cut.summary, /\n\nLast cut: .*The working state is ~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling; heaviest: state ~15\d{2} \(3 items\)\./, "the cut re-judges the state it landed under")
+    assert.doesNotMatch(cut.summary, /spilled ~/, "the pointer is chrome: a section of its own would be a lever")
+    // No author sends the pointer: an edit after the cut carries it, and the next record holds it.
+    await h.controller.onCompactionFinished("s")
+    h.state.rows = [completed("c1", cut), user("u2", "Second work.")]
+    const later = await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "Ship the spill", state: kept }), true, callAt(2))
+    assert.match(later.output, /^Prepared:.*edit staged/)
+    assert.doesNotMatch(later.output, /Spilled/, "the file is named when a batch is written, and only then")
+    await compactRows(h, [...h.state.rows, running("c2")])
+    assert.deepEqual((await h.store.getCheckpoint("c2")).working.spilled, pointer, "carried like the references")
+  })
+})
+
+test("a spill whose file cannot be written refuses the edit as it stood — the size refusal over the whole state, its base kept — and leaves nothing behind", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "Ship the spill.")]
+  await spillHome(async (home) => {
+    const blocked = join(home, "not-a-directory")
+    await writeFile(blocked, "a file where the data home's directories should be")
+    await withData(blocked, async () => {
+      const refused = await publishCheckpoint(h, edit({ ...h.state.handoff.working, state: [spillItem(1990), spillItem(1500), "Fact: the retry lands."] }))
+      assert.match(refused.output, /^Not admitted: the merged state is ~3\d{3} tokens, above the 2000 ceiling by ~1\d{3}: cut at least ~1\d{3}, more rather than less; heaviest: state ~3\d{3} \(3 items\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then send state alone at ~\d+ tokens or less \(now ~3\d{3}\)/)
+      assert.doesNotMatch(refused.output, /Spilled/, "no batch was written, so none is named")
+      assert.equal(await readFile(blocked, "utf8"), "a file where the data home's directories should be")
+      await assert.rejects(stat(join(blocked, "opencode", "nextdcp", "spill", "s.md")))
+      assert.equal(h.state.prompts.length + h.state.stateless.length, 0, "a refusal generates nothing")
+      assert.match((await publishCheckpoint(h, shrunk(), true, callAt(2))).output, /^Prepared:.*Built over the refused edit of this round.*edit staged/, "the refusal kept its base, as a size refusal does")
+    })
+  })
+})
+
+test("a spilled batch whose staged edit gave way at the cut is named in the cut's note as unreferenced: the file holds the items, and no state points at them", async () => {
+  const h = harness({ idle: false, budget: false })
+  const reply = questionRow([["Original human preference"]])
+  h.state.rows = [user("u1", "Investigate this issue."), reply]
+  await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+  await spillHome(async (home) => {
+    const file = join(home, "opencode", "nextdcp", "spill", "s.md"), light = ["Fact: the retry lands.", "Fact: the cut re-judges the state."]
+    const first = await publishCheckpoint(h, edit({ ...h.state.handoff.working, state: [light[0], spillItem(1990), spillItem(1500), light[1]] }), false)
+    assert.match(first.output, /Spilled 1 state item to \S+: "/, "the first edit stages over a spill")
+    const [, one] = (await readFile(file, "utf8")).match(/^## (\S+) — 1 item\nGists: ([^\n]+)$/m) ?? []
+    // The round's second edit stages over the first: it spills again, and the first batch rides its pointer.
+    const second = await publishCheckpoint(h, edit({ ...h.state.handoff.working, state: [light[0], spillItem(1990) + " again", spillItem(1500), light[1]] }), true, callAt(2))
+    assert.match(second.output, /Spilled 1 state item to \S+: "/)
+    const batches = [...(await readFile(file, "utf8")).matchAll(/^## (\S+) — 1 item\nGists: ([^\n]+)$/gm)].map((match) => ({ at: match[1], gists: [match[2]] }))
+    assert.equal(batches.length, 2, "two batches in one file, the second edit's after the first")
+    assert.equal(batches[0].at, one)
+    // The staged edit gives way to generation: the generated state points at nothing in the file.
+    reply.content[0].state.metadata.answers[0][0] = "Changed human preference"
+    const cut = await compactRows(h, [...h.state.rows, running("c1")])
+    assert.equal(cut.metadata.nextdcp.author, "compactor")
+    const [, named] = cut.summary.match(/The staged edit was not used \(.+evidence changed.+\); this state was generated at the cut; its batches (.+) are unreferenced\.$/) ?? []
+    assert.equal(named, `${batches[0].at}, ${batches[1].at} in ${file}`, `the note names where the items went: ${cut.summary.slice(-400)}`)
+    assert.equal((await h.store.getCheckpoint("c1")).working.spilled, undefined, "and the state that landed points at no batch")
+  })
+})
+
+test("a spilled batch of a staged edit that gave way is named in the note, one batch in the singular", async () => {
+  const h = harness({ idle: false, budget: false })
+  const reply = questionRow([["Original human preference"]])
+  h.state.rows = [user("u1", "Investigate this issue."), reply]
+  await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+  await spillHome(async (home) => {
+    const file = join(home, "opencode", "nextdcp", "spill", "s.md")
+    await publishCheckpoint(h, edit({ ...h.state.handoff.working, state: [spillItem(1990), spillItem(1500), "Fact: the retry lands."] }), false)
+    const [, at] = (await readFile(file, "utf8")).match(/^## (\S+) — 1 item/m) ?? []
+    assert.ok(at, "the staged edit wrote its batch")
+    reply.content[0].state.metadata.answers[0][0] = "Changed human preference"
+    const cut = await compactRows(h, [...h.state.rows, running("c1")])
+    const [, named] = cut.summary.match(/this state was generated at the cut; its batch (.+) is unreferenced\.$/) ?? []
+    assert.equal(named, `${at} in ${file}`)
+  })
+})
+
+test("a blank objective is not sent: over a prior state it carries like an omitted one, and at a first seed it is the objective refusal with its repair", async () => {
+  const repair = /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing was truncated or requested\.$/
+  const first = harness({ idle: false, budget: false })
+  first.state.rows = [user("u1", "work")]
+  for (const blank of ["", " ", "\n\t"]) {
+    const output = await first.controller.checkpointNow(edit({ objective: blank, state: ["Fact: a first seed's state."] }), toolContext)
+    assert.match(output, /^Not admitted: /, JSON.stringify(blank))
+    assert.match(output, repair, "a blank objective is the one thing a first seed cannot do without")
+  }
+  assert.equal(first.state.compact, 0)
+  const h = harness({ idle: false, budget: false })
+  const seed = await compactRows(h, [user("u1", "work"), running("c1")])
+  await h.controller.onCompactionFinished("s")
+  h.state.rows = [completed("c1", seed), user("u2", "second work")]
+  const blank = await publishCheckpoint(h, edit({ objective: " ", state: ["Fact: the detail lives in notes.md."] }), true, callAt(2))
+  assert.match(blank.output, /^Prepared:.*Validated working-state edit staged — Merged state: 1 state/)
+  assert.doesNotMatch(blank.output, /reworded/, "nothing was sent to reword the objective with")
+  assert.equal((await compactRows(h, [...h.state.rows, running("c2")])).metadata.nextdcp.author, "main")
+  assert.equal((await h.store.getCheckpoint("c2")).working.objective, "Continue current work", "the prior objective carried")
 })
 
 test("an edit past the ceiling names the rules with the levers the main model alone holds: the pair to gather, a retire on the user's words", async () => {

@@ -21,7 +21,8 @@ const refusal = (kind, value, reason) => ({ kind, value, reason })
 const lost = (kind, value, reason) => ({ ...refusal(kind, value, reason), lost: true })
 const UNQUOTED = "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"
 const NOT_FOUND = "quote not found in a user message of this cut"
-const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it/
+/** The author's refusal carries its repair; parseHandoff alone throws it bare (working.test.mjs). */
+const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation$/
 const pub = { messageID: "a2", id: "checkpoint-1" }
 const own = () => ({ id: pub.messageID, type: "assistant", content: [{ type: "text", text: "At a safe boundary." },
   { type: "tool", id: pub.id, name: "checkpoint_now", state: { status: "completed", input: edit(), content: [{ type: "text", text: "Requested" }] } }] })

@@ -129,12 +129,14 @@ const carriedNote = (id) => `Native compaction ran without a nextdcp handoff; th
 
 test("a native fallback carries the parent's stable half: no state or next, its episode allocation kept", () => {
   const checkpoint = row("native", "compaction", "completed", { summary: "Native summary" })
-  const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [{ id: "E3", why: "the agreed design" }] }
+  const spilled = { file: "/data/nextdcp/spill/s.md", batches: [{ at: "2026-12-21T10:00Z", gists: ["the measured weights (src/working.ts)"] }] }
+  const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [{ id: "E3", why: "the agreed design" }], spilled }
   const retired = [{ constraint: "Ask before each push.", messageID: "u1", quote: "ask before each push" }]
   const parent = { episode: ep("E6", "prior handoff"), working: prior, retiredConstraints: retired }
   const adopted = adoptNative(checkpoint, "E7", { id: "native", parent: "c1", rowIDs: ["u7", "a7"], archived: true, episode: "E7" }, parent)
   assert.equal(adopted.episode.id, "E7", "the reservation riding the pending is adopted, not re-allocated")
-  assert.deepEqual(adopted.working, { objective: "Continue the rollout", constraints: ["Keep the build green."], state: [], next: [], references: prior.references }, "stale state cannot resume patch mode")
+  assert.deepEqual(adopted.working, { objective: "Continue the rollout", constraints: ["Keep the build green."], state: [], next: [], references: prior.references, spilled }, "stale state cannot resume patch mode")
+  assert.equal(adopted.working.spilled, spilled, "the spill pointer outlives the native cut: its items are on disk, and no native summary carries them")
   assert.equal(adopted.constraints, undefined, "the rules ride in the working state, not twice")
   assert.deepEqual(adopted.retiredConstraints, retired, "a retirement outlives the native cut")
   assert.equal(adopted.note, carriedNote("E6"))

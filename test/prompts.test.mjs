@@ -30,6 +30,9 @@ test("always-present tool instructions stay small without hiding recall addressi
   // required unless an earlier edit of the round carries one — 12 more, 1,232 measured; the cap moves to 1,240.
   // 0.45.1: a base is an edit of the round since the last cut — a landed cut ends it; eight
   // more, 1,240 measured, the cap itself.
+  // 0.46.0: the spill is not said here — the author need do nothing about it up front, the
+  // result sentence and the state's own pointer say it, and an advertised spill invites long
+  // items; 1,240 measured, the cap itself.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
   assert.ok(total <= 1240, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
