@@ -77,9 +77,9 @@ type Word = { readonly text: string; readonly index: number; readonly end: numbe
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 // CJK has no reliable whitespace word boundary. Unigrams and overlapping bigrams
 // support ordinary substrings without a dictionary or an unbounded substring scan.
-// A run is read in pieces of at most 1024 characters, and the pieces of one run stay one
-// word: the engine keeps a backtrack entry per character of a greedy run on its own stack,
-// so an unbounded run of some millions of one character would throw instead of search.
+// A run is read from a table; only a surrogate pair asks the regex, in pieces of at most
+// 1024 characters that stay one word: the engine keeps a backtrack entry per character of a
+// greedy run on its own stack, so an unbounded run would throw instead of search.
 /** A run of ASCII letters, digits and underscores, lowercased; undefined for any other
  *  run. NFKC leaves ASCII unchanged, no ASCII character is CJK, and only A-Z have a case. */
 const asciiWord = (run: string): string | undefined => {
@@ -91,61 +91,208 @@ const asciiWord = (run: string): string | undefined => {
   }
   return upper ? run.toLowerCase() : run
 }
-// Word characters are found by a scan, not a regex match: an ASCII letter, digit or
-// underscore is a table lookup, and only a non-ASCII character asks the Unicode classes,
-// at a sticky position. The gain is on ASCII-dense text; CJK-dense text measured 4 % slower.
-const ASCII = new Uint8Array(128)
-for (let code = 48; code < 58; code++) ASCII[code] = 1
-for (let code = 65; code < 91; code++) ASCII[code] = 1
-for (let code = 97; code < 123; code++) ASCII[code] = 1
-ASCII[95] = 1
-const anyWord = /[\p{L}\p{M}\p{N}_]{1,1024}/uy
-/** The lexicon: a document's words with their original offsets. Exported for the
- *  differential test against the regex lexer it replaced. */
-export const words = (text: string): Word[] => {
-  const found: Word[] = []
-  let start = -1, end = -1
-  const flush = () => {
-    if (start < 0) return
-    const run = text.slice(start, end)
-    if (!cjk.test(run)) { found.push({ text: asciiWord(run) ?? run.normalize("NFKC").toLowerCase(), index: start, end }); return }
-    const chars = Array.from(run)
-    let index = start, latin = "", from = index
-    for (let at = 0; at < chars.length; at++) {
-      const char = chars[at]
-      if (cjk.test(char)) {
-        if (latin) { found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index }); latin = "" }
-        found.push({ text: char.normalize("NFKC"), index, end: index + char.length })
-        if (chars[at + 1] && cjk.test(chars[at + 1])) found.push({ text: (char + chars[at + 1]).normalize("NFKC"), index, end: index + char.length + chars[at + 1].length })
-      } else { if (!latin) from = index; latin += char }
-      index += char.length
-    }
-    if (latin) found.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: index })
-  }
-  const length = text.length
-  let at = 0
-  while (at < length) {
-    const code = text.charCodeAt(at)
-    if (code > 0x7f) {
-      // A non-ASCII character may open or continue a word: the Unicode classes decide.
-      anyWord.lastIndex = at
-      if (anyWord.test(text)) { if (at !== end) { flush(); start = at }; end = anyWord.lastIndex; at = end; continue }
-      // Not a word character. A well-formed pair is stepped over whole; a lone unit is
-      // one character wide, so the word after a lone surrogate is not lost.
-      at += high(code) && low(text.charCodeAt(at + 1)) ? 2 : 1
-    } else if (ASCII[code]) {
-      // Pieces of at most 1024 characters, as with the regex: a longer run stays one word.
-      const from = at
-      while (at < length && at - from < 1024 && ASCII[text.charCodeAt(at)]) at++
-      if (from !== end) { flush(); start = from }
-      end = at
-    } else at++
-  }
-  flush()
-  return found
+// Word characters are found by a scan, not a regex match: a unit of the BMP is a table
+// lookup, whatever its script, and only a surrogate asks the Unicode classes at a sticky
+// position, since the class of a pair is not its units'. The table's part at or above 0x80
+// is read from the regex once a process, at the first such unit met.
+/** What a unit is: bit 1 (1) a word character and bit 2 (2) at or above 0x80. So 0 a
+ *  separator, 1 an ASCII letter, digit or underscore, 3 a word character of the rest of
+ *  the BMP, and 2 alone a surrogate, whose class the regex decides on the string. */
+const KIND = new Uint8Array(0x1_0000)
+for (let code = 48; code < 58; code++) KIND[code] = 1
+for (let code = 65; code < 91; code++) KIND[code] = 1
+for (let code = 97; code < 123; code++) KIND[code] = 1
+KIND[95] = 1
+KIND.fill(2, 0x80)
+/** The characters a word is made of. */
+const WORD_CHARS = "\\p{L}\\p{M}\\p{N}_"
+const anyWord = new RegExp(`[${WORD_CHARS}]{1,1024}`, "uy")
+const anyChar = new RegExp(`[${WORD_CHARS}]`, "uy")
+/** Whether the units at or above 0x80 outside the surrogates are classified. */
+let classified = false
+/** Reads their classes from the regex into the table: about 15 ms, once a process. The
+ *  regex is not sticky: a sticky one keeps its place across tests of different strings. */
+const oneWordChar = new RegExp(`[${WORD_CHARS}]`, "u")
+function classify(): void {
+  for (let unit = 0x80; unit < 0xd800; unit++) KIND[unit] = oneWordChar.test(String.fromCharCode(unit)) ? 3 : 0
+  for (let unit = 0xe000; unit < 0x1_0000; unit++) KIND[unit] = oneWordChar.test(String.fromCharCode(unit)) ? 3 : 0
+  classified = true
 }
 const high = (unit: number) => unit >= 0xd800 && unit <= 0xdbff
 const low = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff
+/** The units of the word character at `at`: 0 when there is none. A unit of the BMP is a
+ *  table lookup; a surrogate asks the regex, since the class of a pair is not its units'. */
+const wordUnits = (text: string, at: number): number => {
+  const code = text.charCodeAt(at)
+  if (code >= 0x80 && !classified) classify()
+  const kind = KIND[code]
+  if (kind !== 2) return kind ? 1 : 0
+  anyChar.lastIndex = at
+  return anyChar.test(text) ? (high(code) ? 2 : 1) : 0
+}
+// A cursor reads a text from a window: the text's units copied once, as UTF-16, into one
+// reusable buffer. A unit read from a typed array is a load where charCodeAt is a dispatch
+// on the string's representation (measured: 1.3 ns per char against 3.9 for the same loop;
+// the copy 0.1). One text is in the window at a time: it holds the text of the last seek.
+let buffer: Buffer = Buffer.allocUnsafe(0)
+let view = new Uint16Array(buffer.buffer, buffer.byteOffset, 0)
+/** Copies text[lo, hi) to the start of the window; the buffer grows to fit. */
+function copy(text: string, lo: number, hi: number): Uint16Array {
+  const count = hi - lo
+  if (view.length < count) {
+    buffer = Buffer.allocUnsafe(Math.max(count, view.length * 2) * 2)
+    view = new Uint16Array(buffer.buffer, buffer.byteOffset, buffer.length >> 1)
+  }
+  buffer.write(lo ? text.slice(lo, hi) : text, 0, count * 2, "utf16le")
+  return view
+}
+/** How far past `to` the window reaches: a run open at `to` is read whole, and a longer
+ *  one past it has the window doubled until it ends. */
+const WINDOW_SLACK = 1024
+const NO_ECHOES: readonly (readonly [number, number])[] = []
+/** A scan's place in one text: the word runs read in order within [from, to), and the echo
+ *  ranges stepped over. A run is the longest sequence of word characters. A run open at
+ *  `from` is read from its start and one that opens before `to` is read whole, so a caller
+ *  bound to [from, to) keeps a word's true text and drops what lies outside by offset.
+ *  `index`, `end` and `ascii` are the run `nextRun` returned last. */
+type Cursor = {
+  text: string
+  /** The window: `units[0, count)` holds the units of `text.slice(base, base + count)`. */
+  units: Uint16Array
+  base: number; count: number
+  from: number; to: number
+  echoes: readonly (readonly [number, number])[]
+  /** The next unit to read. */
+  at: number
+  index: number; end: number
+  /** The run is one ASCII word, lowercased by the fold alone. */
+  ascii: boolean
+  /** The first echo range ending after the last word read. */
+  echo: number
+}
+/** Sets the cursor on [from, to) of `text`, backed up to the start of a run open at
+ *  `from`; a unit inside a pair steps back to the pair's start. */
+function seek(cursor: Cursor, text: string, from: number, to: number, echoes: readonly (readonly [number, number])[]): void {
+  cursor.text = text; cursor.from = from; cursor.to = to; cursor.echoes = echoes
+  cursor.index = -1; cursor.end = -1; cursor.ascii = true; cursor.echo = 0
+  cursor.at = from
+  if (from > 0 && wordUnits(text, from)) while (cursor.at > 0) {
+    let at = cursor.at - 1
+    if (low(text.charCodeAt(at)) && at > 0 && high(text.charCodeAt(at - 1))) at--
+    if (!wordUnits(text, at)) break
+    cursor.at = at
+  }
+  cursor.base = cursor.at
+  cursor.units = copy(text, cursor.at, Math.min(text.length, to + WINDOW_SLACK))
+  cursor.count = Math.min(text.length, to + WINDOW_SLACK) - cursor.at
+}
+const cursorOver = (text: string, from: number, to: number, echoes: readonly (readonly [number, number])[]): Cursor => {
+  const cursor: Cursor = { text: "", units: view, base: 0, count: 0, from: 0, to: 0, echoes: NO_ECHOES, at: 0, index: -1, end: -1, ascii: true, echo: 0 }
+  seek(cursor, text, from, to, echoes)
+  return cursor
+}
+/** Advances to the next run that opens before `to`; false once none is left. The units
+ *  are read at `i` of the window, which is `base + i` of the text. */
+function nextRun(cursor: Cursor): boolean {
+  const text = cursor.text, base = cursor.base
+  const units = cursor.units
+  let i = cursor.at - base
+  const stop = Math.min(cursor.to, text.length) - base
+  // The run open at `to` is read whole; nothing that opens later is read.
+  for (;;) {
+    if (i >= stop) { cursor.at = i + base; return false }
+    const kind = KIND[units[i]]
+    if (kind & 1) break
+    // A class of 2 alone is a surrogate, or a unit not classified yet.
+    if (kind !== 2) { i++; continue }
+    if (!classified) { classify(); continue }
+    // A surrogate may open a word: the Unicode classes decide. A well-formed pair that is
+    // no word character is stepped over whole; a lone unit is one character wide, so the
+    // word after a lone surrogate is not lost.
+    const code = units[i]
+    anyWord.lastIndex = i + base
+    if (anyWord.test(text)) break
+    i += high(code) && low(text.charCodeAt(i + base + 1)) ? 2 : 1
+  }
+  cursor.index = i + base
+  const end = runEnd(cursor, i)
+  cursor.end = end + base
+  cursor.at = cursor.end
+  return true
+}
+/** Reads the run open at window index `from` to its end, which it returns in the window:
+ *  a unit of the BMP by the table, a surrogate's word characters by the regex in a match
+ *  of at most 1024 characters — the engine keeps a backtrack entry per character of a
+ *  greedy run on its own stack — so the pieces of one run stay one word. Sets `ascii`.
+ *  A run that runs on past the window, which only one open at `to` does, has the rest of
+ *  the text copied. */
+function runEnd(cursor: Cursor, from: number): number {
+  const text = cursor.text, base = cursor.base
+  let units = cursor.units
+  let i = from, count = cursor.count, ascii = true
+  for (;;) {
+    if (i >= count) {
+      if (base + count >= text.length) break
+      // The window doubles, never jumps to the document's end: a long run straddling a
+      // page bound costs copies proportional to its own length under a page scan.
+      const until = Math.min(text.length, base + count * 2)
+      units = cursor.units = copy(text, base, until)
+      count = cursor.count = until - base
+      continue
+    }
+    const kind = KIND[units[i]]
+    if (kind === 2) {
+      // A class of 2 alone is a surrogate, or a unit not classified yet: a unit at or above
+      // 0x80 that classes as no word character ends the run here.
+      if (!classified) { classify(); continue }
+      anyWord.lastIndex = i + base
+      if (!anyWord.test(text)) break
+      i = anyWord.lastIndex - base
+      ascii = false
+      continue
+    }
+    if (!(kind & 1)) break
+    if (kind & 2) ascii = false
+    i++
+  }
+  cursor.ascii = ascii
+  return i
+}
+/** Whether a scan takes the word at `index`: it opens within the cursor's range and outside
+ *  its echo ranges. The echo cursor steps to the first range ending after the word. Echoes
+ *  of recall output are excluded from scoring only: pages and snippets stay byte-aligned
+ *  with the fetchable text, so hit pages always fetch what they name. */
+function admits(cursor: Cursor, index: number): boolean {
+  if (index < cursor.from || index >= cursor.to) return false
+  const echoes = cursor.echoes
+  while (cursor.echo < echoes.length && echoes[cursor.echo][1] <= index) cursor.echo++
+  return !(cursor.echo < echoes.length && index >= echoes[cursor.echo][0])
+}
+/** The words of the run [index, end): the run itself when it holds no CJK, else its CJK
+ *  unigrams and overlapping bigrams beside its runs of other letters. */
+function lexRun(text: string, index: number, end: number, out: Word[]): void {
+  const run = text.slice(index, end)
+  if (!cjk.test(run)) { out.push({ text: asciiWord(run) ?? run.normalize("NFKC").toLowerCase(), index, end }); return }
+  const chars = Array.from(run)
+  let at = index, latin = "", from = at
+  for (let one = 0; one < chars.length; one++) {
+    const char = chars[one]
+    if (cjk.test(char)) {
+      if (latin) { out.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: at }); latin = "" }
+      out.push({ text: char.normalize("NFKC"), index: at, end: at + char.length })
+      if (chars[one + 1] && cjk.test(chars[one + 1])) out.push({ text: (char + chars[one + 1]).normalize("NFKC"), index: at, end: at + char.length + chars[one + 1].length })
+    } else { if (!latin) from = at; latin += char }
+    at += char.length
+  }
+  if (latin) out.push({ text: latin.normalize("NFKC").toLowerCase(), index: from, end: at })
+}
+/** A document's words with their original offsets. Exported for the differential test
+ *  against the regex lexer it replaced. */
+export const words = (text: string): Word[] => {
+  const found: Word[] = [], cursor = cursorOver(text, 0, text.length, NO_ECHOES)
+  while (nextRun(cursor)) lexRun(text, cursor.index, cursor.end, found)
+  return found
+}
 const splitsPair = (text: string, index: number) => index > 0 && index < text.length && high(text.charCodeAt(index - 1)) && low(text.charCodeAt(index))
 /** Where a reasoning block's settled tail begins: the shortest suffix estimated at
  *  THINKING_TAIL_TOKENS or more. A block within the budget is all tail. Past
@@ -184,16 +331,270 @@ export function incidentalOf(query: string): ReadonlySet<string> {
   for (const token of tokens) if (!/[_./\\:#-]/u.test(token)) for (const part of digits(token)) inside.delete(part)
   return inside
 }
-/** Use original offsets after Unicode normalization; punctuation in an identifier
- *  must match too. Never assemble a phrase across an excluded recall echo. */
-function literalMatch(needle: Literal, parsed: readonly Word[], starts: readonly number[], text: string, echoes: readonly (readonly [number, number])[]) {
-  if (!needle.terms.length) return undefined
-  for (const at of starts) {
-    if (at + needle.terms.length > parsed.length || !needle.terms.every((term, offset) => parsed[at + offset].text === term)) continue
-    const index = parsed[at].index, end = parsed[at + needle.terms.length - 1].end
-    if (!echoes.some(([from, to]) => from < end && to > index) && normalized(text.slice(index, end)) === needle.text) return { index, end }
+/** A literal to locate on a page: an identifier or a phrase, at its index among a query's needles. */
+type Needle = { readonly text: string; readonly terms: readonly string[]; readonly at: number }
+type Match = { readonly index: number; readonly end: number }
+/** A word a scan can resolve: its role in the query (1 carries a term, 2 opens a needle) and
+ *  the needles it opens. A word outside the lexicon carries nothing a search reads. */
+type Candidate = { readonly text: string; role: number; needles: Needle[] | undefined }
+/** The query's words, for the two ways a scan reads one: an ASCII word is folded in place and
+ *  looked up by its length and first character; any other comes normalized from the lexer. */
+type Lexicon = {
+  /** `length * 128 + folded first character`: the ASCII candidates with that key. */
+  readonly ascii: (Candidate[] | undefined)[]
+  /** `folded first character * 128 + folded second character`: whether an ASCII candidate of
+   *  more than one character opens with the pair; a one-character candidate fills its row.
+   *  Both characters fold, so a word in capitals in the text still arms. */
+  readonly pair: Uint8Array
+  readonly byText: Map<string, Candidate>
+}
+const NO_MATCHES: readonly (Match | undefined)[] = []
+const NO_NEEDLES: readonly Needle[] = []
+const fold = (code: number): number => code >= 0x41 && code <= 0x5a ? code + 0x20 : code
+function lexiconOf(terms: readonly string[], needles: readonly Needle[]): Lexicon {
+  const byText = new Map<string, Candidate>()
+  const candidate = (word: string, role: number): Candidate => {
+    const known = byText.get(word)
+    if (known) { known.role |= role; return known }
+    const added: Candidate = { text: word, role, needles: undefined }
+    byText.set(word, added)
+    return added
+  }
+  for (const term of terms) candidate(term, 1)
+  // Every term of a needle is a candidate: a word that equals the next term advances the
+  // match and any other word ends it, so no follower text is ever built.
+  for (const needle of needles) {
+    const first = candidate(needle.terms[0], 2)
+    for (const term of needle.terms.slice(1)) candidate(term, 0)
+    ;(first.needles ??= []).push(needle)
+  }
+  // An ASCII candidate is found by its length and first character in a direct table, whose
+  // size is that of the longest candidate; a scan arms a run only when a candidate opens
+  // with its first two characters, so most words are counted where they close and the rest
+  // stop at one table load.
+  let longest = 0
+  for (const word of byText.values()) if (word.text.length > longest && !/[^\x20-\x7e]/u.test(word.text)) longest = word.text.length
+  const ascii = new Array<Candidate[] | undefined>((longest + 1) * 128)
+  const pair = new Uint8Array(128 * 128)
+  for (const word of byText.values()) {
+    if (/[^\x20-\x7e]/u.test(word.text)) continue
+    const code = fold(word.text.charCodeAt(0))
+    if (word.text.length === 1) pair.fill(1, code * 128, code * 128 + 128)
+    else pair[code * 128 + fold(word.text.charCodeAt(1))] = 1
+    const key = word.text.length * 128 + code
+    const bucket = ascii[key]
+    if (bucket) bucket.push(word)
+    else ascii[key] = [word]
+  }
+  return { ascii, pair, byText }
+}
+/** The lexicon's candidate the ASCII run [index, end) of the window folds to, compared
+ *  where it lies. */
+function folded(units: Uint16Array, index: number, end: number, lexicon: Lexicon): Candidate | undefined {
+  const bucket = lexicon.ascii[(end - index) * 128 + fold(units[index])]
+  if (!bucket) return undefined
+  outer: for (const word of bucket) {
+    for (let at = index + 1; at < end; at++) {
+      if (fold(units[at]) !== word.text.charCodeAt(at - index)) continue outer
+    }
+    return word
   }
   return undefined
+}
+/** A needle awaiting its next term on the page: where it opened, and the echo cursor there. */
+type Open = { readonly needle: Needle; readonly index: number; at: number; readonly echo: number }
+/** One query's scan over its documents: the state every scan function reads and writes, so
+ *  no scan creates a function per document and each stays one call target to the engine.
+ *  Per document only a page's facts stay, once the page has a query word: memory per query
+ *  is query-sized. The needles open and a page's matches are empty between ranges. */
+type Scan = {
+  readonly cursor: Cursor
+  readonly lexicon: Lexicon
+  readonly needles: readonly Needle[]
+  readonly incidental: ReadonlySet<string>
+  readonly scratch: Word[]
+  /** The pages with a query word, as the ranking reads them. */
+  readonly corpus: PageFacts[]
+  /** The words read so far, on every page, and the pages so far. */
+  total: number
+  pages: number
+  /** The document being scanned, its pages, and the one open. */
+  document: SearchDocument
+  bounds: number[]
+  page: number
+  /** The word count where the page opened; its length is final once it closes. */
+  start: number
+  facts: PageFacts | undefined
+  /** The needles open at the last word, and each needle's first match on the page. */
+  opens: Open[]
+  found: (Match | undefined)[] | undefined
+}
+const NO_DOCUMENT: SearchDocument = { id: "", text: "" }
+const NO_INCIDENTAL: ReadonlySet<string> = new Set()
+const scanner = (lexicon: Lexicon, needles: readonly Needle[], incidental: ReadonlySet<string>): Scan => ({
+  cursor: cursorOver("", 0, 0, NO_ECHOES), lexicon, needles, incidental, scratch: [], corpus: [],
+  total: 0, pages: 0, document: NO_DOCUMENT, bounds: [0, 0], page: 0, start: 0, facts: undefined, opens: [], found: undefined,
+})
+/** The open page's facts, created by its first query word or first needle match. */
+function openPage(scan: Scan): PageFacts {
+  const document = scan.document
+  return scan.facts ??= { id: document.id, page: scan.page + 1, text: document.text, length: scan.total - scan.start, counts: new Map(), matched: undefined, weighted: undefined, found: undefined,
+    note: !!document.note, thinking: !!document.thinking, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: !!document.outsideChain, echoes: scan.cursor.echoes }
+}
+/** Closes the open page: its length is final and a needle open on it is forgotten — no
+ *  needle spans pages. Returns each needle's first match on the page. */
+function closePage(scan: Scan): (Match | undefined)[] | undefined {
+  const found = scan.found
+  scan.opens.length = 0
+  scan.found = undefined
+  if (scan.facts) scan.facts.length = scan.total - scan.start
+  if (found) openPage(scan).found = found
+  return found
+}
+/** Whether an echo range lies within [index, end). Ranges end in order: the scan starts
+ *  at `at`, the first range ending after the match's first word. */
+function crosses(echoes: readonly (readonly [number, number])[], at: number, index: number, end: number): boolean {
+  for (; at < echoes.length && echoes[at][0] < end; at++) if (echoes[at][1] > index) return true
+  return false
+}
+/** A resolved word's needles: an open advances by its next term or completes, and any
+ *  other word ends it; a needle's first word opens or completes it. A needle's words are
+ *  consecutive, so its matches complete in start order and the first kept is the first
+ *  opened. */
+function matchWord(scan: Scan, word: Candidate, index: number, end: number, echo: number): void {
+  const text = scan.cursor.text, echoes = scan.cursor.echoes, opens = scan.opens
+  if (opens.length) {
+    let kept = 0
+    for (const open of opens) {
+      if (open.needle.terms[open.at] !== word.text) continue
+      if (open.at + 1 < open.needle.terms.length) { open.at++; opens[kept++] = open; continue }
+      const { needle } = open
+      if (!scan.found?.[needle.at] && normalized(text.slice(open.index, end)) === needle.text && !crosses(echoes, open.echo, open.index, end))
+        (scan.found ??= new Array(scan.needles.length))[needle.at] = { index: open.index, end }
+    }
+    opens.length = kept
+  }
+  for (const needle of word.needles ?? NO_NEEDLES) {
+    if (scan.found?.[needle.at]) continue
+    if (needle.terms.length > 1) opens.push({ needle, index, echo, at: 1 })
+    else if (normalized(text.slice(index, end)) === needle.text && !crosses(echoes, echo, index, end))
+      (scan.found ??= new Array(scan.needles.length))[needle.at] = { index, end }
+  }
+}
+/** Closes every page that ends at or before `index` — its length is final and no needle
+ *  spans pages — and returns the bound of the page now open. */
+function advance(scan: Scan, index: number): number {
+  const bounds = scan.bounds
+  let page = scan.page
+  while (index >= bounds[page + 1]) { closePage(scan); page++; scan.start = scan.total; scan.facts = undefined }
+  scan.page = page
+  return bounds[page + 1]
+}
+/** A word the scan takes: it counts on its page, the needles it matches or opens are
+ *  recorded, and a word carrying a term is kept with its count. */
+function take(scan: Scan, word: Candidate | undefined, index: number, end: number): void {
+  advance(scan, index)
+  scan.total++
+  // An unresolved word is no needle's next term, and a span holding one fails the literal check.
+  if (!word) return
+  matchWord(scan, word, index, end, scan.cursor.echo)
+  if (word.role & 1) {
+    const item = openPage(scan)
+    if (!item.counts.size) scan.corpus.push(item)
+    item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
+    const kept = { text: word.text, index, end }
+    ;(item.matched ??= []).push(kept)
+    if (scan.incidental.size && !scan.incidental.has(word.text)) (item.weighted ??= []).push(kept)
+  }
+}
+/** Takes the words of the run [opened, end) of the window that lie in the scan's range and
+ *  outside its echoes: an ASCII run folds in place against the lexicon, so a word nothing
+ *  reads allocates nothing; any other is lexed into its words. */
+function closeRun(scan: Scan, opened: number, end: number, ascii: boolean): void {
+  const cursor = scan.cursor, base = cursor.base, index = opened + base
+  if (ascii) {
+    if (admits(cursor, index)) take(scan, folded(cursor.units, opened, end, scan.lexicon), index, end + base)
+    return
+  }
+  const scratch = scan.scratch
+  scratch.length = 0
+  lexRun(cursor.text, index, end + base, scratch)
+  for (const word of scratch) if (admits(cursor, word.index)) take(scan, scan.lexicon.byText.get(word.text), word.index, word.end)
+}
+/** Scans [from, to) of `document` from its `page`th page's opening (0 for a whole document):
+ *  every word counts toward its page's length, a word carrying a term is kept, and each
+ *  needle's first match is located as it completes, so a draft needs no second pass. A
+ *  word outside [from, to) is not taken; one opening before `to` is read whole. Returns
+ *  the last page's matches.
+ *
+ *  One pass reads the window's units by kind, and its loop proper sees separators and ASCII
+ *  word characters alone: a unit of the kind before it steps on, a separator closes the run
+ *  open at `start`, and an ASCII run that no query word opens with — by its first two
+ *  characters — is counted where it closes. Everything else — such a run, any unit at or
+ *  above 0x80, a run still open at `to` — is read to its end and taken by `closeRun`. The
+ *  word count and the open page's bound stay in locals, written back around each call that
+ *  reads them. */
+function scanRange(scan: Scan, document: SearchDocument, page: number, from: number, to: number): (Match | undefined)[] | undefined {
+  const cursor = scan.cursor, text = document.text, lexicon = scan.lexicon, pair = lexicon.pair, bounds = pageBounds(text, RECALL_PAGE_CHARS)
+  scan.document = document
+  scan.bounds = bounds
+  scan.pages += bounds.length - 1
+  scan.page = page
+  scan.start = scan.total
+  scan.facts = undefined
+  seek(cursor, text, from, to, document.echoes ?? NO_ECHOES)
+  let units = cursor.units
+  const base = cursor.base, limit = cursor.from - base, stop = Math.min(to, text.length) - base, plain = cursor.echoes.length === 0
+  let i = cursor.at - base, prev = 0, start = 0, armed = false, total = scan.total, pageEnd = bounds[page + 1]
+  while (i < stop) {
+    const kind = KIND[units[i]]
+    if (kind === prev) { i++; continue }
+    if (kind === 0) {
+      if (armed) {
+        scan.total = total
+        closeRun(scan, start, i, true)
+        total = scan.total; pageEnd = bounds[scan.page + 1]; armed = false
+      } else if (start >= limit && (plain || admits(cursor, start + base))) {
+        if (start + base >= pageEnd) { scan.total = total; pageEnd = advance(scan, start + base) }
+        total++
+      }
+    } else if (kind === 1) { start = i; armed = pair[(fold(units[i]) << 7) | (fold(units[i + 1]) & 127)] !== 0 }
+    else {
+      // A unit at or above 0x80 ends the loop's own shapes. A run open at `start` runs on
+      // from `i`; else the run opening at or after `i` is sought over the units that are no
+      // word character, as `nextRun` seeks one.
+      let end: number
+      if (prev) end = runEnd(cursor, i)
+      else {
+        cursor.at = i + base
+        if (!nextRun(cursor)) break
+        start = cursor.index - base; end = cursor.end - base
+      }
+      units = cursor.units
+      scan.total = total
+      closeRun(scan, start, end, cursor.ascii)
+      total = scan.total; pageEnd = bounds[scan.page + 1]
+      i = end; prev = 0
+      continue
+    }
+    prev = kind
+    i++
+  }
+  // A run open at `to` is read whole.
+  scan.total = total
+  if (prev) closeRun(scan, start, runEnd(cursor, i), cursor.ascii)
+  return closePage(scan)
+}
+/** Whether any word of `text` lies outside `echoes`: read to the first one, no further. */
+function hasWords(text: string, echoes: readonly (readonly [number, number])[]): boolean {
+  const cursor = cursorOver(text, 0, text.length, echoes), scratch: Word[] = []
+  while (nextRun(cursor)) {
+    if (cursor.ascii) { if (admits(cursor, cursor.index)) return true; continue }
+    scratch.length = 0
+    lexRun(text, cursor.index, cursor.end, scratch)
+    for (const word of scratch) if (admits(cursor, word.index)) return true
+  }
+  return false
 }
 
 function snippet(text: string, index: number, before = 160, span = 900): string {
@@ -214,35 +615,40 @@ function snippet(text: string, index: number, before = 160, span = 900): string 
   return `${start ? "…" : ""}${text.slice(start, end).replace(/\s+/gu, " ").trim()}${end < text.length ? "…" : ""}`
 }
 
-/** A document's words, page-assigned and echo-filtered, cached per immutable
- *  document object: lexing and normalizing megabytes is the costly step of a
- *  search, and the runtime serves documents stable per checkpoint, so repeat
- *  queries reuse the cached lexicon. */
-type LexedPages = readonly (readonly Word[])[]
-const lexed = new WeakMap<SearchDocument, LexedPages>()
-function pagesOf(document: SearchDocument): LexedPages {
-  const cached = lexed.get(document)
-  if (cached) return cached
-  const bounds = pageBounds(document.text, RECALL_PAGE_CHARS)
-  const echoes = document.echoes ?? []
-  const pages: Word[][] = bounds.slice(1).map(() => [])
-  let page = 0, echo = 0
-  for (const word of words(document.text)) {
-    while (page + 1 < pages.length && word.index >= bounds[page + 1]) page++
-    while (echo < echoes.length && echoes[echo][1] <= word.index) echo++
-    // Echoes of recall output are excluded from scoring only: pages and snippets stay
-    // byte-aligned with the fetchable text, so hit pages always fetch what they name.
-    if (echo < echoes.length && word.index >= echoes[echo][0]) continue
-    pages[page].push(word)
-  }
-  lexed.set(document, pages)
-  return pages
+/** What one page bears of a query, built by search's scan alone: its word count, each
+ *  term's count with the words carrying one, and each needle's first literal match. A page
+ *  without a query word allocates nothing and never drafts; it still counts toward the
+ *  number of pages and the average length, which the IDF and BM25 read. */
+type PageFacts = {
+  readonly id: string; readonly page: number; readonly text: string
+  /** The page's words outside echoes, as the scan counted them. */
+  length: number
+  readonly counts: Map<string, number>
+  matched: Word[] | undefined
+  weighted: Word[] | undefined
+  found: (Match | undefined)[] | undefined
+  readonly note: boolean; readonly thinking: boolean; readonly boost: number
+  readonly graduated: SearchDocument["graduated"]; readonly outsideChain: boolean
+  readonly echoes: readonly (readonly [number, number])[]
 }
 
-/** Rank small passages, not whole histories. Prefer a cluster covering the query over its first word.
- *  `layer` selects which fact homes a search covers; `full` (default) covers every home plus notes. */
-export function search(query: string, documents: readonly SearchDocument[], limit = 10, layer: Layer = "full"): SearchHit[] {
-  if (!Number.isInteger(limit) || limit < 1) throw new RangeError("Search limit must be a positive integer")
+/** What a search reads of a query: its terms; its needles — the identifiers and phrases it
+ *  locates literally — at their indexes; and its incidental digits. */
+type Query = {
+  readonly terms: readonly string[]
+  readonly needles: readonly Needle[]
+  readonly identifiers: readonly Identifier[]
+  readonly phrases: readonly Literal[]
+  readonly incidental: ReadonlySet<string>
+}
+/** A query and what one scan over the documents read for it: the pages with a query word —
+ *  each with its word count, its terms' counts and each needle's first match — and the pages
+ *  and words read in all. Exported for the differential test against a plain reference scan;
+ *  undefined for a query without a word or documents without a home at that layer. */
+export type ScanFacts = Query & { readonly corpus: readonly PageFacts[]; readonly pages: number; readonly total: number }
+/** Reads `query` and scans `documents` for it once. `layer` selects which homes a search
+ *  covers; `full` (default) covers every home plus notes. */
+export function scanFacts(query: string, documents: readonly SearchDocument[], layer: Layer = "full"): ScanFacts | undefined {
   const terms = [...new Set(words(query).map((word) => word.text))]
   const quoted = [...query.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => match[1] ?? match[2])
   const phrases = (quoted.length ? quoted : [query]).map(literal).filter((needle) => needle.terms.length > 1)
@@ -250,89 +656,62 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   // Digits from inside a longer identifier (the "7" of "gamma-7") weigh nothing unless the
   // page holds a query identifier whole: they are another identifier's digits, or a count.
   const incidental = incidentalOf(query)
-  const literalStarts = new Set([...phrases, ...identifiers].flatMap((needle) => needle.terms.slice(0, 1)))
   // Archive notes are the author's conclusions and thinking tails the model's settled
   // reasoning: both rank at every depth, labeled. A thinking-layer query ranks tails alone.
   const homes = documents.filter((document) => layer === "thinking" ? document.thinking === true
     : layer === "full" || document.note === true || document.thinking === true || document.layer === layer)
-  if (!terms.length || !homes.length) return []
-  // A word's role in the query: 1 carries a term, 2 opens a phrase or an identifier, 3 both.
-  // An opening word need not be a term: an identifier longer than TOKEN's 1024 bound ("7" × 1025
-  // yields the identifier "7" × 1024 beside one merged term) opens where no term does.
-  const roles = new Map<string, number>()
-  for (const term of terms) roles.set(term, 1)
-  for (const start of literalStarts) roles.set(start, (roles.get(start) ?? 0) | 2)
-  const corpus = homes.flatMap((document) => {
-    const pages = pagesOf(document).map((parsed, index) => ({ id: document.id, page: index + 1, text: document.text,
-      parsed, counts: new Map<string, number>(), matched: undefined as Word[] | undefined, weighted: undefined as Word[] | undefined,
-      starts: undefined as Map<string, number[]> | undefined,
-      note: !!document.note, thinking: !!document.thinking, boost: document.boost ?? 1, graduated: document.graduated, outsideChain: document.outsideChain, echoes: document.echoes ?? [] }))
-    // One indexed pass per page counts each term, gathers the words carrying one in page
-    // order, and marks where a phrase or an identifier can open: a draft then needs no
-    // second pass over the page, and only what a page bears allocates.
-    for (const item of pages) for (let at = 0; at < item.parsed.length; at++) {
-      const word = item.parsed[at], role = roles.get(word.text)
-      if (role === undefined) continue
-      if (role & 1) {
-        item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
-        item.matched ??= []
-        item.matched.push(word)
-        if (incidental.size && !incidental.has(word.text)) { item.weighted ??= []; item.weighted.push(word) }
-      }
-      if (role & 2) {
-        const starts = item.starts ?? (item.starts = new Map())
-        const positions = starts.get(word.text)
-        if (positions) positions.push(at)
-        else starts.set(word.text, [at])
-      }
-    }
-    return pages
-  })
-  const average = corpus.reduce((sum, item) => sum + item.parsed.length, 0) / corpus.length || 1
+  if (!terms.length || !homes.length) return undefined
+  const needles: Needle[] = [...identifiers, ...phrases].map((needle, at) => ({ text: needle.text, terms: needle.terms, at }))
+  // One scan per document reads its text in place: every word counts toward its page's
+  // length, a word carrying a term is kept, and each needle's first match is located as it
+  // completes. A draft then needs no second pass over the page, and nothing stays allocated
+  // per document once the scan returns: memory per query is query-sized.
+  const scan = scanner(lexiconOf(terms, needles), needles, incidental)
+  for (const document of homes) scanRange(scan, document, 0, 0, document.text.length)
+  return { terms, needles, identifiers, phrases, incidental, corpus: scan.corpus, pages: scan.pages, total: scan.total }
+}
+
+/** Rank small passages, not whole histories. Prefer a cluster covering the query over its first word. */
+export function search(query: string, documents: readonly SearchDocument[], limit = 10, layer: Layer = "full"): SearchHit[] {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError("Search limit must be a positive integer")
+  const facts = scanFacts(query, documents, layer)
+  if (!facts) return []
+  const { terms, identifiers, phrases, incidental, corpus, pages, total } = facts
+  const average = total / pages || 1
+  // Pages without a query word are no corpus entry but still count: the IDF and an
+  // identifier's rarity read every page, as the average does.
   const weights = new Map(terms.map((term) => {
     const count = corpus.filter((item) => item.counts.has(term)).length
-    return [term, Math.log(1 + (corpus.length - count + 0.5) / (count + 0.5))]
+    return [term, Math.log(1 + (pages - count + 0.5) / (count + 0.5))]
   }))
   const totalWeight = [...weights.values()].reduce((sum, value) => sum + value, 0)
   const idealSpan = terms.reduce((sum, term) => sum + term.length + 1, 0)
   const k = 1.2, b = 0.75
   type Draft = { hit: SearchHit; readonly core: string; readonly size: number; readonly body: string }
-  // Literal identifier matches, once per page carrying a query term, and on how many pages
-  // each identifier lives. One the corpus lacks altogether (a date, a typo) lifts nothing.
-  const located = new Map<(typeof corpus)[number], { readonly starts: Map<string, number[]>; readonly found: (ReturnType<typeof literalMatch> | undefined)[] }>()
+  // An identifier is counted on the pages bearing a term alone — the only ones that draft.
+  // One the corpus lacks altogether (a date, a typo) lifts nothing.
   const bearing = identifiers.map(() => 0)
-  const unlocated = { starts: new Map<string, number[]>(), found: identifiers.map(() => undefined) }
-  // Only a page bearing a term is located: a page without one never drafts.
-  const empty = new Map<string, number[]>()
-  for (const item of corpus) {
-    if (!item.counts.size) continue
-    const starts = item.starts ?? empty
-    const found = identifiers.map((needle) => literalMatch(needle, item.parsed, starts.get(needle.terms[0]) ?? [], item.text, item.echoes))
-    found.forEach((match, at) => { if (match) bearing[at]++ })
-    located.set(item, { starts, found })
-  }
+  for (const { found, counts } of corpus) if (found && counts.size) for (let at = 0; at < identifiers.length; at++) if (found[at]) bearing[at]++
   const live = bearing.map((count, at) => (count > 0 ? at : -1)).filter((at) => at >= 0)
   // An identifier is weighted by how rarely the corpus holds it: a page carrying the
   // rare one of two query identifiers ranks near a page carrying both, and is not held
   // back by a common one (a version string on hundreds of pages).
-  const rarity = bearing.map((count) => Math.log(1 + (corpus.length - count + 0.5) / (count + 0.5)))
+  const rarity = bearing.map((count) => Math.log(1 + (pages - count + 0.5) / (count + 0.5)))
   const rarityTotal = live.reduce((sum, at) => sum + rarity[at], 0)
-  const identifierBoost = (found: readonly (ReturnType<typeof literalMatch> | undefined)[]): number => {
-    const matched = live.filter((at) => found[at])
-    return matched.length ? 4 * (matched.reduce((sum, at) => sum + rarity[at], 0) / rarityTotal) ** 2 : 0
-  }
+  const identifierBoost = (held: readonly number[]): number => held.length ? 4 * (held.reduce((sum, at) => sum + rarity[at], 0) / rarityTotal) ** 2 : 0
   const drafts = corpus.flatMap((item): Draft[] => {
-    const { id, page, text, parsed, counts, matched, weighted, note, thinking, boost, graduated, outsideChain, echoes } = item
-    const { starts, found } = located.get(item) ?? unlocated // pages bearing a query term alone were located
-    const identifierMatches = found.filter((match) => match !== undefined)
-    const weighIncidental = incidental.size > 0 && !identifierMatches.length
+    const { id, page, text, counts, matched, weighted, note, thinking, boost, graduated, outsideChain, echoes, length } = item
+    const found = item.found ?? NO_MATCHES
+    // The query identifiers this page holds literally, as their indexes in query order.
+    const held = live.filter((at) => found[at] !== undefined)
+    const weighIncidental = incidental.size > 0 && !held.length
     const weighed = weighIncidental ? (term: string) => !incidental.has(term) : () => true
     let score = 0
     for (const term of terms) {
       const count = counts.get(term) ?? 0
       if (!count || !weighed(term)) continue
       const idf = weights.get(term)!
-      score += idf * (count * (k + 1)) / (count + k * (1 - b + b * parsed.length / average))
+      score += idf * (count * (k + 1)) / (count + k * (1 - b + b * length / average))
     }
     if (score === 0) return []
     const matches = weighIncidental ? weighted ?? [] : matched ?? []
@@ -359,19 +738,19 @@ export function search(query: string, documents: readonly SearchDocument[], limi
         best = coverage; index = matches[left].index; end = word.end; span = width
       }
     }
-    const phraseMatches = phrases.flatMap((needle) => literalMatch(needle, parsed, starts.get(needle.terms[0]) ?? [], text, echoes) ?? [])
+    const phraseMatches = phrases.flatMap((_, at) => { const match = found[identifiers.length + at]; return match ? [match] : [] })
     // Keep lexical recall (no new hard filter), but repeated generic words must not
     // overwhelm complete, compact evidence or an exact path/symbol/error identifier.
     score *= 0.25 + 0.75 * (best / totalWeight) ** 2
     if (terms.length > 1) score *= 1 + 0.5 * Math.min(1, idealSpan / Math.max(idealSpan, end - index))
     score *= 1 + (phrases.length ? 2 * phraseMatches.length / phrases.length : 0)
-    score *= 1 + identifierBoost(found)
-    const preferred = phraseMatches[0] ?? identifierMatches[0]
+    score *= 1 + identifierBoost(held)
+    const preferred = phraseMatches[0] ?? (held.length ? found[held[0]] : undefined)
     if (preferred) { index = preferred.index; end = preferred.end }
     // The matched core is what identifies the evidence; its surroundings differ per transcript.
     const core = words(text.slice(index, end)).map((word) => word.text)
     return [{ hit: { id, page, score: score * boost, snippet: snippet(text, index), ...(note ? { note: true } : {}), ...(thinking ? { thinking: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}),
-      ...(identifierMatches.length ? { identifiers: found.flatMap((match, at) => (match ? [identifiers[at].raw] : [])) } : {}) },
+      ...(held.length ? { identifiers: held.map((at) => identifiers[at].raw) } : {}) },
       // Copies of one near-identical output differ in digits and in the text before and
       // after the matched sentence. Less than TWIN_BODY_MIN after the match is not
       // distinctive enough to merge: the same brief line under different inputs is
@@ -410,12 +789,14 @@ export function search(query: string, documents: readonly SearchDocument[], limi
   return kept.map(({ hit, also }) => (also.length ? { ...hit, also } : hit)).slice(0, limit)
 }
 
-/** First literal offset of `needle` on one page of a document, on the cached lexicon:
+/** First literal offset of `needle` on one page of a document: the page alone is scanned,
  *  echoes excluded, exactly as search sees the page. */
 function onPage(document: SearchDocument, page: number, needle: Literal): number | undefined {
-  const parsed = pagesOf(document)[page - 1]
-  if (!parsed) return undefined
-  return literalMatch(needle, parsed, parsed.flatMap((word, at) => word.text === needle.terms[0] ? [at] : []), document.text, document.echoes ?? [])?.index
+  const bounds = pageBounds(document.text, RECALL_PAGE_CHARS)
+  if (page < 1 || page >= bounds.length) return undefined
+  const needles: Needle[] = [{ text: needle.text, terms: needle.terms, at: 0 }]
+  // From the page's opening: no word of an earlier page is taken, and none opens a next page.
+  return scanRange(scanner(lexiconOf([], needles), needles, NO_INCIDENTAL), document, page - 1, bounds[page - 1], bounds[page])?.[0]?.index
 }
 
 /** Pointer lines one search page carries at most. */
@@ -766,12 +1147,10 @@ export function formatTranscript(id: string, rows: readonly { readonly id: strin
 
 /** One episode's thinking as a search document: the exact bytes `layer thinking` fetches,
  *  with only each step's settled tail left to score, so a hit's page is the page a fetch
- *  returns. An episode without reasoning yields no document and joins no corpus. The
- *  lexicon caches per document object, so `episodes` is bound here: a spread copy pushed
- *  in its place would be lexed a second time on every rebuild. */
+ *  returns. An episode without reasoning yields no document and joins no corpus. */
 export function thinkingDocument(id: string, rendered: { readonly text: string; readonly echoes?: readonly (readonly [number, number])[] }, episodes: readonly string[] = [id]): SearchDocument | undefined {
   const document: SearchDocument = { id, text: rendered.text, echoes: rendered.echoes, thinking: true, boost: THINKING_BOOST, episodes }
-  return pagesOf(document).some((page) => page.length) ? document : undefined
+  return hasWords(document.text, document.echoes ?? NO_ECHOES) ? document : undefined
 }
 
 /** Render one stored row (its raw JSON) as a standalone tools-layer document:

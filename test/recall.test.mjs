@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, paginate, parseTarget, POINTER_LINES, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatCatalog } from "../src/catalog.ts"
 import { recencyBoost } from "../src/time.ts"
 
@@ -246,6 +246,169 @@ test("the scanning lexer reads exactly what the regex lexer it replaced read, on
   const shape = (lexed) => lexed.map((word) => [word.text, word.index, word.end])
   const first = cases.findIndex((text) => JSON.stringify(shape(words(text))) !== JSON.stringify(shape(referenceWords(text))))
   assert.equal(first, -1, `first difference on ${JSON.stringify(cases[first])}`)
+})
+
+/** One page as both scans read it: its word count, each term's count and each needle's
+ *  first match. */
+const pageShape = (needles, item) => JSON.stringify(item && [item.length, [...item.counts].sort(), Array.from({ length: needles.length }, (_, at) => item.found?.[at] && [item.found[at].index, item.found[at].end])])
+// A plain scan, the reference of the differential test below: each page's words from the
+// lexer, read as a scan reads them — their count, each term's, and each needle's first
+// literal match outside the echoes.
+const referenceScan = (terms, needles, documents) => {
+  const pages = new Map()
+  const boundsOf = (text) => { const bounds = [0]; for (let page = 1; ; page++) { const { content, nextPage } = paginate(text, page); bounds.push(bounds.at(-1) + content.length); if (!nextPage) return bounds } }
+  const normalized = (value) => value.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ")
+  for (const { id, text, echoes = [] } of documents) {
+    const bounds = boundsOf(text), pageOf = (index) => bounds.findIndex((bound) => bound > index)
+    const inside = (index) => echoes.some(([from, to]) => index >= from && index < to)
+    const page = (index) => { const key = `${id}:${pageOf(index)}`; return pages.get(key) ?? pages.set(key, { length: 0, counts: new Map(), found: Array(needles.length) }).get(key) }
+    const all = words(text)
+    for (const word of all) {
+      const item = page(word.index)
+      if (inside(word.index)) continue
+      item.length++
+      if (terms.includes(word.text)) item.counts.set(word.text, (item.counts.get(word.text) ?? 0) + 1)
+    }
+    const taken = all.filter((word) => !inside(word.index))
+    for (const [at, needle] of needles.entries()) for (let one = 0; one + needle.terms.length <= taken.length; one++) {
+      if (!needle.terms.every((term, k) => taken[one + k].text === term)) continue
+      const first = taken[one], last = taken[one + needle.terms.length - 1], item = page(first.index)
+      // No needle spans pages: a fetched page shows only what its hit names.
+      if (item.found[at] === undefined && pageOf(last.index) === pageOf(first.index) && normalized(text.slice(first.index, last.end)) === needle.text && !echoes.some(([from, to]) => from < last.end && to > first.index)) item.found[at] = { index: first.index, end: last.end }
+    }
+  }
+  return [...pages].filter(([, item]) => item.counts.size).sort(([a], [b]) => a < b ? -1 : 1)
+}
+/** The pages a scan of `documents` for `query` reads, by `id:page`, after they are found
+ *  to read exactly what the plain scan reads. */
+const agree = (query, documents) => {
+  const facts = scanFacts(query, documents)
+  const read = new Map(facts.corpus.map((item) => [`${item.id}:${item.page}`, item]))
+  const asRead = (pages) => [...pages].map(([key, item]) => `${key} ${pageShape(facts.needles, item)}`).sort()
+  assert.deepEqual(asRead(read), asRead(referenceScan(facts.terms, facts.needles, documents)), `query ${JSON.stringify(query)}`)
+  return read
+}
+
+test("the single pass reads exactly what a plain scan of each page's words reads, whatever the case, script, echoes and page bounds", () => {
+  let seed = 0x2545f491
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  const pick = (pool) => pool[Math.floor(rnd() * pool.length)]
+  const words_ = ["storage", "Index", "RECALL_PAGE_CHARS", "HTTPServer", "café", "日本語", "x", "gamma-7", "tail_word", "ab", "UNIQUE_BOUNDARY_MARKER", "naïve", "Ⅻ", "storageIndex", "東京", "x_1"]
+  const noise = ["abcXYZ019_- ", "\"\u201c\u201d.,:/#\\|'()[]{}\u2014\u2192✓\u200d\ufeff", "\u65e5\u672c\u8a9e\u6f22\u5b57\ud55c\uad6d\uc5b4\uac00\ud7a3\u3072\u3089", "\u0301\u0308\u20dd", "\uff21\uff41\uff11\uff3f\uff76\uff9e", "\u00e9\u00c9\u00df\u0130\u0131\u03a9\u0416\u0634\u0663", "\ud800\udc00\ud800\udc28\ud801\udc00", "\ud800\udbff\udc00\udfff", "\u0000\t\n\r\u001f\u007f\u0085\u2028"]
+  // The same word in capitals, in lower case, letter by letter in either, or as typed; a
+  // decoy opening with a query word's first letters; and noise from every script class.
+  const cased = (word) => {
+    if (rnd() < 0.2) return word.toUpperCase()
+    if (rnd() < 0.2) return word.toLowerCase()
+    return rnd() < 0.3 ? [...word].map((one) => rnd() < 0.5 ? one.toUpperCase() : one).join("") : word
+  }
+  const piece = () => {
+    const roll = rnd()
+    if (roll < 0.45) return cased(pick(words_))
+    if (roll < 0.55) return cased(pick(words_).slice(0, 2)) + pick(["q", "zz", "x9", "é"])
+    if (roll < 0.58) return "q".repeat(1018 + Math.floor(rnd() * 12))
+    return Array.from({ length: 1 + Math.floor(rnd() * 6) }, () => pick([...pick(noise)])).join("")
+  }
+  const echoesOf = (text) => {
+    const echoes = []
+    for (let at = 0; at + 2 < text.length && rnd() < 0.6;) { const end = at + 1 + Math.floor(rnd() * 30); echoes.push([at, end]); at = end + Math.floor(rnd() * 80) }
+    return echoes
+  }
+  for (let round = 0; round < 300; round++) {
+    const query = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => rnd() < 0.2 ? `"${pick(words_)} ${pick(words_)}"` : cased(pick(words_))).join(" ")
+    const documents = Array.from({ length: 1 + Math.floor(rnd() * 3) }, (_, at) => {
+      let text = Array.from({ length: Math.floor(rnd() * (round % 3 ? 60 : 900)) }, piece).join(rnd() < 0.2 ? "" : " ")
+      // A pair, a lone unit or a letter astride the first page bound.
+      for (const bound of [5_999, 6_000]) if (rnd() < 0.25 && text.length > bound + 2) text = text.slice(0, bound) + pick(["\ud840\udc00", "\ud800", "\udc00", "x"]) + text.slice(bound)
+      return { id: `E${at + 1}`, text, echoes: echoesOf(text) }
+    })
+    const facts = scanFacts(query, documents)
+    const read = new Map(facts.corpus.map((item) => [`${item.id}:${item.page}`, item]))
+    const expected = referenceScan(facts.terms, facts.needles, documents)
+    const differs = ([key, item]) => !read.has(key) || pageShape(facts.needles, read.get(key)) !== pageShape(facts.needles, item)
+    const [key, item] = expected.find(differs) ?? []
+    const extra = [...read].find(([key]) => !expected.some(([other]) => other === key))
+    assert.ok(!extra, `round ${round}, query ${JSON.stringify(query)}: page ${extra?.[0]} read, with ${pageShape(facts.needles, extra?.[1])}`)
+    assert.equal(key, undefined, `round ${round}, query ${JSON.stringify(query)}: page ${key} read ${pageShape(facts.needles, read.get(key))}, plain scan ${pageShape(facts.needles, item)}`)
+  }
+})
+
+test("a run in capitals arms as its lower-case twin does, so a page is read the same whatever its case", () => {
+  const upper = "The HTTPServer binds UNIQUE_BOUNDARY_MARKER before SHC and ab"
+  const twin = upper.toLowerCase()
+  const read = (query, text) => { const [hit] = search(query, [{ id: "E1", text }]); return hit && [hit.page, hit.score, hit.identifiers, hit.snippet.toLowerCase()] }
+  for (const query of ["httpserver", "HTTPSERVER", "HttpServer binds", "UNIQUE_BOUNDARY_MARKER shc", "Ab SHC"]) {
+    assert.ok(read(query, twin), `query ${JSON.stringify(query)} hits`)
+    assert.deepEqual(read(query, upper), read(query, twin), `query ${JSON.stringify(query)}`)
+  }
+})
+
+test("a word that opens before a page bound and ends past it is the page's it opens on", () => {
+  const text = "x ".repeat(2_999) + " storage"   // "storage" opens at 5_999 and ends at 6_006
+  const facts = scanFacts("storage", [{ id: "E1", text }])
+  assert.deepEqual([facts.pages, facts.total, facts.corpus.map((item) => [item.page, item.length, [...item.counts]])], [2, 3_000, [[1, 3_000, [["storage", 1]]]]])
+  assert.deepEqual(search("storage", [{ id: "E1", text }]).map((hit) => hit.page), [1])
+  agree("storage", [{ id: "E1", text }])
+})
+
+test("a phrase that opens on one page and completes on the next is held by neither: a fetched page shows what its hit names", () => {
+  const text = "x ".repeat(2_996) + "storage scan limit"   // "storage" opens at 5_992, "scan" at 6_000
+  const { corpus } = scanFacts('"storage scan"', [{ id: "E1", text }, { id: "E2", text: "storage scan limit" }])
+  assert.deepEqual(corpus.map((item) => [item.id, item.page, item.found]), [["E1", 1, undefined], ["E1", 2, undefined], ["E2", 1, [{ index: 0, end: 12 }]]])
+  assert.deepEqual(corpus.map((item) => [item.page, [...item.counts]]), [[1, [["storage", 1]]], [2, [["scan", 1]]], [1, [["storage", 1], ["scan", 1]]]])
+})
+
+test("a phrase is not held across an echo, whether the echo takes a word of it or only the gap between its words", () => {
+  const text = "tail scan limit end", read = (echoes) => scanFacts('"scan limit"', [{ id: "E1", text, echoes }]).corpus.map((item) => item.found)
+  assert.deepEqual(read([]), [[{ index: 5, end: 15 }]], "held where nothing is echoed")
+  assert.deepEqual(read([[6, 12]]), [undefined], "\"limit\" lies in the echo: the phrase never completes")
+  assert.deepEqual(read([[9, 10]]), [undefined], "the gap alone is echoed: both words are taken and the phrase is still not held")
+  agree('"scan limit"', [{ id: "E1", text, echoes: [[6, 12]] }, { id: "E2", text, echoes: [[9, 10]] }])
+})
+
+test("a pointer names the page a word opens on, never one it runs into", () => {
+  // "STRADDLING_NAME" opens at 11_992, on page 2, and ends at 12_007, on page 3; "BOTH_NAME"
+  // stands on the first and the last page; "LAST_NAME" runs to the text's end, 7 units short of a fourth page.
+  const corpus = [{ id: "E1", text: "BOTH_NAME " + "x ".repeat(2_995) + "x ".repeat(2_996) + "STRADDLING_NAME " + "x ".repeat(2_990) + "BOTH_NAME LAST_NAME" }]
+  const query = "BOTH_NAME STRADDLING_NAME LAST_NAME NOWHERE_NAME"
+  const byPage = (asked) => [1, 2, 3].map((page) => search(asked, corpus, MAX_SEARCH_HITS, "full").find((hit) => hit.page === page))
+  const [first, second, third] = byPage(query)
+  assert.deepEqual([first, second, third].map((hit) => hit.identifiers), [["BOTH_NAME"], ["STRADDLING_NAME"], ["BOTH_NAME", "LAST_NAME"]])
+  const shown = (page) => ({ id: "E1", page, score: 1, snippet: "" })
+  const read = (asked, hits, ranked) => { const found = pointers(asked, corpus, "full", hits, ranked); return { places: found.places.map((place) => [place.identifiers, place.target]), absent: found.absent } }
+  // Page 3 ranks first, but holds neither word that runs into it; page 2 is shown, so the
+  // first page's identifier is placed by its own scan, from the text's start.
+  assert.deepEqual(read(query, [shown(1)], [third, second, first]), { places: [[["STRADDLING_NAME"], "E1 page 2"], [["LAST_NAME"], "E1 page 3"]], absent: ["NOWHERE_NAME"] })
+  assert.deepEqual(read(query, [shown(3)], [third, second, first]), { places: [[["STRADDLING_NAME"], "E1 page 2"]], absent: ["NOWHERE_NAME"] })
+  const [one, two] = byPage("BOTH_NAME STRADDLING_NAME")
+  assert.deepEqual(read("BOTH_NAME STRADDLING_NAME", [shown(2)], [one, two]), { places: [[["BOTH_NAME"], "E1 page 1"]], absent: [] })
+})
+
+test("an astral run longer than one regex match stays one word", () => {
+  const text = "\u{1d400}".repeat(1_100)   // one run of 1_100 letters, 2_200 units
+  assert.deepEqual(words(text), [{ text: "a".repeat(1_100), index: 0, end: 2_200 }])
+  const facts = scanFacts(text, [{ id: "E1", text }])
+  assert.deepEqual([facts.pages, facts.total, facts.corpus.map((item) => [item.page, item.length, [...item.counts].map(([term, count]) => [term.length, count])])], [1, 1, [[1, 1, [[1_100, 1]]]]])
+})
+
+test("a page's scan reads a word whole across its window's edge: an astral run, a lone surrogate or a pair astride the edge", () => {
+  const bold = "\u{1d400}", edge = "x ".repeat(2_999) + " "   // 5_999 units: the next word opens one unit before the page bound
+  // 1_024 characters, the most one identifier holds; it opens at 5_998, on page 1, and ends at
+  // 8_045: past the edge of page 1's window at 7_024, so the window doubles to read it whole.
+  const astral = bold.repeat(1_023) + "7"
+  const documents = [
+    { id: "P1", text: "HEAD_NAME " + "x ".repeat(2_994) + astral },
+    { id: "Q1", text: edge + "z".repeat(1_025) + "\ud800" + "AFTER_LONE" },   // a lone surrogate at 7_024, the first unit past the edge
+    // A letter astride the edge at 7_023; a lone surrogate on page 3's bound at 12_000; an
+    // emoji astride page 3's window edge at 19_023; the last word runs to the text's end.
+    { id: "R1", text: edge + "y".repeat(1_024) + bold + " EDGE_NAME " + "x ".repeat(2_482) + "\ud800BOUND_LONE " + "x ".repeat(2_993) + " " + "w".repeat(1_024) + "\u{1f600}" + "EMOJI_NAME LAST_NAME" },
+  ]
+  const shown = (id, ...pages) => pages.map((page) => ({ id, page, score: 1, snippet: "" }))
+  const read = (query, hits) => { const found = pointers(query, documents, "full", hits); return [found.places.map((place) => [place.identifiers, place.target]), found.absent] }
+  // Shown page 2 of P1 holds nothing: the run it runs into is read from its pair's start and dropped by offset.
+  assert.deepEqual(read("HEAD_NAME " + astral, shown("P1", 2)), [[[["HEAD_NAME", astral], "P1 page 1"]], []])
+  assert.deepEqual(read("AFTER_LONE", shown("Q1", 1)), [[[["AFTER_LONE"], "Q1 page 2"]], []])
+  assert.deepEqual(read("EDGE_NAME BOUND_LONE EMOJI_NAME LAST_NAME", shown("R1", 1, 3)), [[[["EDGE_NAME"], "R1 page 2"], [["EMOJI_NAME", "LAST_NAME"], "R1 page 4"]], []])
 })
 
 test("snippets cut on word boundaries and never open or close on a word fragment", () => {

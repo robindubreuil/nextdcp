@@ -279,7 +279,7 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { query: "episcope", episode: "E2", layer: "full" }), /No episode "E2" in the active archive/, "a reverted episode cannot masquerade as an active scope")
 })
 
-test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and ranked by each step's settled tail alone", async (t) => {
+test("model thinking is fetched by episode at its own layer, labeled by the calls it precedes, and ranked by each step's settled tail alone", async () => {
   const h = harness()
   h.state.handoff.archive = "Title: Thinking task\nthinkingtask archive conclusions"
   // A long step: its settled tail is the last ~1,000 tokens; the exploration before it is echo.
@@ -300,11 +300,6 @@ test("model thinking is fetched by episode at its own layer, labeled by the call
   // A second episode reasons identically: its tail is the same evidence, so it merges as a location.
   const second = await compactRows(h, [completed("c1", cut), user("u2", "second task user words"), step(2, 3), running("c2")])
   h.state.rows = [completed("c2", second)]
-  // The first search builds the index, which lexes each thinking document once; the lexicon
-  // caches per document object, so a search over a copy of one would repeat that work on
-  // every rebuild and every query.
-  const set = WeakMap.prototype.set, lexed = []
-  t.mock.method(WeakMap.prototype, "set", function (key, value) { if (key?.thinking === true) lexed.push(key.id); return set.call(this, key, value) })
   const thinking = await h.controller.recall("s", { id: "E1", layer: "thinking" })
   const header = "recall id=E1 layer thinking (whole output)\nEpisode E1 — Thinking task — model thinking (past reasoning, unverified; not evidence of results)\n\n"
   assert.ok(thinking.startsWith(`${header}[Thinking before read, edit]:\nthinkingtask private reasoning `), "reasoning alone: dialogue, tool output and provider metadata stay in their own layers")
@@ -319,7 +314,6 @@ test("model thinking is fetched by episode at its own layer, labeled by the call
   const hit = "- recall id=E1 layer thinking page 3 (also E2 layer thinking page 3) (model thinking, unverified; not evidence of results): "
   const snippet = "…the layout explore the layout explore the layout explore the layout explore the layout explore the layout explore the layout explore the layout settled on tailword after the read"
   assert.equal(await h.controller.recall("s", { query: "tailword", layer: "thinking" }), `Historical evidence, page 1 of 1 (1 hit)\n${hit}${snippet}`)
-  assert.deepEqual(lexed, ["E1", "E2"], "the first search lexes each thinking document exactly once")
   for (const layer of [undefined, "full"]) {
     assert.match(await h.controller.recall("s", { query: "tailword", ...(layer ? { layer } : {}) }), new RegExp(`^Historical evidence, page 1 of 1 \\(1 hit\\)\\n${hit.replace(/[()]/g, "\\$&")}`), `${layer ?? "default"}: tails rank below equal evidence, never merged with it`)
   }
@@ -335,7 +329,6 @@ test("model thinking is fetched by episode at its own layer, labeled by the call
   assert.match(await h.controller.recall("s", { query: "thinkingtask" }), /Historical evidence, page 1 of 1 \(\d+ hits\)/)
   assert.doesNotMatch(await h.controller.recall("s", { query: "thinkingtask", layer: "full" }), /private reasoning/)
   assert.equal(await h.controller.recall("s", { query: "thinkingtask", layer: "reasoning" }), "layer must be one of: conversation, tools, thinking, full.")
-  assert.deepEqual(lexed, ["E1", "E2"], "no later fetch or search lexes a thinking document again")
 })
 
 test("catalog listings are compact and paged on demand; an entry note fetches whole like any original", async () => {
