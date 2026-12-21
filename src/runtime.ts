@@ -10,7 +10,7 @@ import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
 import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
-import { createStore, createProjectStore, exclusive, rowCalls, type GraduatedNote, type GateStats, type SessionOwner } from "./store.ts"
+import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type WriteJournal } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
 import { createModels } from "./models.ts"
@@ -26,7 +26,10 @@ type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>
 type Store = ReturnType<typeof createStore>
 type RecallInput = { readonly id?: string; readonly query?: string; readonly episode?: string; readonly layer?: Layer; readonly page?: number }
-type Transcript = { readonly text: string; readonly files: readonly RecallFile[]; readonly echoes: readonly (readonly [number, number])[]; readonly size: number }
+/** When a render was taken: under which of the session's write journals (the store drops
+ *  one with its session) and at what absolute write position. */
+type Rendered = { readonly journal: WriteJournal; readonly at: number }
+type Transcript = { readonly text: string; readonly files: readonly RecallFile[]; readonly echoes: readonly (readonly [number, number])[]; readonly size: number; readonly rendered: Rendered }
 type Round = { busy: number; idle?: number }
 type Deferral = Round & { approved: boolean }
 type Gate = Round & { checkpoint: string | null; growth: number }
@@ -170,6 +173,25 @@ const nativeRow = (row: Row | undefined) => {
 }
 /** Equal provenance: the same episode ids in the same order, or both absent. */
 const sameIDs = (a?: readonly string[], b?: readonly string[]) => a === b || (!!a && !!b && a.length === b.length && b.every((id, at) => a[at] === id))
+/** A search document with the stamp of the archive it rendered: absent on notes and
+ *  call originals, which a row or call write cannot change. */
+type BuiltDocument = SearchDocument & { readonly rendered?: Rendered }
+/** Whether a render still shows the session's archive: it was taken under the current
+ *  write journal and no write that can change it has landed since. `rows` are the rows a
+ *  dialogue or thinking render reads; those never resolve a call, so only a row of their
+ *  own outdates them. Without `rows` (a tools or full render) any row or call write does.
+ *  A strip changes nothing a corpus renders. Entries before `base` are folded away, so a
+ *  stamp that old cannot be checked and counts as stale. */
+const currentRender = (sessionID: string, rendered: Rendered | undefined, rows?: ReadonlySet<string>): boolean => {
+  if (rendered === undefined) return false
+  const journal = writeJournal(sessionID)
+  if (rendered.journal !== journal || rendered.at < journal.base) return false
+  for (let at = rendered.at - journal.base; at < journal.ids.length; at++) {
+    const mark = journal.ids[at]
+    if (rows ? mark[0] === "r" && rows.has(mark.slice(2)) : mark[0] !== "s") return false
+  }
+  return true
+}
 const GUARD_TIMEOUT = 3 * 60_000
 const TRANSCRIPT_CACHE_CHARS = 8_000_000
 /** Eviction removes whole corpora, so the budget must hold the largest real one
@@ -224,19 +246,22 @@ export function createController(context: Plugin.Context) {
   let sweepTail: Promise<void> = Promise.resolve()
   const transcripts = new Map<string, Transcript>()
   let transcriptChars = 0
-  // Search documents are immutable per id: a row and its calls never change what they say
-  // (a legacy row only loses an output copy its calls hold identically), and an episode keeps
-  // its transcript once its checkpoint exists. What follows the archive
-  // is the searchable set — the active chain and each original's episode membership —
-  // so the corpus is cached per session under the checkpoint and the session's archive
-  // serial. A mutation outdates an entry instead of dropping it: the next build carries
-  // its documents over by id and renders only what is new, so a cut costs one episode
-  // rather than the whole archive. Queries that arrive during a build share it. The
-  // cache is LRU-evicted under its own ceiling, one whole corpus at a time.
-  type IndexEntry = { checkpoint: string | null; seen: number; documents: SearchDocument[]; chars: number }
+  // A search document is final for its id until a write names that id, and an episode keeps
+  // its row list once its checkpoint exists. What follows the archive is the searchable set:
+  // the active chain and each original's episode membership. So the corpus is cached per
+  // session under the checkpoint, the session's archive serial and the write journal
+  // position its facts were read at. A mutation outdates an entry instead of dropping it:
+  // the next build applies the writes journaled since that position (a full scan only when
+  // no position survives) and carries the documents over by id, rendering again only what a
+  // write can have changed, so a cut costs its own rows rather than the whole archive.
+  // `memo` holds what membership needs per row, so that step reads nothing again. Queries
+  // that arrive during a build share it. The cache is LRU-evicted under its own ceiling,
+  // one whole corpus at a time.
+  type Memo = { readonly calls: readonly string[]; readonly original: boolean }
+  type IndexEntry = { journal: WriteJournal; consumed: number; checkpoint: string | null; seen: number; documents: BuiltDocument[]; chars: number; memo: Map<string, Memo>; calls: string[] }
   const indexes = new Map<string, IndexEntry>()
   let indexChars = 0
-  const inflight = new Map<string, { checkpoint: string | null; seen: number; promise: Promise<SearchDocument[]> }>()
+  const inflight = new Map<string, { journal: WriteJournal; checkpoint: string | null; seen: number; end: number; promise: Promise<SearchDocument[]> }>()
   const dropIndex = (sessionID: string) => {
     const cached = indexes.get(sessionID)
     if (cached === undefined) return
@@ -1402,23 +1427,26 @@ export function createController(context: Plugin.Context) {
     const held = new Set(kept)
     return [...kept, ...rowIDs.filter((id) => !held.has(id))]
   }
-  // Episode transcripts are immutable once their checkpoint exists, so searches can reuse them.
-  // A caller that has read the whole archive passes its rows by id and saves a read per row.
-  const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", calls?: ReadonlyMap<string, ArchivedCall>, rows?: ReadonlyMap<string, string>) => {
+  // Episode transcripts are reused while no write can have changed them. A caller that has
+  // read the whole archive passes its rows by id and saves a read per row; `since` is then
+  // the write position those rows were read at or after, and the render is stamped there —
+  // the earliest read it rests on — so a write that lands later outdates it whatever fed it.
+  const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", calls?: ReadonlyMap<string, ArchivedCall>, rows?: ReadonlyMap<string, string>, since?: Rendered) => {
+    const journal = since?.journal ?? writeJournal(sessionID), stamp: Rendered = since ?? { journal, at: journal.base + journal.ids.length }
+    const episode = episodeRows(id, catalog), own = layer === "conversation" || layer === "thinking" ? new Set(episode.rowIDs) : undefined
     const key = `${keyFor(sessionID, id)}\0${layer}`, cached = transcripts.get(key)
-    if (cached !== undefined) {
+    if (cached !== undefined && currentRender(sessionID, cached.rendered, own)) {
       transcripts.delete(key)
       transcripts.set(key, cached)
       return cached
     }
-    const episode = episodeRows(id, catalog)
     const read = (rowID: string) => rows?.get(rowID) ?? store.getRow(rowID)
     const texts = await Promise.all(episode.rowIDs.map(read)), rendered = texts.map((text, at) => ({ id: episode.rowIDs[at], text }))
     // Thinking is reasoning alone: no call original is needed to render it.
     const originals = calls ?? (layer === "conversation" || layer === "thinking" ? new Map<string, ArchivedCall>() : await callsForRows(store, rendered))
     const files: RecallFile[] = [], echoes: [number, number][] = []
     const text = formatTranscript(id, rendered, { layer, gap: episode.gap, title: episodeNote(catalog.get(id)?.summary ?? "").title, files, echoes, call: (callID) => originals.get(callID) })
-    const result = { text, files, echoes, size: text.length + files.reduce((sum, item) => sum + item.file.uri.length, 0) }
+    const result = { text, files, echoes, size: text.length + files.reduce((sum, item) => sum + item.file.uri.length, 0), rendered: stamp }
     if (result.size > TRANSCRIPT_CACHE_CHARS) return result
     transcripts.set(key, result)
     transcriptChars += result.size
@@ -1533,79 +1561,145 @@ export function createController(context: Plugin.Context) {
       // reasoning in its thinking home, tool output in its call original, shell output in its
       // row; summaries surface only as labeled pointer hits. Every search page therefore lands
       // on fetchable text.
-      const cached = indexes.get(sessionID)
-      if (cached !== undefined) { // refresh the LRU position, as transcripts do
-        indexes.delete(sessionID)
-        indexes.set(sessionID, cached)
-      }
       const seen = state(sessionID).archive ?? 0
-      // A build of the same checkpoint and serial saw what this query sees: share it.
-      const building = inflight.get(sessionID)
-      let documents = cached !== undefined && cached.checkpoint === checkpoint && cached.seen === seen ? cached.documents
-        : building?.checkpoint === checkpoint && building.seen === seen ? await building.promise : undefined
-      if (documents === undefined) {
-        const build = (async (): Promise<SearchDocument[]> => {
+      // The corpus under `since`: the carry's facts plus the writes journaled since the carry
+      // consumed them, or a full scan when no carry survives (a first build, another journal,
+      // a position folded away). A delta read is not caught: the build fails, nothing is
+      // consumed and the carry is dropped, so the next query scans in full — which skips a bad
+      // record with a report rather than failing on it again.
+      const build = async (carry: IndexEntry | undefined, since: Rendered) => {
+        const delta = carry ? since.journal.ids.slice(carry.consumed - since.journal.base) : []
+        const memo = new Map<string, Memo>(carry?.memo ?? []), calls = [...carry?.calls ?? []], listed = new Set(calls)
+        const byID = new Map<string, ArchivedCall>(), rowsByID = new Map<string, string>()
+        // What membership needs of one row: the calls it names, and whether it is an original's
+        // home (shell output or injected content). A user row with neither joins no corpus.
+        const remember = (id: string, text: string) => {
+          rowsByID.set(id, text)
+          try {
+            const value = JSON.parse(text) as Row, named = rowCalls(value).map((call) => call.id)
+            const original = value.type === "shell" || value.type === "user" || value.type === "skill"
+            if (named.length || original) memo.set(id, { calls: named, original }); else memo.delete(id)
+          } catch { memo.delete(id) /* unreadable row */ }
+        }
+        if (!carry) {
           const facts = await readFacts()
-          const built: SearchDocument[] = []
-          // An outdated entry's documents are final for their ids: reuse one wherever its
-          // episode membership did not move, and render only the rest.
-          const prior = new Map<string, SearchDocument>()
-          for (const document of cached?.documents ?? []) prior.set(`${document.id}\0${document.thinking ? "thinking" : "text"}`, document)
-          const rowsByID = new Map(facts.rows.map((row) => [row.id, row.text]))
-          const rowEpisodes = new Map<string, string[]>(), callEpisodes = new Map<string, string[]>(), originals: { id: string; text: string }[] = []
-          for (const episode of memory.catalog.values()) for (const id of episode.rowIDs) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
-          // A staged cut archives its kept tail at the cut, but the tail opens the next
-          // episode, which does not exist until that cut: it is no reverted branch meanwhile.
-          const kept = new Set(checkpoint ? (await keptIDs(store, checkpoint).catch(() => ({ ids: [] as readonly string[] }))).ids : [])
-          const keptCalls = new Set<string>()
-          for (const row of facts.rows) {
-            try {
-              // Shell output and injected content (skill and attachment text) home in their row
-              // originals; a user row with neither renders empty and joins no corpus.
-              const value = JSON.parse(row.text) as Row, episodes = rowEpisodes.get(row.id)
-              for (const call of rowCalls(value)) if (episodes) callEpisodes.set(call.id, [...new Set([...(callEpisodes.get(call.id) ?? []), ...episodes])])
-              if (kept.has(row.id)) for (const call of rowCalls(value)) keptCalls.add(call.id)
-              if (value.type === "shell" || value.type === "user" || value.type === "skill") originals.push(row)
-            } catch { /* unreadable row */ }
-          }
-          for (const episode of memory.catalog.values()) {
-            const old = prior.get(`${episode.id}\0text`)
-            if (old?.layer === "conversation" && sameIDs(old.episodes, [episode.id])) built.push(old)
-            else {
-              const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", facts.byID, rowsByID)
-              built.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id] })
+          for (const call of facts.calls) { byID.set(call.id, call); calls.push(call.id); listed.add(call.id) }
+          for (const row of facts.rows) remember(row.id, row.text)
+        } else {
+          const unique = [...new Set(delta.filter((mark) => mark[0] !== "s"))], facts = new Map<string, string | ArchivedCall | undefined>()
+          for (let at = 0; at < unique.length; at += 500) await Promise.all(unique.slice(at, at + 500).map(async (mark) => {
+            const id = mark.slice(2)
+            facts.set(mark, mark[0] === "r" ? await store.getRow(id) : await store.getCall(id))
+          }))
+          // In write order, as the archive now stands: a row or call the archive no longer
+          // holds (never through the store; a hand edit) leaves the corpus with its document.
+          for (const mark of delta) {
+            const id = mark.slice(2)
+            if (mark[0] === "r") { const text = facts.get(mark) as string | undefined; if (text === undefined) memo.delete(id); else remember(id, text) }
+            else if (mark[0] === "c") {
+              const call = facts.get(mark) as ArchivedCall | undefined
+              if (call === undefined) listed.delete(id)
+              else { byID.set(id, call); if (!listed.has(id)) { listed.add(id); calls.push(id) } }
             }
-            // Thinking is its own home, ranked by each step's settled tail: the same bytes the
-            // thinking layer fetches, so a hit's page is the page the fetch returns.
-            const oldThinking = prior.get(`${episode.id}\0thinking`)
-            if (oldThinking?.thinking && sameIDs(oldThinking.episodes, [episode.id])) built.push(oldThinking)
-            else {
-              const thinking = thinkingDocument(episode.id, await transcript(sessionID, store, episode.id, memory.catalog, "thinking", facts.byID, rowsByID), [episode.id])
-              if (thinking) built.push(thinking)
-            }
-            const { title, body } = episodeNote(episode.summary)
-            // The latest note already rides with the summary: a hit on it would only point back at context in view.
-            if ((title || body) && episode.id !== memory.through) built.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
-              text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
-                ...(episode.start === undefined ? {} : { start: episode.start }), ...(episode.end === undefined ? {} : { end: episode.end }) }) })
           }
-          for (const call of facts.calls) {
-            const outsideChain = !callEpisodes.has(call.id) && !keptCalls.has(call.id), episodes = callEpisodes.get(call.id), old = prior.get(`${call.id}\0text`)
-            if (old && old.outsideChain === outsideChain && sameIDs(old.episodes, episodes)) { built.push(old); continue }
+        }
+        const built: BuiltDocument[] = []
+        // An outdated entry's documents are final for their ids wherever no write has reached
+        // them since: reuse one there, and render only the rest.
+        const prior = new Map<string, BuiltDocument>()
+        for (const document of carry?.documents ?? []) prior.set(`${document.id}\0${document.thinking ? "thinking" : "text"}`, document)
+        const rowEpisodes = new Map<string, string[]>(), callEpisodes = new Map<string, string[]>(), keptCalls = new Set<string>()
+        for (const episode of memory.catalog.values()) for (const id of episode.rowIDs) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
+        // A staged cut archives its kept tail at the cut, but the tail opens the next
+        // episode, which does not exist until that cut: it is no reverted branch meanwhile.
+        const kept = new Set(checkpoint ? (await keptIDs(store, checkpoint).catch(() => ({ ids: [] as readonly string[] }))).ids : [])
+        for (const [id, entry] of memo) {
+          const episodes = rowEpisodes.get(id)
+          for (const call of entry.calls) {
+            if (episodes) callEpisodes.set(call, [...new Set([...(callEpisodes.get(call) ?? []), ...episodes])])
+            if (kept.has(id)) keptCalls.add(call)
+          }
+        }
+        for (const episode of memory.catalog.values()) {
+          const rowSet = new Set(episode.rowIDs), old = prior.get(`${episode.id}\0text`)
+          if (old?.layer === "conversation" && currentRender(sessionID, old.rendered, rowSet)) built.push(old)
+          else {
+            const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", byID, rowsByID, since)
+            built.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id], rendered: full.rendered })
+          }
+          // Thinking is its own home, ranked by each step's settled tail: the same bytes the
+          // thinking layer fetches, so a hit's page is the page the fetch returns.
+          const oldThinking = prior.get(`${episode.id}\0thinking`)
+          if (oldThinking && currentRender(sessionID, oldThinking.rendered, rowSet)) built.push(oldThinking)
+          else {
+            const thought = await transcript(sessionID, store, episode.id, memory.catalog, "thinking", byID, rowsByID, since)
+            const thinking = thinkingDocument(episode.id, thought, [episode.id])
+            if (thinking) built.push({ ...thinking, rendered: thought.rendered })
+          }
+          const { title, body } = episodeNote(episode.summary)
+          // The latest note already rides with the summary: a hit on it would only point back at context in view.
+          if ((title || body) && episode.id !== memory.through) built.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
+            text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
+              ...(episode.start === undefined ? {} : { start: episode.start }), ...(episode.end === undefined ? {} : { end: episode.end }) }) })
+        }
+        // A call is write-once and a row original's text does not depend on its labels, so a
+        // document read again nowhere is carried over with the labels recomputed above.
+        for (const id of calls) {
+          if (!listed.has(id)) continue
+          const outsideChain = !callEpisodes.has(id) && !keptCalls.has(id), episodes = callEpisodes.get(id), old = prior.get(`${id}\0text`), call = byID.get(id)
+          if (call) {
             const callEchoes: [number, number][] = []
-            built.push({ id: call.id, text: formatCall(call, [], callEchoes), layer: "tools", outsideChain, episodes, ...(callEchoes.length ? { echoes: callEchoes } : {}) })
-          }
-          for (const row of originals) {
-            const outsideChain = !rowEpisodes.has(row.id) && !kept.has(row.id), episodes = rowEpisodes.get(row.id), old = prior.get(`${row.id}\0text`)
-            if (old && old.outsideChain === outsideChain && sameIDs(old.episodes, episodes)) { built.push(old); continue }
-            const text = formatRow(row.text, (callID) => facts.byID.get(callID))
-            if (text) built.push({ id: row.id, text, layer: "tools", outsideChain, episodes })
-          }
-          return built
-        })()
-        inflight.set(sessionID, { checkpoint, seen, promise: build })
-        try { documents = await build } finally { if (inflight.get(sessionID)?.promise === build) inflight.delete(sessionID) }
-        keepIndex(sessionID, { checkpoint, seen, documents, chars: documents.reduce((sum, document) => sum + document.text.length, 0) })
+            built.push({ id, text: formatCall(call, [], callEchoes), layer: "tools", outsideChain, episodes, ...(callEchoes.length ? { echoes: callEchoes } : {}) })
+          } else if (old) built.push({ ...old, outsideChain, episodes })
+        }
+        for (const [id, entry] of memo) {
+          if (!entry.original) continue
+          const outsideChain = !rowEpisodes.has(id) && !kept.has(id), episodes = rowEpisodes.get(id), old = prior.get(`${id}\0text`), text = rowsByID.get(id)
+          // Without a document and without the row at hand this is a user row that renders
+          // empty: it joins no corpus.
+          if (text !== undefined) {
+            const body = formatRow(text, (callID) => byID.get(callID))
+            if (body) built.push({ id, text: body, layer: "tools", outsideChain, episodes })
+          } else if (old) built.push({ ...old, outsideChain, episodes })
+        }
+        return { documents: built, memo, calls }
+      }
+      let documents: readonly SearchDocument[]
+      for (;;) {
+        const cached = indexes.get(sessionID)
+        if (cached !== undefined) { // refresh the LRU position, as transcripts do
+          indexes.delete(sessionID)
+          indexes.set(sessionID, cached)
+        }
+        const journal = writeJournal(sessionID), end = journal.base + journal.ids.length, building = inflight.get(sessionID)
+        // A corpus of this checkpoint and serial that has applied every write so far is the answer.
+        if (cached !== undefined && cached.journal === journal && cached.consumed === end && cached.checkpoint === checkpoint && cached.seen === seen) { documents = cached.documents; break }
+        // A build of the same checkpoint, serial and writes sees what this query sees: share it.
+        if (building !== undefined) {
+          if (building.journal === journal && building.checkpoint === checkpoint && building.seen === seen && building.end === end) { documents = await building.promise; break }
+          // Another cut's build, or older writes: once it lands, apply what changed since.
+          await building.promise.catch(() => {})
+          continue
+        }
+        // The entry the build carries over from: one read under this journal, at a position
+        // the journal still holds.
+        const carry = cached !== undefined && cached.journal === journal && journal.base <= cached.consumed ? cached : undefined
+        const since: Rendered = { journal, at: end }
+        // The commit is the promise's own, so every awaiter resumes on the committed entry;
+        // a session deleted or disposed meanwhile keeps nothing.
+        const run = async () => {
+          try {
+            const result = await build(carry, since)
+            if (!lifecycle.signal(sessionID).aborted) keepIndex(sessionID, { journal, consumed: end, checkpoint, seen, documents: result.documents,
+              chars: result.documents.reduce((sum, document) => sum + document.text.length, 0), memo: result.memo, calls: result.calls })
+            return result.documents
+          } catch (error) { dropIndex(sessionID); throw error }
+          finally { if (inflight.get(sessionID) === flight) inflight.delete(sessionID) }
+        }
+        const flight = { journal, checkpoint, seen, end, promise: run() }
+        inflight.set(sessionID, flight)
+        documents = await flight.promise
+        break
       }
       // the full layer the note itself is the fetchable original. The cached documents
       // array is never mutated — the corpus is per-call.
@@ -1938,7 +2032,7 @@ export function createController(context: Plugin.Context) {
       await Promise.allSettled([...deletions])
       // A pass in flight aborts with its session; one still queued finds it closed.
       await sweepTail
-      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear(); sweeps.clear()
+      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear(); sweeps.clear(); dropWriteJournals()
     },
   }
 }

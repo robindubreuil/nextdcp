@@ -16,7 +16,7 @@ import { memoryRpc } from "../src/memory-rpc.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { createController, install } from "../src/runtime.ts"
 import { BUILD, carriedNote } from "../src/memory.ts"
-import { createProjectStore, createStore, rowCalls } from "../src/store.ts"
+import { createProjectStore, createStore, dropWriteJournal, rowCalls } from "../src/store.ts"
 import { ALSO_SHOWN } from "../src/recall.ts"
 
 // Node's dependency-free tests replace only Plugin.define, whose v2.3.2 implementation
@@ -669,7 +669,7 @@ test("corrupt calls do not poison exact, prefix, episode, query or graduated-not
   }
 })
 
-test("the search corpus is cached per checkpoint: warm queries rescan nothing, a new cut rebuilds it from the archive", async () => {
+test("the search corpus is cached per checkpoint: warm queries rescan nothing, and a new cut applies its journal delta without rescanning", async () => {
   const h = harness()
   let scans = 0
   const scan = h.storage.scan.bind(h.storage)
@@ -683,23 +683,146 @@ test("the search corpus is cached per checkpoint: warm queries rescan nothing, a
   assert.equal(scans, cold, "a warm query at the same checkpoint rescans nothing")
   const second = await compactRows(h, [completed("c1", first), user("u2", "secondcacheneedle wording"), running("c2")])
   h.state.rows = [completed("c1", first), user("u2", "secondcacheneedle wording"), completed("c2", second)]
-  assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/, "the rebuilt corpus sees the new episode")
-  assert.ok(scans > cold, "a new checkpoint invalidates the cache and rebuilds the corpus")
+  assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/, "the refreshed corpus sees the new episode")
+  assert.equal(scans, cold, "a new cut applies its journal delta without rescanning")
 })
 
-test("a cut carries the earlier episodes' documents over instead of rendering them again", async () => {
+test("a cut's corpus refresh reads only the rows and calls the cut journaled", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "deltaneedle wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "deltaneedle" }), /recall id=E1 page 1/)
+  const second = await compactRows(h, [completed("c1", first), user("u2", "secondcacheneedle wording"), running("c2")])
+  h.state.rows = [completed("c1", first), user("u2", "secondcacheneedle wording"), completed("c2", second)]
+  h.storage.reads.length = 0
+  assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/)
+  const originals = h.storage.reads.filter((key) => key.startsWith("sessions/s/rows/") || key.startsWith("sessions/s/calls/"))
+  assert.ok(!originals.includes("sessions/s/rows/u1"), "the earlier episode's rows are not read again")
+  // c1 is the summary row the cut closes under: the cut archives it beside u2.
+  assert.deepEqual(originals, ["sessions/s/rows/c1", "sessions/s/rows/u2"], "only the rows the cut journaled are read, once each")
+})
+
+test("a cut carries the earlier episodes' documents over, and a journaled rewrite re-renders the rows it names", async () => {
   const h = harness(), big = "x ".repeat(4_250_000) // over TRANSCRIPT_CACHE_CHARS: the transcript cache cannot hide a re-render
   const planning = (text) => ({ id: "a1", type: "assistant", content: [{ type: "reasoning", text }] })
   const first = await compactRows(h, [user("u1", `${big} firstcacheneedle`), planning("planning firstcacheneedle"), running("c1")])
   h.state.rows = [completed("c1", first), user("live", "x")]
   assert.match(await h.controller.recall("s", { query: "firstcacheneedle" }), /recall id=E1 page 1/)
-  // Archived rows are immutable, so this rewrite only marks episode 1's rows: a document
-  // rendered again after the cut would carry the marker where the needle was.
+  // A rewrite of archived rows is journaled: episode 1's documents render again and carry
+  // the marker where the needle was.
   await h.store.archiveRows([user("u1", `${big} rewrittenmarker`), planning("planning rewrittenmarker")])
   const second = await compactRows(h, [completed("c1", first), user("u2", "secondcacheneedle wording"), running("c2")])
   h.state.rows = [completed("c1", first), user("u2", "secondcacheneedle wording"), completed("c2", second)]
-  assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/, "the rebuilt corpus sees the new episode")
-  assert.match(await h.controller.recall("s", { query: "firstcacheneedle" }), /recall id=E1 page 1/, "episode 1's documents are carried over, not rendered again")
+  assert.match(await h.controller.recall("s", { query: "secondcacheneedle" }), /recall id=E2 page 1/, "the refreshed corpus sees the new episode")
+  assert.match(await h.controller.recall("s", { query: "rewrittenmarker" }), /recall id=E1/, "a journaled rewrite re-renders episode 1")
+  assert.match(await h.controller.recall("s", { query: "firstcacheneedle" }), /No matching snippets/, "the needle the rewrite replaced is gone")
+})
+
+test("a failed corpus build strands nothing: the next query rebuilds", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "strandedneedle wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  const scan = h.storage.scan.bind(h.storage)
+  let fail = true
+  h.storage.scan = async (options) => { if (fail) { fail = false; throw new Error("storage is down") } return scan(options) }
+  assert.match(await h.controller.recall("s", { query: "strandedneedle" }), /Recall unavailable: storage is down/)
+  assert.match(await h.controller.recall("s", { query: "strandedneedle" }), /recall id=E1 page 1/)
+})
+
+test("a failed delta read costs one full scan instead of failing the checkpoint's queries", async () => {
+  const h = harness()
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  const first = await compactRows(h, [user("u1", "firststranded wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "firststranded" }), /recall id=E1 page 1/)
+  const cold = scans
+  const second = await compactRows(h, [completed("c1", first), user("u2", "secondstranded wording"), running("c2")])
+  h.state.rows = [completed("c1", first), user("u2", "secondstranded wording"), completed("c2", second)]
+  const get = h.storage.get.bind(h.storage)
+  let fail = true
+  h.storage.get = async (key) => { if (fail && key === "sessions/s/rows/u2") { fail = false; throw new Error("storage is down") } return get(key) }
+  assert.match(await h.controller.recall("s", { query: "secondstranded" }), /Recall unavailable: storage is down/)
+  assert.match(await h.controller.recall("s", { query: "secondstranded" }), /recall id=E2 page 1/)
+  assert.ok(scans > cold, "the carry is dropped, so the next query scans in full")
+})
+
+test("a query that arrives during an incremental build awaits it, then applies the write that landed meanwhile", async () => {
+  const h = harness()
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  const first = await compactRows(h, [user("u1", "straddlefirst wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "straddlefirst" }), /recall id=E1 page 1/)
+  const cold = scans
+  const second = await compactRows(h, [completed("c1", first), user("u2", "straddlesecond wording"), running("c2")])
+  h.state.rows = [completed("c1", first), user("u2", "straddlesecond wording"), completed("c2", second)]
+  const get = h.storage.get.bind(h.storage), gate = deferred(), held = deferred()
+  let once = true
+  h.storage.get = async (key) => {
+    const value = await get(key)
+    if (once && key === "sessions/s/rows/u2") { once = false; held.resolve(); await gate.promise }
+    return value
+  }
+  const one = h.controller.recall("s", { query: "straddlesecond" })
+  await held.promise
+  await h.store.archiveRows([user("u1", "straddlelate wording")])
+  const two = h.controller.recall("s", { query: "straddlelate" })
+  gate.resolve()
+  assert.match(await one, /recall id=E2 page 1/, "the first query answers from the build it started")
+  assert.match(await two, /recall id=E1 page 1/, "the second query sees the write that landed during that build")
+  assert.equal(scans, cold, "a write that lands during a build is applied without a scan")
+})
+
+test("a dropped write journal costs one full scan", async () => {
+  const h = harness()
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  const first = await compactRows(h, [user("u1", "droppedjournal wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "droppedjournal" }), /recall id=E1 page 1/)
+  const cold = scans
+  assert.match(await h.controller.recall("s", { query: "droppedjournal" }), /recall id=E1 page 1/)
+  assert.equal(scans, cold, "warm")
+  dropWriteJournal("s")
+  assert.match(await h.controller.recall("s", { query: "droppedjournal" }), /recall id=E1 page 1/)
+  assert.equal(scans, cold * 2, "a corpus read under a journal that is gone rebuilds in full")
+})
+
+test("a strip re-renders nothing: its journal mark changes no document", async () => {
+  const h = harness()
+  const whole = { id: "a1", type: "assistant", content: [{ type: "tool", id: "call-strip", name: "read", state: { status: "completed", input: {}, content: [{ type: "text", text: "stripoutputneedle" }] } }] }
+  const raw = JSON.stringify(whole)
+  // A row archived whole, as before 0.35, beside the call original that holds its output.
+  assert.equal(await h.store.saveCall(rowCalls(whole)[0]), true)
+  await h.storage.set("sessions/s/rows/a1", raw)
+  assert.match(await h.controller.recall("s", { query: "stripoutputneedle", layer: "tools" }), /recall id=call-strip page 1/)
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  assert.equal(await h.store.compactRow("a1", raw), "stripped")
+  // The strip's own reads (the original it verifies, the row it finds unchanged) precede the mark.
+  h.storage.reads.length = 0
+  assert.match(await h.controller.recall("s", { query: "stripoutputneedle", layer: "tools" }), /recall id=call-strip page 1/)
+  assert.equal(scans, 0, "a strip is applied from its mark alone")
+  assert.ok(!h.storage.reads.some((key) => key.startsWith("sessions/s/rows/") || key.startsWith("sessions/s/calls/")), "nothing is read again for a strip")
+})
+
+test("a row archived after its episode rendered repairs the gap on the next query", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "gapwording"), assistant("a1", "the gapneedle stands here"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  await h.storage.remove("sessions/s/rows/a1")
+  assert.match(await h.controller.recall("s", { id: "E1" }), /\[Unavailable archived row; recall gap\]/, "a row the archive lacks is disclosed")
+  assert.match(await h.controller.recall("s", { query: "gapneedle" }), /No matching snippets/)
+  await h.store.archiveRows([assistant("a1", "the gapneedle stands here")])
+  const repaired = await h.controller.recall("s", { id: "E1" })
+  assert.match(repaired, /gapneedle/)
+  assert.doesNotMatch(repaired, /Unavailable archived row/)
+  assert.match(await h.controller.recall("s", { query: "gapneedle" }), /recall id=E1 page 1/)
 })
 
 test("concurrent cold queries on one session share one rebuild", async () => {
