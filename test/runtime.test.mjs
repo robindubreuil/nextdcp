@@ -3003,8 +3003,8 @@ test("an edit past the memory ceiling is refused with its repair and stages noth
   h.state.rows = [user("u1", "work")]
   const input = { archive: `Title: Large edit\n${"coldnote ".repeat(600)}`, working: { ...h.state.handoff.working, state: [`${"😀".repeat(2_100)}${"verified state ".repeat(3_000)}END`] } }
   const { output } = await publishCheckpoint(h, input)
-  assert.match(output, /^Not admitted: the merged state is ~\d+ tokens, above the 100 ceiling by ~\d+: cut at least ~\d+, more rather than less; heaviest: state ~\d+ \(1 item\), archive note ~\d+, next ~\d+ \(1 step\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it — or send \{\} for compactor generation\. Nothing was truncated or requested\.$/,
-    "the overshoot, then the heaviest three sections by weight — at a twentieth of the ceiling even one step is heavy")
+  assert.match(output, /^Not admitted: the merged state is ~\d+ tokens, above the 100 ceiling by ~\d+: cut at least ~\d+, more rather than less; heaviest: state ~\d+ \(1 item\), archive note ~\d+, next ~\d+ \(1 step\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then no one field covers it: shorten state, archive note and next and send only those — the rest carry from this edit: \{"working":\{"state":\[…\],"next":\[…\]\},"archive":"Title: <name>\\n…"\} — or send \{\} for compactor generation\. Nothing was truncated or requested\.$/,
+    "the overshoot, then the heaviest three sections by weight — at a twentieth of the ceiling even one step is heavy; the overshoot outweighs any one of them, so they are named to shorten together, with no share among them")
   const [, by, cut] = output.match(/ceiling by ~(\d+): cut at least ~(\d+)/)
   assert.equal(cut, by, "the cut asked is the overshoot")
   assert.ok(!output.includes("coldnote") && !output.includes("verified state"), "the refusal names sizes, never the payload")
@@ -4451,12 +4451,16 @@ test("a size refusal over a staged edit leaves the earlier hold whole with its r
   assert.equal((await h.store.getCall("edit-1")).result.value, "Applied by edit-1")
 })
 
-test("an edit refused for its size stays the round's base: the retry sends the changed fields alone and carries its archive", async () => {
+test("an edit refused for its size stays the round's base: the refusal names the one field the retry sends alone, at the size it lands, and the retry carries its archive", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "Ship Issue 2.")]
   const refused = await publishCheckpoint(h, oversized())
-  assert.match(refused.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling by ~\d+: cut at least ~\d+, more rather than less; heaviest: state ~2\d{3} \(1 item\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it — or send \{\} for compactor generation\. Nothing was truncated or requested\.$/,
-    "the refusal names the lever — a field sent shorter or empty — since an omitted field shrinks nothing")
+  const [, by, asked, size, at, now] = refused.output.match(/^Not admitted: the merged state is ~\d+ tokens, above the 2000 ceiling by ~(\d+): cut at least ~(\d+), more rather than less; heaviest: state ~(\d+) \(1 item\); move reference detail \(tables, payloads, geometry\) into a file and keep its path, then send state alone at ~(\d+) tokens or less \(now ~(\d+)\), leaving the other fields out — they carry from this edit: \{"working":\{"state":\[…\]\}\} — or send \{\} for compactor generation\. Nothing was truncated or requested\.$/) ?? []
+  assert.ok(by, `the heaviest field is named for the retry, with its call: ${refused.output}`)
+  assert.equal(asked, by, "the cut asked is the overshoot")
+  assert.equal(now, size, "the field's size as the line above weighed it")
+  assert.equal(Number(at), Math.floor((Number(size) - Number(by) - Math.max(200, Number(by) / 2)) / 10) * 10,
+    "the landing: the field's size, the overshoot and half of it again or 200 — whichever is larger — out, to tens")
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0, "a refusal generates nothing")
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
   assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~\d+ tokens\. Continue with/)
