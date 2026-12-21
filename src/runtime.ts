@@ -18,7 +18,7 @@ import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
-import { captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
+import { AGAIN, captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
 import { freshEvidence, liveBudget, NEAR_SHARE, pause, reminderFor, type Reminder } from "./safeguard.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
@@ -455,11 +455,14 @@ export function createController(context: Plugin.Context) {
   /** A held cut waits for the model's next action. Non-question tool work continues the
    *  round — a pause, so the staged cut applies at its call-time boundary and the new
    *  work rides live beside the summary. A question's ask or a final reply ends the
-   *  round: that boundary belongs to next-prompt scheduling. */
-  const continuesWork = (rows: readonly Row[], boundary: string): boolean => {
+   *  round: that boundary belongs to next-prompt scheduling. A staged edit is settled:
+   *  any tool call lands its cut. Over a bare boundary a step calling checkpoint_now
+   *  alone is no such work — the retry of a size-refused edit must reach its base
+   *  before that cut, and the call re-stages or is refused either way. */
+  const continuesWork = (rows: readonly Row[], boundary: string, edited = true): boolean => {
     const at = rows.findIndex((row) => row.id === boundary)
     return at >= 0 && rows.slice(at + 1)
-      .some((row) => row.type === "assistant" && rowCalls(row).some((call) => call.name !== "question"))
+      .some((row) => row.type === "assistant" && rowCalls(row).some((call) => call.name !== "question" && (edited || call.name !== "checkpoint_now")))
   }
 
   /** Apply a staged cut: request the compaction and keep the hold alive for
@@ -497,7 +500,7 @@ export function createController(context: Plugin.Context) {
       // The model continued with tool work after a staged checkpoint: apply the held cut
       // at its call-time boundary. The new work rides live beside the summary (keepID).
       const held = entry.hold
-      if (held && continuesWork(rows, held.boundary)) {
+      if (held && continuesWork(rows, held.boundary, held.proposal !== undefined)) {
         const heldStart = checkpoint === null ? 0 : rows.findIndex((row) => row.id === checkpoint) + 1
         applyStaged(event.sessionID, held, checkpoint, durableTokens(rows.slice(heldStart)) * usageScale(rows),
           "The model continued working after a staged checkpoint; the cut lands at its staged boundary.")
@@ -1677,7 +1680,8 @@ export function createController(context: Plugin.Context) {
     // before the hold, a base or the gate is touched. The two are never merged — the staged
     // edit was validated against the evidence of its own build, and this step may carry edits
     // whose results it never saw. With nothing staged `{}` stages a bare boundary, as ever.
-    if (!edited && staged?.proposal) return `${OPEN.refused} {} asks the compactor to generate, which would replace the staged edit; it was not staged. The staged cut lands at your next step — re-send an edit to move its boundary.`
+    // A staged edit is settled: this step lands its cut at the next build, so no re-send is offered.
+    if (!edited && staged?.proposal) return `${OPEN.refused} {} asks the compactor to generate, which would replace the staged edit; it was not staged. The staged cut lands at your next step.`
     // The refusals admission itself would make, made here: never stage a cut the
     // machinery could not apply at the very next step. The wording matches admission.
     const cycle = index < 0 ? rows : rows.slice(index + 1)
@@ -1696,6 +1700,8 @@ export function createController(context: Plugin.Context) {
     const kept = entry.refused
     const retry = edited && kept?.checkpoint === checkpoint && sameRound(kept.round, info) ? kept : undefined
     const carried = retry?.handoff
+    // A base outlived by its round or its checkpoint carries nothing: the next edit stands whole, and is told why.
+    const dead = edited && kept !== undefined && retry === undefined ? " Nothing carries from the edit refused earlier: its round ended or a cut landed." : ""
     entry.refused = retry
     const earlier = staged?.proposal?.handoff ?? carried
     const restaged = staged !== undefined
@@ -1738,19 +1744,21 @@ export function createController(context: Plugin.Context) {
       // it alone holds over the standing rules.
       if (size > memoryBudget) {
         const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(handoff.working.constraints))
-        // Size is the one refusal that keeps a base, and only with nothing staged in a step
-        // that can carry a cut: this handoff passed every check but its size, and the base
-        // keeps the record for the retry built over it. A refused re-stage keeps none, since
-        // it cannot be retried — the earlier staging's cut applies at the next build.
+        // Size is the one refusal that keeps a base, and only from a step that can carry a
+        // cut: this handoff passed every check but its size, and the base keeps the record
+        // for the retry built over it. Over a staged edit it keeps none: a retry carries from
+        // the staged edit, whose cut applies at the next build were the model to do aught else;
+        // over a bare boundary it keeps the base, which the retry must reach before that cut.
         // The base survives until a proposal is created over it, never the first call that
         // validates: a retry whose own step cannot carry a cut stages no edit, and its
         // "again" must still carry the base — a state-only re-send has no archive of its own.
         const baseKept = typeof record !== "string"
-        if (staged === undefined) entry.refused = baseKept ? { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff, steps: record } : undefined
-        throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${staged
-          ? ". The earlier staged edit stands and its cut lands at your next step"
-          : baseKept ? `, then ${retryClause(size, memoryBudget, sections)} — or send {} for compactor generation`
-          : `: ${record} Nothing carries from this edit: send it whole and shorter`}`)
+        if (!staged?.proposal) entry.refused = baseKept ? { round: { busy: info.time.busy, idle: info.time.idle }, checkpoint, handoff, steps: record } : undefined
+        const stands = staged ? `. The earlier staged ${staged.proposal ? "edit" : "boundary"} stands and its cut lands at your next step` : ""
+        throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${typeof record === "string"
+          ? `: ${record} Nothing carries from this edit: send it whole and shorter${stands}`
+          : staged?.proposal ? stands
+          : `, then ${retryClause(size, memoryBudget, sections)} — or send {} for compactor generation${staged ? ", either as the only call of your next step: any other tool call lands the cut at the staged boundary, the compactor generating" : ""}`}`)
       }
       // A refused edit is the parse base alone: the retry takes the committed state's
       // place, so its digest compares against that, as the refused edit's own would have.
@@ -1773,15 +1781,21 @@ export function createController(context: Plugin.Context) {
     } catch (error) {
       entry.hold = staged
       log("checkpoint edit", error)
-      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${TEXT.untouched}`
+      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${TEXT.untouched}${dead}`
         : "Failed: the working-state edit could not be validated, so no checkpoint was requested."
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
     // A re-stage over a bare boundary may still be built over the refused base (0.45.0: the
     // base is spent by a proposal alone), so the two clauses are said independently.
-    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.` : ""}${proposal && carried ? `${TEXT.builtOver}: the archive and the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
-      : regenerate ? `${TEXT.editNotStaged}${regenerate} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${TEXT.next} the cut lands there and newer work stays live. Not yet committed; archived evidence becomes recallable after the cut.`
+    // A regenerate leaves a bare boundary whose cut the next tool call lands, the base with
+    // it: the retry must be the next step's only call — carrying the refused edit's archive
+    // and omissions where a base stands, the edit whole otherwise. A step's own refusal
+    // carries that repair; the tail replaces it, so no reason says it twice.
+    const tail = regenerate ? ` Send the checkpoint again as the only call of your next step${carried ? ": the refused edit still carries its archive and omitted fields" : ", the edit whole"}; any other tool call lands the cut here, the compactor generating.`
+      : `${TEXT.next} the cut lands there and newer work stays live.`
+    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.` : ""}${proposal && carried ? `${TEXT.builtOver}: ${input.archive === undefined ? "the archive and " : ""}the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
+      : regenerate ? `${TEXT.editNotStaged}${regenerate.replace(AGAIN, ".")} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${tail}${dead} Not yet committed; archived evidence becomes recallable after the cut.`
   }
 
   /** Observation only: do not inherit/adopt, save ownership, update the thermostat,
