@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { adoptNative, noted, renderHandoff, resolveMemory } from "../src/memory.ts"
-import { createProjectStore, createStore, rowCalls } from "../src/store.ts"
+import { createProjectStore, createStore, dropWriteJournal, rowCalls, writeJournal } from "../src/store.ts"
 import { renderWorking } from "../src/working.ts"
 
 class MemoryStorage {
@@ -149,9 +149,11 @@ test("fork imports are retryable, serialized, and do not commit after a failed c
   kv.fail = (key) => key === "sessions/c/rows/u"
   await assert.rejects(child.inherit("p", [cp]), /injected/)
   assert.equal(await child.hasInherited(), false)
+  assert.deepEqual(writeJournal("c").ids, ["r cp"], "an inherited row is journaled once landed; a failed copy is not")
   kv.fail = () => false
   await Promise.all([child.inherit("p", [cp]), child.inherit("p", [cp])])
   assert.equal(await child.hasInherited(), true)
+  assert.deepEqual(writeJournal("c").ids, ["r cp", "r u"])
   assert.equal(JSON.parse(await child.getRow("u")).text, "original")
   assert.equal(await child.nextEpisode(), "E2")
 })
@@ -293,6 +295,26 @@ test("a legacy whole row is stripped once every one of its calls holds that outp
   assert.equal(await store.compactRow("user", scanned(kv, "user")), "clean", "a row without a completed call has nothing to strip")
   assert.equal(await store.compactRow("e", { not: "text" }), "kept", "a row not stored as text is bad data too")
   assert.equal(kv.writes.length, 0, "kept and clean rows are never written")
+})
+
+test("the write journal names every landed archive write with its kind, in write order, and never a failed one", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s", () => {})
+  dropWriteJournal("s")
+  kv.fail = (key) => key.endsWith("/rows/assistant")
+  await store.prepareArchive(rows())
+  assert.deepEqual(writeJournal("s"), { base: 0, ids: ["r old/checkpoint", "r user/one", "c read/1", "c hosted%2", "c failed"] }, "a row's calls land before it; a failed write leaves no mark")
+  kv.fail = () => false
+  await plant(kv, "legacy", legacyRow("legacy"))
+  await store.saveCall(rowCalls(legacyRow("legacy"))[0])
+  assert.equal(await store.compactRow("legacy", scanned(kv, "legacy")), "stripped")
+  assert.equal(await store.compactRow("legacy", scanned(kv, "legacy")), "clean")
+  assert.deepEqual(writeJournal("s").ids.slice(5), ["c legacy/call", "s legacy"], "a saved call and a strip are journaled; a clean row is not")
+  const journal = writeJournal("s")
+  journal.ids = Array.from({ length: 100_000 }, (_, i) => `r u${i}`)
+  await store.archiveRows([{ id: "cap", type: "user", text: "x" }])
+  assert.deepEqual(journal, { base: 100_000, ids: ["r cap"] }, "past the cap, the older marks fold into the base")
+  await store.clear()
+  assert.deepEqual(writeJournal("s"), { base: 0, ids: [] }, "clearing a session drops its journal")
 })
 
 test("a failed read is not bad data: it throws, so a sweep stops at the row and returns to it", async () => {

@@ -95,6 +95,32 @@ export function exclusive<T>(key: string, work: () => Promise<T>): Promise<T> {
   return result.finally(() => { if (queues.get(key) === tail) queues.delete(key) })
 }
 
+// A write journal names, in write order, every row and call this process archived under a
+// session, so a search corpus is refreshed from what changed instead of a new full scan.
+// Shared across store instances and hot-reloaded modules like the write queues; dropped with
+// its session or controller, after which the next corpus is a full scan. An entry is
+// "r <id>" (a row archived), "c <id>" (a call saved) or "s <id>" (a row stripped of output
+// copies its calls hold, which changes nothing a corpus renders). `base` is the absolute
+// sequence number of `ids[0]`: entries a corpus consumed are removed, and past the cap the
+// rest fold into `base`, so a corpus older than that rebuilds in full.
+export type WriteJournal = { base: number; ids: string[] }
+const JOURNALS = Symbol.for("nextdcp.write-journals.v1")
+const journals = (globalThis as typeof globalThis & { [JOURNALS]?: Map<string, WriteJournal> })[JOURNALS] ??= new Map()
+const JOURNAL_CAP = 100_000
+/** The session's journal, created on first use. */
+export const writeJournal = (sessionID: string): WriteJournal => {
+  let journal = journals.get(sessionID)
+  if (journal === undefined) journals.set(sessionID, journal = { base: 0, ids: [] })
+  return journal
+}
+export const dropWriteJournal = (sessionID: string) => { journals.delete(sessionID) }
+export const dropWriteJournals = () => { journals.clear() }
+const record = (sessionID: string, mark: string) => {
+  const journal = writeJournal(sessionID)
+  if (journal.ids.length >= JOURNAL_CAP) { journal.base += journal.ids.length; journal.ids = [] }
+  journal.ids.push(mark)
+}
+
 /** A tool part rows convert to a call: identified, named, with an object state. */
 type CallablePart = { id: string; name: string; state: Record<string, unknown> }
 const callablePart = (part: unknown): CallablePart | undefined =>
@@ -263,6 +289,9 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
   const statsKey = `${root}gate-stats`
   const get = async <T>(name: string) => decode<T>(await storage.get(name), name)
   const put = async (name: string, value: unknown) => storage.set(name, encode(value))
+  /** An archived original's write: journaled once it has landed, never after a failure. */
+  const archive = (kind: "r" | "c" | "s", id: string, text: string) =>
+    storage.set(key(kind === "c" ? "calls" : "rows", id), text).then(() => record(sessionID, `${kind} ${id}`))
   const getDeferredCompaction = async (): Promise<DeferredCompaction | undefined> => {
     const value = await get<unknown>(deferredKey)
     if (value === undefined) return undefined
@@ -338,7 +367,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
         const existing = await getCall(call.id)
         if (existing === undefined) {
           archivedCall(JSON.parse(encode(call)), call.id)
-          await put(key("calls", call.id), call)
+          await archive("c", call.id, encode(call))
           return true
         }
         if (sameCall(existing, call)) return true
@@ -373,7 +402,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
       // Under the row's own lock, the one compactRow takes: a strip of an older copy of this
       // id cannot land between its read and this newer archive.
       try {
-        await exclusive(key("rows", row.id), () => storage.set(key("rows", row.id), encode(whole ? row : withoutToolOutput(row))))
+        await exclusive(key("rows", row.id), () => archive("r", row.id, encode(whole ? row : withoutToolOutput(row))))
       } catch (error) {
         report(`Unable to archive row ${row.id}`, error)
         complete = false
@@ -406,7 +435,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     }
     // The lock is per process: another process may have re-archived this id meanwhile.
     if (await storage.get(key("rows", id)) !== raw) return "kept"
-    await storage.set(key("rows", id), encode(stripped))
+    await archive("s", id, encode(stripped))
     return "stripped"
   })
   /** Compact one page of this session's rows in key order, from after `after`. Null once
@@ -607,7 +636,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     for (const id of rowIDs) {
       const raw = await source.getRow(id)
       if (raw === undefined) continue
-      if (await getRow(id) === undefined) await storage.set(key("rows", id), raw)
+      if (await getRow(id) === undefined) await archive("r", id, raw)
       for (const call of rowCalls(JSON.parse(raw) as Row)) calls.add(call.id)
     }
     for (const id of calls) {
@@ -652,6 +681,7 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
       after = page.next
     } while (after !== undefined)
     for (const key of keys) await storage.remove(key)
+    dropWriteJournal(sessionID)
   }
   return { getRow, getRows, getCall, getCalls, matchingIDs, saveCall, archiveRows, compactRow, sweepRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getUsersBackfill, saveUsersBackfill, getDeferredCompaction, saveDeferredCompaction, countGate, getGateStats, clear }
 }
