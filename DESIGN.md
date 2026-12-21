@@ -795,7 +795,8 @@ of checkpoint calls — and 1,220 with 0.43.0, the cap 1,220: the ~1k aim left t
 description, since no size under the ceiling is a finding — and 1,232 with
 0.45.0, the cap 1,240: twelve for the archive's *required unless an earlier
 edit of this round carries one*, since a retry over a size-refused edit sends
-the state alone.
+the state alone — and 1,240 with 0.45.1, the cap unchanged: eight for *since
+the last cut*, since a cut that lands mid-round ends the base.
 Every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
