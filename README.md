@@ -570,18 +570,23 @@ checkpoint_now({
   {"working":{"state":[…]}}`: the overshoot out, then 200 tokens or half the
   overshoot more, whichever is larger, rounded down to tens, for the author's
   count against the tool's; never the rules, since the kept ones shrink nothing.
-  When no one of the four would land at 100 or more, they are named to shorten
-  together, with the call that sends them — or send `{}` for compactor
+  A list lands at no less than 100 tokens, the note at no less than its
+  200-token target: under that the heavy ones are named to shorten together,
+  with the call that sends them and no second count; when even together they
+  would leave under 100, or no field is heavy, the repair stays the plain
+  re-send of the changed fields, shorter or empty — or send `{}` for compactor
   generation. A refused edit stays the round's base: the next call of the same
   round over the same checkpoint sends only what it shortened — the archive and
   the fields it leaves out carry from the refused edit, and a field it does send
   replaces its list, empty included, which is how the state shrinks. That
   call's result says `Built over the refused edit of this round: the archive and
   the omitted fields carry from it.`, compares its digest against the committed
-  state and reports what the refused edit dropped. The round's end, another cut
-  or `{}` ends the base. A refused **re-stage** keeps the earlier staging
-  instead: its cut lands at the next step and the refusal says so, since a
-  re-stage cannot be retried. The
+  state and reports what the refused edit dropped. `{}`, a prompt, the round's
+  end or a landed cut ends the base. A refused **re-stage** over a staged edit
+  keeps the earlier staging instead: its cut lands at the next step and the
+  refusal says so, since a re-stage cannot be retried. Over a **bare boundary**
+  the base is kept and the retry is offered as the next step's only call: a
+  step calling `checkpoint_now` alone lands no bare boundary's cut. The
   compactor's repair prompt names the same sections with the rules **kept
   whole** — a generated gather is refused by name — and without the retry
   clause: a second failure there is accepted over the ceiling, never refused, and
@@ -685,9 +690,12 @@ the boundary. A later call in the same round **re-stages** instead of being turn
 away: the boundary moves to that call, omitted fields carry forward from the state
 the earlier edit staged, its archive note stands when the later edit sends none,
 and its retirements stand. An edit refused for its size alone is a base the same
-way, with nothing staged, until a later call stages an edit over it — one that
-stages none, a regenerate or a retry whose step cannot carry the cut, leaves it
-whole. Only a concurrent duplicate of the same call shares the staging.
+way, with nothing staged or over a bare boundary — a step calling
+`checkpoint_now` alone lands no bare boundary's cut, so the retry reaches the
+base as the next step's only call — until a later call stages an edit over it;
+one that stages none, a regenerate or a retry whose step cannot carry the cut,
+leaves it whole, and `{}`, a prompt, the round's end or a landed cut ends it.
+Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
 its own step to finish.

@@ -810,9 +810,13 @@ twentieth of the ceiling, with a lever for
 the rules — and the repair named (move
 reference detail into a file, then send the one field the refusal names — the
 heaviest of the state, the steps, the lanes and the archive note — alone at the
-size it lands, or the heavy ones together when no one covers it, over the
-refused edit, or send `{}` for compactor generation; a refused re-stage says
-instead that the earlier staging stands and its cut lands at the next step);
+size it lands, no less than 100 tokens for a list and 200 for the note, or
+the heavy ones together when no one lands there, or the changed fields shorter
+or empty when no lever covers it, over the
+refused edit, or send `{}` for compactor generation; a refused re-stage over
+a staged edit says instead that the earlier staging stands and its cut lands at
+the next step, and over a bare boundary it offers the retry as the next
+step's only call, which lands no bare boundary's cut);
 a staged edit that revalidates over the ceiling at the cut is
 refused with the overshoot alone — its text reaches the next context beside a
 state generated in its place, where section advice would be stale — and the
@@ -987,7 +991,10 @@ capacity check.
   **Prepared** and asks for the next tool call, because in the sample above the
   round ended, with no further tool call, within two steps after 10 of 106 such
   results. Tool work that continues the round applies it there, with newer work
-  riding live beside the summary (`keepID`). A final reply keeps the staging:
+  riding live beside the summary (`keepID`) — except over a bare boundary,
+  where a step calling `checkpoint_now` alone is no such work: the retry of a
+  size-refused edit must reach its base before that cut, while a staged
+  edit's cut lands there whatever the step calls. A final reply keeps the staging:
   the cut lands at the user's next message, at the staged boundary and with its
   edit, and the final reply and the new message ride live beside the summary —
   unless it stopped the turn by accident (**idle backstop**): a plain text step
