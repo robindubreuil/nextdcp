@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, QUEUED, refusedNote, renderWorking, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, QUEUED, refusedNote, renderWorking, RESEND, retryClause, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
@@ -245,6 +245,21 @@ test("the state renders from one table byte for byte, each section is weighed on
   // the line rides every cut and the rules led it at a weight that never moved, crowding out a section it can.
   assert.equal(noteWeights([rules, archive, steps, state], 2_000), "heaviest: state ~900 (31 items), archive note ~400, next ~120 (4 steps)")
   assert.equal(noteWeights([rules, state], 2_000), "heaviest: state ~900 (31 items)")
+  // The retry a size refusal names: the heaviest field the author shrinks alone — never the rules — at the
+  // size it lands: the overshoot out, then half of it again or 200, whichever is larger, rounded down to tens.
+  const alone = (at, now, name = "state") => `send ${name} alone at ~${at} tokens or less (now ~${now}), leaving the other fields out — they carry from this edit: {"working":{"${name}":[…]}}`
+  assert.equal(retryClause(2_160, 2_000, [weigh("state", 40, "1 item")]), RESEND, "no field heavy: the sentence as it was")
+  assert.equal(retryClause(2_160, 2_000, [rules]), RESEND, "the rules are no lever, however heavy")
+  assert.equal(retryClause(2_160, 2_000, [steps, state]), alone(540, 900), "the heaviest alone, with the overshoot and 200 out")
+  assert.equal(retryClause(3_100, 2_000, [weigh("state", 3_000, "60 items")]), alone(1350, 3000), "a large overshoot keeps half of itself as the margin")
+  assert.equal(retryClause(2_100, 2_000, [weigh("state", 400)]), alone(100, 400), "a landing of 100 is named")
+  assert.equal(retryClause(2_100, 2_000, [weigh("archive note", 1_200)]),
+    'send archive note alone at ~900 tokens or less (now ~1200), leaving the other fields out — they carry from this edit: {"archive":"Title: <name>\\n…"}', "the note is sent alone as the archive")
+  assert.equal(retryClause(4_746, 2_000, [weigh("state", 3_000, "60 items"), archive, weigh("next", 200, "5 steps")]),
+    'no one field covers it: shorten state, archive note and next and send only those — the rest carry from this edit: {"working":{"state":[…],"next":[…]},"archive":"Title: <name>\\n…"}',
+    "under 100 the heavy ones are shortened together — by weight, at most three, no share among them, no second count")
+  assert.equal(retryClause(2_100, 2_000, [weigh("state", 399)]), 'no one field covers it: shorten state and send only those — the rest carry from this edit: {"working":{"state":[…]}}', "99 is under")
+  assert.equal(retryClause(2_100, 2_000, [weigh("lanes", 500, "2 lanes")]), alone(200, 500, "lanes"), "one of them, by name")
   assert.equal(noteWeights([rules], 2_000), "", "the rules alone heavy: no line — nothing there to aim a cut at")
   assert.equal(weightsLine([weigh("state", 40, "1 item")], 2_000, true), "", "nothing heavy: no line")
   assert.equal(budgetFailure(2_160, 2_000, [rules, state]),

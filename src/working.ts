@@ -418,6 +418,38 @@ export const sectionAdvice = (size: number, budget: number, sections: readonly S
   const weights = weightsLine(sections, budget, replace, pairs)
   return weights ? `${cutClause(size, budget)}; ${weights}` : ""
 }
+/** The sentence of a size refusal when no one field is named: the repair as
+ *  every build before 0.45.0 wrote it. The author read "the changed fields" as
+ *  every field it had changed, and re-sent them all — 955 tokens written at the
+ *  median, ~640 of them avoidable. */
+export const RESEND = "re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it"
+/** The fields a retry may send alone, with the call that sends one: the lists
+ *  the author rewrites, and the note. Never the rules: the kept ones shrink
+ *  nothing, and a merge is a small edit. */
+const ALONE: Readonly<Record<string, string>> = {
+  state: '{"working":{"state":[…]}}', next: '{"working":{"next":[…]}}', lanes: '{"working":{"lanes":[…]}}', "archive note": '{"archive":"Title: <name>\\n…"}',
+}
+const joined = (names: readonly string[]): string => names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+/** The call that sends these sections alone: the lists under working, in reading order, and the note beside them. */
+const aloneCall = (sections: readonly Section[]): string =>
+  `{"working":{${sections.filter((section) => section.name !== "archive note").map((section) => `"${section.name}":[…]`).join(",")}}${sections.some((section) => section.name === "archive note") ? ',"archive":"Title: <name>\\n…"' : ""}}`
+/** What the retry of a size-refused edit sends, so that it cannot overshoot
+ *  again: the heaviest field the author shrinks alone, with the size it lands
+ *  at — the overshoot out, then a margin of 200 tokens or half the overshoot,
+ *  whichever is larger, for the author's count against the tool's, rounded
+ *  down to tens. A field that would land under 100 cannot carry the cut alone;
+ *  then the heavy ones are named to shorten together, with no share among them
+ *  and no second count. No field heavy, and the sentence stays what it was. */
+export const retryClause = (size: number, budget: number, sections: readonly Section[]): string => {
+  const levers = heavySections(sections.filter((section) => section.name in ALONE), budget)
+  if (!levers.length) return RESEND
+  const [field] = levers
+  const overshoot = size - budget
+  const landing = field.size - overshoot - Math.max(200, overshoot / 2)
+  return landing < 100
+    ? `no one field covers it: shorten ${joined(levers.map((section) => section.name))} and send only those — the rest carry from this edit: ${aloneCall(levers)}`
+    : `send ${field.name} alone at ~${Math.floor(landing / 10) * 10} tokens or less (now ~${field.size}), leaving the other fields out — they carry from this edit: ${ALONE[field.name]!}`
+}
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
  *  text: code spans and path-like tokens are evidence, and only predominantly
