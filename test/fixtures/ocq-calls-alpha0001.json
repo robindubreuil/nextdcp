@@ -7,6 +7,8 @@
     "status": "completed",
     "model": "m",
     "ms": 150,
+    "gen": 80,
+    "exec": 70,
     "created": 2600,
     "input": {
       "path": "src/a.ts"
@@ -29,6 +31,8 @@
     "status": "completed",
     "model": "m",
     "ms": 40,
+    "gen": 5,
+    "exec": 35,
     "created": 2760,
     "input": {
       "path": "src/b.ts",
@@ -52,6 +56,8 @@
     "status": "error",
     "model": "m",
     "ms": 90,
+    "gen": 90,
+    "exec": null,
     "created": 2810,
     "input": {
       "command": "ls"

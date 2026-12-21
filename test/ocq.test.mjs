@@ -16,14 +16,23 @@ const OLDER_NODE = `data:text/javascript,${encodeURIComponent('Object.defineProp
 /** Runs ocq under a Node that read process.stdout before it: the pipe it
  *  writes to is non-blocking from then on, as any code ahead of a write leaves it. */
 const TOUCHED = `data:text/javascript,${encodeURIComponent("process.stdout")}`
+/** Runs ocq under a clock stopped at ten seconds past the epoch, just after the
+ *  fixture's last row: a call still going ends at the present, which must read
+ *  the same on every run. */
+const FROZEN = `data:text/javascript,${encodeURIComponent("Date.now = () => 10000")}`
 
 // Tool parts as the host stores them. The fixture inserts these strings
 // verbatim and the assertions parse them back, so no test restates a part.
-const tool = (id, name, state) => JSON.stringify({ type: "tool", id, name, state })
-const READ_A = tool("call_r1", "read", { status: "completed", input: { path: "src/a.ts" }, metadata: {}, content: [{ type: "text", text: "export const a = 1" }] })
-const READ_B = tool("call_r2", "read", { status: "completed", input: { path: "src/b.ts", offset: 10 }, metadata: {}, content: [{ type: "text", text: "line ten" }] })
-const SHELL_ERR = tool("call_s1", "shell", { status: "error", input: { command: "ls" }, error: "boom" })
-const SHELL_RUNNING = tool("call_s2", "shell", { status: "running", input: { command: "npm test" }, metadata: {} })
+// `time` is the record the host keeps beside a part's state: created when the
+// model began the call, ran when the tool started, completed when it ended.
+const tool = (id, name, state, time) => JSON.stringify({ type: "tool", id, name, state, ...(time ? { time } : {}) })
+const READ_A = tool("call_r1", "read", { status: "completed", input: { path: "src/a.ts" }, metadata: {}, content: [{ type: "text", text: "export const a = 1" }] },
+  { created: 2600, ran: 2680, completed: 2750 })
+const READ_B = tool("call_r2", "read", { status: "completed", input: { path: "src/b.ts", offset: 10 }, metadata: {}, content: [{ type: "text", text: "line ten" }] },
+  { created: 2760, ran: 2765, completed: 2800 })
+// Failed before the tool ran: no `ran`.
+const SHELL_ERR = tool("call_s1", "shell", { status: "error", input: { command: "ls" }, error: "boom" }, { created: 2810, completed: 2900 })
+const SHELL_RUNNING = tool("call_s2", "shell", { status: "running", input: { command: "npm test" }, metadata: {} }, { created: 7000, ran: 7010 })
 const READ_B1 = tool("call_r3", "read", { status: "completed", input: { path: "b.ts" }, metadata: {}, content: [{ type: "text", text: "file body" }] })
 const EDIT_B1 = tool("call_e1", "edit", { status: "completed", input: { path: "b.ts", oldString: "x", newString: "y" }, metadata: {}, content: [] })
 const READ_B2 = tool("call_r4", "read", { status: "completed", input: { path: "c.ts" }, metadata: {}, content: [{ type: "text", text: "c body" }] })
@@ -78,7 +87,8 @@ async function fixture(t) {
   attach("msg_a1", "ses_alpha0001", 0, JSON.stringify({ type: "text", text: "answer body" }), 2100, 2100)
   attach("msg_a1", "ses_alpha0001", 1, JSON.stringify({ type: "reasoning", text: "think" }), 2200, 2250)
   attach("msg_a1", "ses_alpha0001", 2, READ_A, 2600, 2750)
-  attach("msg_a1", "ses_alpha0001", 3, READ_B, 2760, 2800)
+  // This row was written once more after the call completed: its span is 50 ms, the record's 40.
+  attach("msg_a1", "ses_alpha0001", 3, READ_B, 2760, 2810)
   attach("msg_a1", "ses_alpha0001", 4, SHELL_ERR, 2810, 2900)
   message.run("msg_a2", "ses_alpha0001", "compaction", 2, 4000, 4000, JSON.stringify({
     summary: "sum", metadata: { recent: "rec" }, time: { created: 4000 },
@@ -170,16 +180,19 @@ async function fixture(t) {
 /** The CLI as a shell runs it, without the host's session variable: an outcome
  *  must not depend on the shell npm test was started from. `own` is the same
  *  for a shell the host spawned for a session. */
-const spawn = (db, env, args, maxBuffer) => {
+const spawn = (db, env, args, maxBuffer, nodeArgs = []) => {
   const base = { ...process.env }
   delete base.OPENCODE_SESSION_ID
-  const result = spawnSync(process.execPath, [CLI, "--db", db, ...args], { encoding: "utf8", env: { ...base, ...env }, maxBuffer })
+  const result = spawnSync(process.execPath, [...nodeArgs, CLI, "--db", db, ...args], { encoding: "utf8", env: { ...base, ...env }, maxBuffer })
   assert.doesNotMatch(result.stderr, /\(node:\d+\) \w+Warning/, "stderr carries ocq's own words only, never a notice from Node")
   return { status: result.status, out: result.stdout, err: result.stderr }
 }
 const run = (db, ...args) => spawn(db, {}, args)
 /** `run` for an output past spawnSync's own limit of 1 MiB. */
 const big = (db, ...args) => spawn(db, {}, args, 64 << 20)
+/** `run` and `big` under the stopped clock. */
+const frozen = (db, ...args) => spawn(db, {}, args, undefined, ["--import", FROZEN])
+const frozenBig = (db, ...args) => spawn(db, {}, args, 64 << 20, ["--import", FROZEN])
 const own = (db, session, ...args) => spawn(db, { OPENCODE_SESSION_ID: session }, args)
 
 /** ocq under the Node options given, its stdout on a pipe read slowly — a
@@ -213,6 +226,8 @@ const lines = (out) => {
 /** A table row as its cells: the header and right-aligned cells open with padding. */
 const cells = (line) => line.trim().split(/\s{2,}/)
 const json = (db, ...args) => JSON.parse(run(db, ...args, "--json", "--all").out)
+/** `json` under the stopped clock. */
+const frozenJson = (db, ...args) => JSON.parse(frozen(db, ...args, "--json", "--all").out)
 
 test("sessions lists, sorts, greps and truncates", async (t) => {
   const { db } = await fixture(t)
@@ -427,27 +442,27 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   const { db } = await fixture(t)
   // ses_beta0002 spans the split: an inline call and an edit, then a session_part call.
   const table = lines(run(db, "calls", "beta-two", "--all").out)
-  assert.match(table[0], /^SEQ\s+ORD\s+NAME\s+STATUS\s+MS\s+IN\s+OUT\s+INPUT$/)
+  assert.match(table[0], /^SEQ\s+ORD\s+NAME\s+STATUS\s+MS\s+GEN\s+EXEC\s+IN\s+OUT\s+INPUT$/)
   // The legacy row's calls take their timing from the message row.
   assert.deepEqual(table.slice(1), [
-    '  1    1  read  completed  800ms   5    2  {"path":"b.ts"}',
-    '  1    2  edit  completed  800ms  13    0  {"path":"b.ts","oldString":"x","newString":"y"}',
-    '  2    1  read  completed  100ms   5    2  {"path":"c.ts"}',
+    '  1    1  read  completed  800ms    -     -   5    2  {"path":"b.ts"}',
+    '  1    2  edit  completed  800ms    -     -  13    0  {"path":"b.ts","oldString":"x","newString":"y"}',
+    '  2    1  read  completed  100ms    -     -   5    2  {"path":"c.ts"}'
   ])
   // A call carries the model of the message that made it: the inline era's from the legacy row as well.
   assert.deepEqual(json(db, "calls", "beta-two"), [
-    { seq: 1, ordinal: 1, id: "call_r3", name: "read", status: "completed", model: "m2", ms: 800, input: { path: "b.ts" }, output: [{ type: "text", text: "file body" }], error: null, inTokens: 5, outTokens: 2, created: 2100 },
-    { seq: 1, ordinal: 2, id: "call_e1", name: "edit", status: "completed", model: "m2", ms: 800, input: { path: "b.ts", oldString: "x", newString: "y" }, output: [], error: null, inTokens: 13, outTokens: 0, created: 2100 },
-    { seq: 2, ordinal: 1, id: "call_r4", name: "read", status: "completed", model: "m2", ms: 100, input: { path: "c.ts" }, output: [{ type: "text", text: "c body" }], error: null, inTokens: 5, outTokens: 2, created: 3200 },
+    { seq: 1, ordinal: 1, id: "call_r3", name: "read", status: "completed", model: "m2", ms: 800, gen: null, exec: null, input: { path: "b.ts" }, output: [{ type: "text", text: "file body" }], error: null, inTokens: 5, outTokens: 2, created: 2100 },
+    { seq: 1, ordinal: 2, id: "call_e1", name: "edit", status: "completed", model: "m2", ms: 800, gen: null, exec: null, input: { path: "b.ts", oldString: "x", newString: "y" }, output: [], error: null, inTokens: 13, outTokens: 0, created: 2100 },
+    { seq: 2, ordinal: 1, id: "call_r4", name: "read", status: "completed", model: "m2", ms: 100, gen: null, exec: null, input: { path: "c.ts" }, output: [{ type: "text", text: "c body" }], error: null, inTokens: 5, outTokens: 2, created: 3200 },
   ])
   // A failed call meters its error payload as the plugin does; a running call has no result yet.
   assert.deepEqual(json(db, "calls", "alpha-one", "--status", "error"), [
-    { seq: 1, ordinal: 4, id: "call_s1", name: "shell", status: "error", model: "m", ms: 90, input: { command: "ls" }, output: null, error: "boom", inTokens: 5, outTokens: 7, created: 2810 },
+    { seq: 1, ordinal: 4, id: "call_s1", name: "shell", status: "error", model: "m", ms: 90, gen: 90, exec: null, input: { command: "ls" }, output: null, error: "boom", inTokens: 5, outTokens: 7, created: 2810 },
   ])
-  assert.deepEqual(json(db, "calls", "alpha-two"), [
-    { seq: 0, ordinal: 0, id: "call_s2", name: "shell", status: "running", model: "m", ms: 0, input: { command: "npm test" }, output: null, error: null, inTokens: 7, outTokens: 0, created: 7000 },
+  assert.deepEqual(frozenJson(db, "calls", "alpha-two"), [
+    { seq: 0, ordinal: 0, id: "call_s2", name: "shell", status: "running", model: "m", ms: 3000, gen: 10, exec: 2990, input: { command: "npm test" }, output: null, error: null, inTokens: 7, outTokens: 0, created: 7000 },
   ])
-  assert.match(lines(run(db, "calls", "alpha-one", "--all").out)[3], /^\s*1\s+4\s+shell\s+error\s+90ms\s+5\s+7\s+\{"command":"ls"\}$/)
+  assert.match(lines(run(db, "calls", "alpha-one", "--all").out)[3], /^\s*1\s+4\s+shell\s+error\s+90ms\s+90ms\s+-\s+5\s+7\s+\{"command":"ls"\}$/)
   const names = (...args) => json(db, "calls", "alpha-one", ...args).map((call) => `${call.name}@${call.seq}.${call.ordinal}`)
   assert.deepEqual(names(), ["read@1.2", "read@1.3", "shell@1.4"])
   assert.deepEqual(names("--name", "read"), ["read@1.2", "read@1.3"])
@@ -464,6 +479,40 @@ test("calls list a session's tool calls across both storage eras, filtered in SQ
   assert.equal(lines(truncated.out).length, 2, "header plus one row")
   assert.equal(cells(lines(truncated.out)[1])[2], "shell", "the call nearest the present, not the first one")
   assert.deepEqual(json(db, "calls", "empty"), [])
+})
+
+test("calls time a call from the record the host keeps beside it, apart into generation and execution and until the present while it still runs — and from its row where no record times it", async (t) => {
+  const { db } = await fixture(t)
+  const timing = (call) => `${call.name} ${call.status} ${call.ms} ${call.gen} ${call.exec}`
+  // The record, not the row: the second read's row was written once more after the call completed.
+  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0001").map(timing), ["read completed 150 80 70", "read completed 40 5 35", "shell error 90 90 null"],
+    "MS is birth to end; GEN birth to the tool's start, EXEC the tool's start to the end; a call that failed before the tool ran spent it all before the tool, which never ran")
+  // A call still going ends at the present, so its MS, and the execution's share, grow as long as it runs.
+  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0002").map(timing), ["shell running 3000 10 2990"])
+  // An inline-era call has no record: the span of the row that holds it, with nothing to split.
+  assert.deepEqual(json(db, "calls", "ses_beta0002").map(timing), ["read completed 800 null null", "edit completed 800 null null", "read completed 100 null null"])
+  assert.deepEqual(lines(frozen(db, "calls", "ses_alpha0001", "--all").out), [
+    "SEQ  ORD  NAME   STATUS        MS   GEN  EXEC  IN  OUT  INPUT",
+    "  1    2  read   completed  150ms  80ms  70ms   6    5  {\"path\":\"src/a.ts\"}",
+    "  1    3  read   completed   40ms   5ms  35ms   9    2  {\"path\":\"src/b.ts\",\"offset\":10}",
+    "  1    4  shell  error       90ms  90ms     -   5    7  {\"command\":\"ls\"}",
+  ], "the table carries both spans; a span the record does not time prints as a dash")
+  assert.deepEqual(lines(frozen(db, "calls", "ses_alpha0002", "--all").out), [
+    "SEQ  ORD  NAME   STATUS   MS   GEN  EXEC  IN  OUT  INPUT",
+    "  0    0  shell  running  3s  10ms    3s   7    0  {\"command\":\"npm test\"}"
+  ])
+  // Records a later host may leave: born and not yet started, so generation is all there is so far;
+  // and a final status whose record never noted the end, which must not run on with the clock.
+  const { DatabaseSync } = await import("node:sqlite")
+  const unstarted = tool("call_s3", "shell", { status: "pending", input: { command: "sleep 9" }, metadata: {} }, { created: 9500 })
+  const unended = tool("call_r5", "read", { status: "completed", input: { path: "src/c.ts" } }, { created: 9600, ran: 9700 })
+  const writer = new DatabaseSync(db)
+  const part = writer.prepare(`INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+  part.run("msg_c0", "ses_alpha0002", 1, "tool", "call_s3", 9500, 9500, unstarted)
+  part.run("msg_c0", "ses_alpha0002", 2, "tool", "call_r5", 9600, 9850, unended)
+  writer.close()
+  assert.deepEqual(frozenJson(db, "calls", "ses_alpha0002").map(timing), ["shell running 3000 10 2990", "shell pending 500 500 null", "read completed 250 100 null"],
+    "the row's span stands in only where the record times no end")
 })
 
 test("calls all sweeps every session's calls, newest first, and reads each row's payload under its key", async (t) => {
@@ -495,10 +544,10 @@ test("calls all sweeps every session's calls, newest first, and reads each row's
     assert.deepEqual(swept, { session: "ses_beta0002", ...row })
   }
   assert.equal(Object.keys(json(db, "calls", "all")[0])[0], "session")
-  const table = lines(run(db, "calls", "all", "--all").out)
-  assert.match(table[0], /^SESSION\s+SEQ\s+ORD\s+NAME\s+STATUS\s+MS\s+IN\s+OUT\s+INPUT\s+TIME$/)
+  const table = lines(frozen(db, "calls", "all", "--all").out)
+  assert.match(table[0], /^SESSION\s+SEQ\s+ORD\s+NAME\s+STATUS\s+MS\s+GEN\s+EXEC\s+IN\s+OUT\s+INPUT\s+TIME$/)
   assert.equal(table.length, 18, "header plus every call")
-  assert.deepEqual(cells(table[1]).slice(0, 6), ["ses_alpha0002", "0", "0", "shell", "running", "0ms"])
+  assert.deepEqual(cells(table[1]).slice(0, 6), ["ses_alpha0002", "0", "0", "shell", "running", "3s"])
   assert.match(run(db, "calls", "all", "--seq", "5").err, /--seq numbers one session's rows and cannot narrow calls all — name the session instead/)
   assert.match(run(db, "calls", "all", "all").err, /calls takes at most one session reference, or "all"/)
   assert.deepEqual(JSON.parse(own(db, "ses_alpha0002", "calls", "all", "--json", "--all").out).map((call) => call.session).slice(0, 2),
@@ -562,7 +611,7 @@ test("a table of more rows than a call takes arguments prints to its last row", 
   assert.match(table_.at(-1), /^\s*43999\s+2\s+shell\s+completed/, "the last row")
 })
 
-/** The fixture's sweep as 0.43.1 printed it: the rows of every session but the bulk one. */
+/** The fixture's sweep as ocq prints it under the stopped clock: the rows of every session but the bulk one. */
 const BASE = JSON.parse(readFileSync(new URL("fixtures/ocq-calls-all.json", import.meta.url), "utf8"))
 /** What ocq printed for the fixture before its export streamed, byte for
  *  byte. A row that lost a field or reordered its keys fails here, where
@@ -576,14 +625,14 @@ const golden = (name, out) => {
 
 test("calls --json prints what it printed before the export streamed, byte for byte", async (t) => {
   const { db } = await fixture(t)
-  golden("ocq-calls-alpha0001.json", big(db, "calls", "ses_alpha0001", "--json", "--all").out)
-  golden("ocq-calls-all.json", big(db, "calls", "all", "--json", "--all").out)
+  golden("ocq-calls-alpha0001.json", frozenBig(db, "calls", "ses_alpha0001", "--json", "--all").out)
+  golden("ocq-calls-all.json", frozenBig(db, "calls", "all", "--json", "--all").out)
 })
 
 test("calls --json writes one pretty array byte for byte as JSON.stringify prints it, whatever a string holds and however many rows", async (t) => {
   const db = await bulk(t)
   for (const reference of ["ses_bulk0006", "all"]) {
-    const { status, out } = big(db, "calls", reference, "--json", "--all")
+    const { status, out } = frozenBig(db, "calls", reference, "--json", "--all")
     assert.equal(status, 0)
     const rows = JSON.parse(out)
     assert.equal(out, `${JSON.stringify(rows, null, 2)}\n`, `${reference}: the array as one JSON.stringify prints it, its rows indented alike`)
@@ -607,8 +656,8 @@ test("calls --lines writes each row compact on its own line — the rows --json 
   assert.equal(each.pop(), "", "a newline ends every line, the last too")
   assert.deepEqual(each, rows.map((row) => JSON.stringify(row)), "the same rows, compact")
   assert.equal(big(db, "calls", "ses_bulk0006", "--lines", "--json", "--all").out, lined.out, "--lines takes precedence over --json")
-  const sweptJson = big(db, "calls", "all", "--json", "--all").out
-  const swept = big(db, "calls", "all", "--lines", "--all").out.split("\n")
+  const sweptJson = frozenBig(db, "calls", "all", "--json", "--all").out
+  const swept = frozenBig(db, "calls", "all", "--lines", "--all").out.split("\n")
   assert.equal(swept.length, 1200 + BASE.length + 1)
   assert.deepEqual(swept.slice(0, -1).map((line) => JSON.parse(line)), JSON.parse(sweptJson), "a sweep's lines are its array's rows")
   assert.equal(Object.keys(JSON.parse(swept[0]))[0], "session", "a sweep's row carries its session first")

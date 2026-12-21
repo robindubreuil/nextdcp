@@ -77,7 +77,10 @@ shown the same way. 'ocq calls' lists tool calls — filter by --name to
 follow one tool across a session, or pass all to sweep every session's,
 newest first with SESSION first (--seq numbers one session's rows, so it
 is refused there) — then 'ocq show <session> <seq> --part N' for a call's
-full input and output. --json prints the rows as one array whatever
+full input and output. MS is a call's birth to its end, apart into GEN
+(birth to the tool's start) and EXEC (the tool's start to the end); a
+call still going is timed to the present, and a span its record does
+not time prints -. --json prints the rows as one array whatever
 their count; --lines prints the same rows one compact object to a
 line, for a reader that takes a big export as it comes. Both are
 written as they are read, from one snapshot of the store.
@@ -618,21 +621,41 @@ type CallPayload = CallWhere & { data: unknown }
 
 type Call = {
   seq: number; ordinal: number; id: string | null; name: string; status: string; model: string | null; ms: number
+  /** Generation — from the call's birth to the tool's start, or to its end when the tool never runs —
+   *  and execution, from the tool's start to the call's end: so far, for a call still going; null where
+   *  the record does not time the span. */
+  gen: number | null; exec: number | null
   input: unknown; output: unknown; error: unknown; inTokens: number; outTokens: number; created: number
 }
 
+/** A span between two of a call's own times, in ms: null unless the record holds
+ *  both as numbers and the later is not before the earlier. */
+const span = (from: number | undefined, to: number | undefined): number | null =>
+  from === undefined || to === undefined || to < from ? null : to - from
+
+/** The statuses a tool call does not leave. */
+const CALL_OVER = new Set(["completed", "error"])
+
 /** Metered as the plugin meters a row: the arguments as a tool call, the result
- *  as the host converts it for the provider. A running call has no result yet. */
-function toCall(key: CallKey, data: unknown): Call {
+ *  as the host converts it for the provider. A running call has no result yet.
+ *  Timed from the call's own record, `time` beside its state: created when the
+ *  model began it, ran when the tool started, completed when it ended. A call
+ *  the record timed into being whose status is not final is still going: it
+ *  ends at the present. A call the record does not time — an inline-era row —
+ *  keeps the span of the row that holds it. */
+function toCall(key: CallKey, data: unknown, now: number): Call {
   const parsed = rawJson(data), part = object(parsed) ? parsed : {}
-  const state = object(part.state) ? part.state : {}
+  const state = object(part.state) ? part.state : {}, time = object(part.time) ? part.time : {}
   const call = rowCalls({ id: "", type: "assistant", content: [part] })[0]
   const name = typeof part.name === "string" ? part.name : "?"
+  const status = typeof state.status === "string" ? state.status : "?"
+  const created = numeric(time.created), ran = numeric(time.ran)
+  const completed = numeric(time.completed) ?? (created === undefined || CALL_OVER.has(status) ? undefined : now)
   return {
-    seq: key.seq, ordinal: key.ordinal, id: typeof part.id === "string" ? part.id : null, name,
-    status: typeof state.status === "string" ? state.status : "?",
+    seq: key.seq, ordinal: key.ordinal, id: typeof part.id === "string" ? part.id : null, name, status,
     model: modelLabel({ id: key.model_id, variant: key.model_variant }),
-    ms: key.time_updated - key.time_created, created: key.time_created,
+    ms: span(created, completed) ?? key.time_updated - key.time_created,
+    gen: span(created, ran ?? completed), exec: span(ran, completed), created: key.time_created,
     input: state.input ?? null, output: state.content ?? null, error: state.error ?? null,
     inTokens: partTokens({ type: "tool-call", name, input: state.input } as Part),
     outTokens: call ? partTokens({ type: "tool-result", ...call } as Part) : 0,
@@ -645,7 +668,7 @@ function toCall(key: CallKey, data: unknown): Call {
  *  parts are read again then — a lookup by primary key, not a pass over the
  *  store. A key whose payload was not read is not shown. One row is built at a
  *  time: a whole-store export is past what memory or one string can hold. */
-function* callRows(database: Database, kept: readonly CallKey[]): Generator<{ key: CallKey; call: Call }> {
+function* callRows(database: Database, kept: readonly CallKey[], now: number): Generator<{ key: CallKey; call: Call }> {
   const read = database.prepare(overEras(
     (era, index) => `${index} AS era, m.id AS message_id, ${era.ordinal} AS ordinal, ${era.payload} AS data`,
     () => "m.id IN (SELECT value FROM json_each(?))",
@@ -658,7 +681,7 @@ function* callRows(database: Database, kept: readonly CallKey[]): Generator<{ ke
       held = key.message_id
     }
     const data = parts.get(callKey(key))
-    if (data !== undefined) yield { key, call: toCall(key, data) }
+    if (data !== undefined) yield { key, call: toCall(key, data, now) }
   }
 }
 
@@ -740,7 +763,8 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
     const keys = database
       .prepare(`SELECT * FROM (${calls})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${every ? "time_created DESC, session_id, seq DESC, ordinal DESC" : "seq, ordinal"}`)
       .all(...params) as unknown as CallKey[]
-    const rows = callRows(database, bounded(keys, options, every ? "first" : "last"))
+    // One clock for the export: a call still going ends here, and TIME counts from here.
+    const now = Date.now(), rows = callRows(database, bounded(keys, options, every ? "first" : "last"), now)
     const asJson = ({ key, call }: { key: CallKey; call: Call }): Call | ({ session: string } & Call) => (every ? { session: key.session_id, ...call } : call)
     // --lines takes precedence: the format follows the flag, not whether --json is passed too.
     if (options.lines === true) {
@@ -751,15 +775,15 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
       writeJson(rows, asJson)
       return
     }
-    const now = Date.now()
     // The cells, not the rows: a table of a whole store keeps a short line per call, never its payload.
     printTable(
-      [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", "STATUS", "MS", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
+      [...(every ? ["SESSION"] : []), "SEQ", "ORD", "NAME", "STATUS", "MS", "GEN", "EXEC", "IN", "OUT", "INPUT", ...(every ? ["TIME"] : [])],
       Array.from(rows, ({ key, call }) => [
         ...(every ? [key.session_id] : []), String(call.seq), String(call.ordinal), call.name, call.status, duration(call.ms),
+        duration(call.gen ?? undefined), duration(call.exec ?? undefined),
         compact(call.inTokens), compact(call.outTokens), clip(oneline(compactJson(call.input)), 70).body, ...(every ? [since(call.created, now)] : []),
       ]),
-      [...(every ? [false] : []), true, true, false, false, true, true, true, false, ...(every ? [false] : [])],
+      [...(every ? [false] : []), true, true, false, false, true, true, true, true, true, false, ...(every ? [false] : [])],
     )
   } finally {
     database.exec("COMMIT")

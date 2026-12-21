@@ -49,7 +49,15 @@ Providers do not store per-message usage in the database, so estimates are
 the honest ceiling available. `calls` lists one session's tool calls in
 order with status, duration, estimated in/out tokens and the call's input,
 filtered in SQL by `--name`, `--status`, `--grep` (over the call's stored
-JSON) and `--seq`. A name matches whole and as typed, also where the database
+JSON) and `--seq`. The duration, MS, is a call's birth to its end, split
+into GEN (birth to the moment the tool started: the model's generation)
+and EXEC (the tool's own run), both read from the record the host keeps
+beside the call — so MS is not a tool's speed, and a slow MS with a short
+EXEC is time spent before the tool. A call still going is timed to the
+present, so its MS and EXEC grow as long as it runs. A call the record
+does not time — a row of the older inline era — keeps only its row's
+span, and GEN and EXEC print `-` (`null` in `--json`).
+A name matches whole and as typed, also where the database
 stores it JSON-escaped (a quote or backslash in it). `calls all` sweeps every
 session's the same way, newest
 first, with `SESSION` first and a `session` field in `--json`, which makes
