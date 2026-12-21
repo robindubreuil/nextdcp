@@ -97,7 +97,8 @@ Reference for nextdcp; the overview is in the [README](../README.md).
   on the largest real archive (191 million characters), which then retains
   about 320 MB of heap. Later queries answer from it in about 0.7 seconds at
   the default depth and 1.4 seconds at `full`, plus what a write changed
-  since. Corpora are evicted least recently used past 160 million characters
+  since. These are one idle core's times: a core shared with other busy
+  processes takes about twice as long. Corpora are evicted least recently used past 160 million characters
   together; the one in use is kept alone up to twice that, and a larger one
   is not kept, so it is rebuilt at each query. Nothing persists between
   process starts.
