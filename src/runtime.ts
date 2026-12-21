@@ -15,6 +15,7 @@ import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, t
 import { formatDuration, recencyBoost } from "./time.ts"
 import { createModels } from "./models.ts"
 import { createLifecycle } from "./lifecycle.ts"
+import { createLruCache } from "./lru.ts"
 import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
@@ -194,8 +195,11 @@ const currentRender = (sessionID: string, rendered: Rendered | undefined, rows?:
 }
 const GUARD_TIMEOUT = 3 * 60_000
 const TRANSCRIPT_CACHE_CHARS = 8_000_000
-/** Eviction removes whole corpora, so the budget must hold the largest real one
- *  (144,970,233 characters) with room to spare; a larger corpus is not kept. */
+/** Eviction removes whole corpora, so this bounds what every kept corpus holds
+ *  together; the corpus in use is kept alone when larger, up to twice this. The
+ *  largest real archive (191,415,008 characters, 34,492 documents) then retains
+ *  322 MB of heap and answers a query in 1.4 s (0.7 s at the default layer),
+ *  where a build from the archive costs 7–8 s; one above twice this is not kept. */
 const INDEX_CACHE_CHARS = 160_000_000
 /** The measurement window for the live growth rate: the most recent assistant
  *  turns whose durable tokens one backwards walk counts. */
@@ -244,8 +248,7 @@ export function createController(context: Plugin.Context) {
   // The sweeps of every session run one at a time on this tail, off the event loop: a round
   // end returns once its sweep is queued, so no other session's event waits behind a page.
   let sweepTail: Promise<void> = Promise.resolve()
-  const transcripts = new Map<string, Transcript>()
-  let transcriptChars = 0
+  const transcripts = createLruCache<Transcript>(TRANSCRIPT_CACHE_CHARS, (cached) => cached.size)
   // A search document is final for its id until a write names that id, and an episode keeps
   // its row list once its checkpoint exists. What follows the archive is the searchable set:
   // the active chain and each original's episode membership. So the corpus is cached per
@@ -255,34 +258,16 @@ export function createController(context: Plugin.Context) {
   // no position survives) and carries the documents over by id, rendering again only what a
   // write can have changed, so a cut costs its own rows rather than the whole archive.
   // `memo` holds what membership needs per row, so that step reads nothing again. Queries
-  // that arrive during a build share it. The cache is LRU-evicted under its own ceiling,
-  // one whole corpus at a time.
+  // that arrive during a build share it. The cache is LRU-evicted under its own limit,
+  // one whole corpus at a time and never the one in use, the way transcripts are.
   type Memo = { readonly calls: readonly string[]; readonly original: boolean }
   type IndexEntry = { journal: WriteJournal; consumed: number; checkpoint: string | null; seen: number; documents: BuiltDocument[]; chars: number; memo: Map<string, Memo>; calls: string[] }
-  const indexes = new Map<string, IndexEntry>()
-  let indexChars = 0
+  const indexes = createLruCache<IndexEntry>(INDEX_CACHE_CHARS, (entry) => entry.chars, INDEX_CACHE_CHARS * 2)
   const inflight = new Map<string, { journal: WriteJournal; checkpoint: string | null; seen: number; end: number; promise: Promise<SearchDocument[]> }>()
-  const dropIndex = (sessionID: string) => {
-    const cached = indexes.get(sessionID)
-    if (cached === undefined) return
-    indexes.delete(sessionID)
-    indexChars -= cached.chars
-  }
   /** An archive mutation: a corpus built before it is stale at any checkpoint. */
   const touchArchive = (sessionID: string) => { state(sessionID).archive = (state(sessionID).archive ?? 0) + 1 }
-  /** Record a session's corpus, evicting least-recently-used entries so the cache
-   *  stays bounded the way transcripts are; one too large for the whole budget is not kept. */
-  const keepIndex = (sessionID: string, entry: IndexEntry) => {
-    dropIndex(sessionID)
-    if (entry.chars > INDEX_CACHE_CHARS) return
-    indexes.set(sessionID, entry)
-    indexChars += entry.chars
-    for (const [oldest, value] of indexes) {
-      if (indexChars <= INDEX_CACHE_CHARS) break
-      indexes.delete(oldest)
-      indexChars -= value.chars
-    }
-  }
+  /** Record a session's corpus for the queries that follow. */
+  const keepIndex = (sessionID: string, entry: IndexEntry) => { indexes.set(sessionID, entry) }
   const keyFor = (sessionID: string, id: string) => `${sessionID}\0${id}`
   const warn = (where: string, error?: unknown) => {
     const detail = error instanceof Error ? `: ${error.message}` : error === undefined ? "" : `: ${String(error)}`
@@ -1361,12 +1346,9 @@ export function createController(context: Plugin.Context) {
       })
     } finally {
       sessions.delete(sessionID)
-      dropIndex(sessionID)
+      indexes.delete(sessionID)
       sweeps.delete(sessionID)
-      for (const key of [...transcripts.keys()]) if (key.startsWith(`${sessionID}\0`)) {
-        transcriptChars -= transcripts.get(key)!.size
-        transcripts.delete(key)
-      }
+      for (const key of [...transcripts.keys()]) if (key.startsWith(`${sessionID}\0`)) transcripts.delete(key)
     }
   }
 
@@ -1434,12 +1416,8 @@ export function createController(context: Plugin.Context) {
   const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", calls?: ReadonlyMap<string, ArchivedCall>, rows?: ReadonlyMap<string, string>, since?: Rendered) => {
     const journal = since?.journal ?? writeJournal(sessionID), stamp: Rendered = since ?? { journal, at: journal.base + journal.ids.length }
     const episode = episodeRows(id, catalog), own = layer === "conversation" || layer === "thinking" ? new Set(episode.rowIDs) : undefined
-    const key = `${keyFor(sessionID, id)}\0${layer}`, cached = transcripts.get(key)
-    if (cached !== undefined && currentRender(sessionID, cached.rendered, own)) {
-      transcripts.delete(key)
-      transcripts.set(key, cached)
-      return cached
-    }
+    const key = `${keyFor(sessionID, id)}\0${layer}`, cached = transcripts.use(key)
+    if (cached !== undefined && currentRender(sessionID, cached.rendered, own)) return cached
     const read = (rowID: string) => rows?.get(rowID) ?? store.getRow(rowID)
     const texts = await Promise.all(episode.rowIDs.map(read)), rendered = texts.map((text, at) => ({ id: episode.rowIDs[at], text }))
     // Thinking is reasoning alone: no call original is needed to render it.
@@ -1447,14 +1425,7 @@ export function createController(context: Plugin.Context) {
     const files: RecallFile[] = [], echoes: [number, number][] = []
     const text = formatTranscript(id, rendered, { layer, gap: episode.gap, title: episodeNote(catalog.get(id)?.summary ?? "").title, files, echoes, call: (callID) => originals.get(callID) })
     const result = { text, files, echoes, size: text.length + files.reduce((sum, item) => sum + item.file.uri.length, 0), rendered: stamp }
-    if (result.size > TRANSCRIPT_CACHE_CHARS) return result
     transcripts.set(key, result)
-    transcriptChars += result.size
-    for (const [oldest, value] of transcripts) {
-      if (transcriptChars <= TRANSCRIPT_CACHE_CHARS || oldest === key) break
-      transcripts.delete(oldest)
-      transcriptChars -= value.size
-    }
     return result
   }
 
@@ -1657,8 +1628,10 @@ export function createController(context: Plugin.Context) {
           const outsideChain = !rowEpisodes.has(id) && !kept.has(id), episodes = rowEpisodes.get(id), old = prior.get(`${id}\0text`), text = rowsByID.get(id)
           // Without a document and without the row at hand this is a user row that renders
           // empty: it joins no corpus.
+          // An original's home is a user, shell or skill row: no assistant row, so no tool
+          // part of it needs a call, and none is resolved here.
           if (text !== undefined) {
-            const body = formatRow(text, (callID) => byID.get(callID))
+            const body = formatRow(text)
             if (body) built.push({ id, text: body, layer: "tools", outsideChain, episodes })
           } else if (old) built.push({ ...old, outsideChain, episodes })
         }
@@ -1666,11 +1639,7 @@ export function createController(context: Plugin.Context) {
       }
       let documents: readonly SearchDocument[]
       for (;;) {
-        const cached = indexes.get(sessionID)
-        if (cached !== undefined) { // refresh the LRU position, as transcripts do
-          indexes.delete(sessionID)
-          indexes.set(sessionID, cached)
-        }
+        const cached = indexes.use(sessionID)
         const journal = writeJournal(sessionID), end = journal.base + journal.ids.length, building = inflight.get(sessionID)
         // A corpus of this checkpoint and serial that has applied every write so far is the answer.
         if (cached !== undefined && cached.journal === journal && cached.consumed === end && cached.checkpoint === checkpoint && cached.seen === seen) { documents = cached.documents; break }
@@ -1693,7 +1662,7 @@ export function createController(context: Plugin.Context) {
             if (!lifecycle.signal(sessionID).aborted) keepIndex(sessionID, { journal, consumed: end, checkpoint, seen, documents: result.documents,
               chars: result.documents.reduce((sum, document) => sum + document.text.length, 0), memo: result.memo, calls: result.calls })
             return result.documents
-          } catch (error) { dropIndex(sessionID); throw error }
+          } catch (error) { indexes.delete(sessionID); throw error }
           finally { if (inflight.get(sessionID) === flight) inflight.delete(sessionID) }
         }
         const flight = { journal, checkpoint, seen, end, promise: run() }
@@ -2032,7 +2001,7 @@ export function createController(context: Plugin.Context) {
       await Promise.allSettled([...deletions])
       // A pass in flight aborts with its session; one still queued finds it closed.
       await sweepTail
-      sessions.clear(); transcripts.clear(); transcriptChars = 0; graduatedCache.clear(); indexes.clear(); indexChars = 0; inflight.clear(); sweeps.clear(); dropWriteJournals()
+      sessions.clear(); transcripts.clear(); graduatedCache.clear(); indexes.clear(); inflight.clear(); sweeps.clear(); dropWriteJournals()
     },
   }
 }

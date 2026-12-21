@@ -811,6 +811,27 @@ test("a strip re-renders nothing: its journal mark changes no document", async (
   assert.ok(!h.storage.reads.some((key) => key.startsWith("sessions/s/rows/") || key.startsWith("sessions/s/calls/")), "nothing is read again for a strip")
 })
 
+test("a cut that journals a tool row again keeps its call document's real output", async () => {
+  const h = harness()
+  const whole = { id: "a1", type: "assistant", content: [{ type: "tool", id: "call-cutagain", name: "read", state: { status: "completed", input: {}, content: [{ type: "text", text: "cutagainoutputneedle" }] } }] }
+  const raw = JSON.stringify(whole)
+  assert.equal(await h.store.saveCall(rowCalls(whole)[0]), true)
+  await h.storage.set("sessions/s/rows/a1", raw)
+  assert.match(await h.controller.recall("s", { query: "cutagainoutputneedle", layer: "tools" }), /recall id=call-cutagain page 1/)
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  // The next cut archives the row once more through the store: it lands without its output copy.
+  const first = await compactRows(h, [user("u1", "cutagain wording"), whole, running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "cutagainoutputneedle", layer: "tools" }), /recall id=call-cutagain page 1/)
+  assert.equal(scans, 0, "the corpus is refreshed from the journal's delta alone")
+  const page = await h.controller.recall("s", { id: "call-cutagain" })
+  assert.match(page, /cutagainoutputneedle/, "the call original renders its output")
+  assert.doesNotMatch(page, /Tool output unavailable/)
+  assert.match(await h.controller.recall("s", { id: "E1", layer: "tools" }), /cutagainoutputneedle/, "the episode's fetch resolves the row's call from its original")
+})
+
 test("a row archived after its episode rendered repairs the gap on the next query", async () => {
   const h = harness()
   const first = await compactRows(h, [user("u1", "gapwording"), assistant("a1", "the gapneedle stands here"), running("c1")])

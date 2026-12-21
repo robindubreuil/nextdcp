@@ -63,7 +63,10 @@ so omitted details return through `recall`.
   transcript passages and elided tool data (at most 40 hits per query, up to
   four excerpts per page); a query's `layer` selects the depth, and originals
   return in pages of at most 6,000 characters — complete in one call up to
-  30,000.
+  30,000. A session's corpus is built from its archive once and kept in
+  memory, bounded: on the largest real archive (191 million characters) the
+  first query takes about 7 seconds and later ones under a second at the
+  default depth, and a write costs the next query only what it changed.
 - **Sessions.** A working state replaces the whole cut, so OpenCode keeps no
   verbatim recent tail beside it. Forks copy their inherited checkpoint chain
   into independent storage; ordinary subagents do not inherit archives.
@@ -219,6 +222,10 @@ everyday use:
   semantic completeness or that a retirement is justified.
 - Lanes are a snapshot at the last cut, not a live plan: between cuts the
   conversation is the truth, and `done` is its author's claim.
+- The first `recall` query after a process start builds the session's corpus:
+  seconds on a very large archive (about 7 on one of 191 million characters),
+  and about 320 MB of memory while it is kept. Later queries answer from it in
+  under a second at the default depth.
 - **Deleting a session is not complete erasure of its summaries.** Committed
   notes deliberately survive under that project and can contain sensitive
   material.

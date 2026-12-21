@@ -92,6 +92,15 @@ Reference for nextdcp; the overview is in the [README](../README.md).
 - Native compaction renders its recent tail as text and clips individual tool
   outputs; the archived originals are available through `recall` when the
   archive is intact.
+- Recall keeps each session's search corpus in process memory. The first
+  query after a process start builds it from the archive: about 7–8 seconds
+  on the largest real archive (191 million characters), which then retains
+  about 320 MB of heap. Later queries answer from it in about 0.7 seconds at
+  the default depth and 1.4 seconds at `full`, plus what a write changed
+  since. Corpora are evicted least recently used past 160 million characters
+  together; the one in use is kept alone up to twice that, and a larger one
+  is not kept, so it is rebuilt at each query. Nothing persists between
+  process starts.
 - Enabling the plugin after history was already compacted cannot restore raw
   data that it never archived. Summaries remain lossy; recall must be used for
   omitted details. Lower token usage does not by itself guarantee lower total

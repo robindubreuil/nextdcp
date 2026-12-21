@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { adoptNative, noted, renderHandoff, resolveMemory } from "../src/memory.ts"
-import { createProjectStore, createStore, dropWriteJournal, rowCalls, writeJournal } from "../src/store.ts"
+import { createProjectStore, createStore, dropWriteJournal, dropWriteJournals, rowCalls, writeJournal } from "../src/store.ts"
 import { renderWorking } from "../src/working.ts"
 
 class MemoryStorage {
@@ -295,6 +295,94 @@ test("a legacy whole row is stripped once every one of its calls holds that outp
   assert.equal(await store.compactRow("user", scanned(kv, "user")), "clean", "a row without a completed call has nothing to strip")
   assert.equal(await store.compactRow("e", { not: "text" }), "kept", "a row not stored as text is bad data too")
   assert.equal(kv.writes.length, 0, "kept and clean rows are never written")
+})
+
+test("a checkpoint record is parsed once per storage: a read fills the cache, a save writes through it and replaces another storage's entry, a failed save changes nothing, the record is frozen, and dropped session state reads again", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s", () => {})
+  let reads = 0
+  const get = kv.get.bind(kv)
+  kv.get = async (key) => { if (key.includes("/checkpoints/")) reads++; return get(key) }
+  const record = (id, parent, summary) => ({ id, parent, episode: { id: "E1", summary, rowIDs: [] } })
+  kv.values.set("sessions/s/checkpoints/k1", JSON.stringify(record("k1", null, "Title: First")))
+  assert.deepEqual(await store.chain("k1"), new Map([["k1", record("k1", null, "Title: First")]]))
+  assert.equal(reads, 1, "read from storage once")
+  await store.chain("k1")
+  await store.getCheckpoint("k1")
+  assert.equal(reads, 1, "then from the cache")
+  await store.saveCheckpoint(record("k1", null, "Title: Rewritten"))
+  assert.equal(reads, 1, "a save writes through and reads nothing")
+  assert.equal((await store.getCheckpoint("k1")).episode.summary, "Title: Rewritten")
+  assert.equal(JSON.parse(kv.values.get("sessions/s/checkpoints/k1")).episode.summary, "Title: Rewritten", "and storage holds it")
+  // Another store over the session, as another host context is: it reads what was saved, and its save is seen here.
+  const other = createStore(kv, "s", () => {})
+  assert.equal((await other.getCheckpoint("k1")).episode.summary, "Title: Rewritten")
+  await other.saveCheckpoint(record("k1", null, "Title: Other"))
+  assert.equal((await store.getCheckpoint("k1")).episode.summary, "Title: Other")
+  // A failed save lands nothing and leaves the cache as storage.
+  kv.fail = (key) => key.includes("/checkpoints/")
+  await assert.rejects(store.saveCheckpoint(record("k1", null, "Title: Failed")))
+  kv.fail = () => false
+  assert.equal((await store.getCheckpoint("k1")).episode.summary, "Title: Other")
+  // The cache holds the record as stored, not the caller's object.
+  const saved = record("k2", "k1", "Title: Child")
+  await store.saveCheckpoint(saved)
+  saved.episode.summary = "Title: Mutated"
+  assert.equal((await store.getCheckpoint("k2")).episode.summary, "Title: Child")
+  assert.deepEqual([...(await store.chain("k2")).keys()], ["k2", "k1"], "the parent comes from the cache")
+  assert.equal(reads, 1, "nothing more was read")
+  // A cached record is frozen all the way down: no reader changes what the others share.
+  const held = await store.getCheckpoint("k2")
+  assert.ok(Object.isFrozen(held) && Object.isFrozen(held.episode) && Object.isFrozen(held.episode.rowIDs))
+  assert.throws(() => { held.episode.summary = "Title: Changed" }, TypeError)
+  // Another storage under the same session id is another world: each store reads and saves its own records.
+  const foreign = createStore(new MemoryStorage(), "s", () => {})
+  assert.equal(await foreign.getCheckpoint("k2"), undefined, "nothing of this storage answers there")
+  await foreign.saveCheckpoint(record("k2", null, "Title: Elsewhere"))
+  assert.equal((await store.getCheckpoint("k2")).episode.summary, "Title: Child", "a save there replaces the entry, and this storage is read again")
+  assert.equal((await foreign.getCheckpoint("k2")).episode.summary, "Title: Elsewhere")
+  assert.equal(reads, 2)
+  dropWriteJournal("s")
+  assert.equal((await store.getCheckpoint("k2")).episode.summary, "Title: Child", "read again once the session's state is dropped, and this storage's own record")
+  assert.equal(reads, 3)
+})
+
+test("a session's checkpoint cache holds its records only while the session is among the ones used most recently, and a chain past the character limit is read again", async () => {
+  const kv = new MemoryStorage()
+  let reads = 0
+  const get = kv.get.bind(kv)
+  kv.get = async (key) => { if (key.includes("/checkpoints/")) reads++; return get(key) }
+  const record = (id, summary) => ({ id, parent: null, episode: { id: "E1", summary, rowIDs: [] } })
+  // Nine sessions save one record each: the first is the one put out of the eight kept.
+  const stores = Array.from({ length: 9 }, (_, at) => createStore(kv, `recent-${at}`, () => {}))
+  for (const [at, store] of stores.entries()) await store.saveCheckpoint(record("k", `Title: ${at}`))
+  assert.equal(reads, 0, "a save reads nothing")
+  await Promise.all(stores.slice(1).map((store) => store.getCheckpoint("k")))
+  assert.equal(reads, 0, "the eight used most recently are served from their caches")
+  assert.equal((await stores[0].getCheckpoint("k")).episode.summary, "Title: 0")
+  assert.equal(reads, 1, "the ninth back is read again, and is then the one used most recently")
+  await stores[0].getCheckpoint("k")
+  assert.equal(reads, 1)
+  assert.equal((await stores[1].getCheckpoint("k")).episode.summary, "Title: 1")
+  assert.equal(reads, 2, "so the next oldest leaves in its turn")
+  // Two records of 17 million characters each do not fit the 32 million of one session.
+  const large = new MemoryStorage()
+  let bigReads = 0
+  const largeGet = large.get.bind(large)
+  large.get = async (key) => { if (key.includes("/checkpoints/")) bigReads++; return largeGet(key) }
+  const big = createStore(large, "large-chain", () => {})
+  await big.saveCheckpoint(record("one", "x".repeat(17_000_000)))
+  await big.saveCheckpoint(record("two", "y".repeat(17_000_000)))
+  await big.getCheckpoint("two")
+  assert.equal(bigReads, 0, "the latest record is held")
+  await big.getCheckpoint("one")
+  assert.equal(bigReads, 1, "the other was evicted and is read again")
+  await big.getCheckpoint("two")
+  assert.equal(bigReads, 2, "and its read put the second out in turn")
+  dropWriteJournals()
+  await big.getCheckpoint("one")
+  assert.equal(bigReads, 3, "with every session's state dropped, nothing is held")
+  assert.equal((await stores[8].getCheckpoint("k")).episode.summary, "Title: 8")
+  assert.equal(reads, 3)
 })
 
 test("the write journal names every landed archive write with its kind, in write order, and never a failed one", async () => {

@@ -2,6 +2,7 @@ import type { ArchivedCall } from "./tokens.ts"
 import { planCut, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { object } from "./guards.ts"
 import { episodeNote } from "./working.ts"
+import { createLruCache, type LruCache } from "./lru.ts"
 import type { UserSource } from "./user-sources.ts"
 import { closeCycle, effectiveBudget, thermostatModels, type BudgetBounds, type ThermostatEntry, type ThermostatModels } from "./thermostat.ts"
 
@@ -113,8 +114,47 @@ export const writeJournal = (sessionID: string): WriteJournal => {
   if (journal === undefined) journals.set(sessionID, journal = { base: 0, ids: [] })
   return journal
 }
-export const dropWriteJournal = (sessionID: string) => { journals.delete(sessionID) }
-export const dropWriteJournals = () => { journals.clear() }
+// A checkpoint record changes only through a session store's saveCheckpoint, in whichever host
+// context or module copy, so it is parsed once per storage: a cache per session and record id,
+// filled by a read and written through by a save once it has landed. An entry belongs to the
+// storage object it was last read or written through: the stores over one storage share it, and
+// a save through any storage replaces it, so none serves a record another storage holds
+// differently. It holds what storage holds, frozen all the way down: a reader gets it as is and
+// cannot change what others share. Shared and dropped like the journals. Past its limit the least
+// recently used records go, so a chain larger than it is read again at each query, as every
+// chain was before.
+type CachedCheckpoint = { readonly record: Checkpoint; readonly chars: number; readonly storage: Storage }
+const CHECKPOINTS = Symbol.for("nextdcp.checkpoints.v1")
+const checkpointCaches = (globalThis as typeof globalThis & { [CHECKPOINTS]?: Map<string, LruCache<CachedCheckpoint>> })[CHECKPOINTS] ??= new Map()
+/** Per session. The largest real chain measured, 973 records, is 13 MB of JSON. */
+const CHECKPOINT_CHARS = 32_000_000
+/** ...and for the sessions used most recently alone: a server outlives many sessions, and
+ *  each would else keep its chain parsed for the process's life. One dropped is read again
+ *  on its return, as a chain past `CHECKPOINT_CHARS` is. */
+const CHECKPOINT_SESSIONS = 8
+const checkpointCache = (sessionID: string) => {
+  let cache = checkpointCaches.get(sessionID)
+  // Touched sessions leave and re-enter, so a Map's insertion order is its order of use.
+  checkpointCaches.delete(sessionID)
+  if (cache === undefined) {
+    cache = createLruCache<CachedCheckpoint>(CHECKPOINT_CHARS, (cached) => cached.chars)
+    for (const oldest of checkpointCaches.keys()) {
+      if (checkpointCaches.size < CHECKPOINT_SESSIONS) break
+      checkpointCaches.delete(oldest)
+    }
+  }
+  checkpointCaches.set(sessionID, cache)
+  return cache
+}
+/** A decoded record's JSON values, each frozen with all it holds. */
+const frozen = (value: unknown): void => {
+  if (value === null || typeof value !== "object") return
+  Object.freeze(value)
+  for (const item of Object.values(value)) frozen(item)
+}
+/** A session's in-process state goes with it: its write journal and its checkpoint cache. */
+export const dropWriteJournal = (sessionID: string) => { journals.delete(sessionID); checkpointCaches.delete(sessionID) }
+export const dropWriteJournals = () => { journals.clear(); checkpointCaches.clear() }
 const record = (sessionID: string, mark: string) => {
   const journal = writeJournal(sessionID)
   if (journal.ids.length >= JOURNAL_CAP) { journal.base += journal.ids.length; journal.ids = [] }
@@ -486,8 +526,22 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     await put(key("pending", pending.id), archived)
     return archived
   }
-  const getCheckpoint = (id: string) => get<Checkpoint>(key("checkpoints", id))
-  const saveCheckpoint = (checkpoint: Checkpoint) => put(key("checkpoints", checkpoint.id), checkpoint)
+  /** A record is read from storage once; only one whose id matches is kept. */
+  const getCheckpoint = async (id: string) => {
+    const cache = checkpointCache(sessionID), cached = cache.use(id)
+    if (cached !== undefined && cached.storage === storage) return cached.record
+    const name = key("checkpoints", id), raw = await storage.get(name), record = decode<Checkpoint>(raw, name)
+    if (record?.id === id) { frozen(record); cache.set(id, { record, chars: (raw as string).length, storage }) }
+    return record
+  }
+  /** The one write to a record. It lands before the cache holds it, and the cache holds the record as stored. */
+  const saveCheckpoint = async (checkpoint: Checkpoint) => {
+    const name = key("checkpoints", checkpoint.id), text = encode(checkpoint)
+    await storage.set(name, text)
+    const record = decode<Checkpoint>(text, name) as Checkpoint
+    frozen(record)
+    checkpointCache(sessionID).set(checkpoint.id, { record, chars: text.length, storage })
+  }
   /** Every committed episode's note text and end time, unreadable records skipped:
    *  the graduation input when this session is deleted. */
   const episodeNotes = async (): Promise<{ readonly note: string; readonly end: number }[]> => (await all("checkpoints")).flatMap(({ id, value }) => {

@@ -63,6 +63,32 @@ page; a bare number names nothing specific and is never pointed at. Digits a
 query gives only inside a longer identifier (the `7` of `gamma-7`) weigh
 nothing on a page holding no query identifier whole: matched alone, they are
 another identifier's digits, a count or a date.
+
+The archive is not scanned per query. The first query builds a session's
+**corpus** — every searchable document, rendered once — and keeps it in
+process memory; later queries rank it directly. On the largest real archive,
+191 million characters, a build takes 7–8 seconds and a later query 0.7
+seconds at the default depth and 1.4 seconds at `full`, and the corpus
+retains about 320 MB of heap. Corpora are evicted least recently used first
+past 160 million characters together (counted in document text), never the one
+a query is using, which is kept alone up to twice that; a larger one is not
+kept. A write under another session may still evict a corpus a slower query
+holds: that query finishes on the documents it holds, and the session's next
+query rebuilds. Every write the
+process lands under a session — a row archived, a call saved, a row stripped
+of the output copies its calls hold — is noted in that session's **write
+journal**, and the corpus carries the journal position it was read at. After
+a cut or a revert the next query reads only what was written since and
+renders again only the documents a write can have changed, carrying every
+other document over; queries that arrive during a build share it. A full scan
+returns only when no position survives: a first build, a deleted session, a
+disposed plugin, or more than 100,000 writes since. Rendered transcripts are
+kept the same way under 8 million characters and carry the same stamp, so one
+is rendered again only when a write can change what it shows. A checkpoint
+record is parsed once per storage — at most 32 million characters per
+session, evicted the same way, and for the eight sessions used most recently
+alone: a server outlives many sessions, and one put out is read again when it
+returns — rather than at each read of a chain.
 If the relevant episode is known, add a query-only scope, for example
 `recall({ query: "requestCompact", episode: "E16", layer: "tools" })`.
 This searches only that active episode's evidence; it never silently widens a

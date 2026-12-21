@@ -534,6 +534,13 @@ function closeRun(scan: Scan, opened: number, end: number, ascii: boolean): void
  *  above 0x80, a run still open at `to` — is read to its end and taken by `closeRun`. The
  *  word count and the open page's bound stay in locals, written back around each call that
  *  reads them. */
+/** The first index in [i, stop) whose unit's kind is not `prev`, else `stop`: the stepping on of
+ *  `scanRange`, on its own because a loop with no call lets TurboFan check its two typed arrays
+ *  once instead of per unit, which measured a third of the cost per unit. */
+function nextShift(units: Uint16Array, i: number, stop: number, prev: number): number {
+  while (i < stop && KIND[units[i]] === prev) i++
+  return i
+}
 function scanRange(scan: Scan, document: SearchDocument, page: number, from: number, to: number): (Match | undefined)[] | undefined {
   const cursor = scan.cursor, text = document.text, lexicon = scan.lexicon, pair = lexicon.pair, bounds = pageBounds(text, RECALL_PAGE_CHARS)
   scan.document = document
@@ -546,9 +553,8 @@ function scanRange(scan: Scan, document: SearchDocument, page: number, from: num
   let units = cursor.units
   const base = cursor.base, limit = cursor.from - base, stop = Math.min(to, text.length) - base, plain = cursor.echoes.length === 0
   let i = cursor.at - base, prev = 0, start = 0, armed = false, total = scan.total, pageEnd = bounds[page + 1]
-  while (i < stop) {
+  while ((i = nextShift(units, i, stop, prev)) < stop) {
     const kind = KIND[units[i]]
-    if (kind === prev) { i++; continue }
     if (kind === 0) {
       if (armed) {
         scan.total = total
