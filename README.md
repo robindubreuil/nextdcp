@@ -64,9 +64,10 @@ so omitted details return through `recall`.
   four excerpts per page); a query's `layer` selects the depth, and originals
   return in pages of at most 6,000 characters — complete in one call up to
   30,000. A session's corpus is built from its archive once and kept in
-  memory, bounded: on the largest real archive (191 million characters) the
-  first query takes about 7 seconds and later ones under a second at the
-  default depth, and a write costs the next query only what it changed.
+  memory, sized to the machine's memory: on the largest real archive (197
+  million characters) the first query takes about 8 seconds and later ones
+  under a second at the default depth, and a write costs the next query only
+  what it changed.
 - **Sessions.** A working state replaces the whole cut, so OpenCode keeps no
   verbatim recent tail beside it. Forks copy their inherited checkpoint chain
   into independent storage; ordinary subagents do not inherit archives.
@@ -177,6 +178,7 @@ reported usage when compared against a model's window.
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message; `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
 | `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions, references and the spill pointer. Constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Warnings are logged regardless. |
+| `indexCache` | a 32nd of the machine's memory in characters, 160 million at least | How much document text the search corpora of all sessions hold together in memory, a container's limit counting where it is lower. Past it the least recently used session's corpus is rebuilt at its next query, with one warning in the log; the corpus a query is using never leaves. |
 
 The options in full are in [docs/options.md](docs/options.md), and the automatic
 threshold in [docs/safeguard.md](docs/safeguard.md#adaptive-baseline).
@@ -196,9 +198,12 @@ everyday use:
 - Lanes are a snapshot at the last cut, not a live plan: between cuts the
   conversation is the truth, and `done` is its author's claim.
 - The first `recall` query after a process start builds the session's corpus:
-  seconds on a very large archive (about 7 on one of 191 million characters),
-  and about 320 MB of memory while it is kept. Later queries answer from it in
-  under a second at the default depth.
+  about 8 seconds on the largest real archive (197 million characters), which
+  then takes about 330 MB of memory while it is kept and about 480 MB more
+  while it is built. Later queries answer from it in under a second at the
+  default depth. Sessions' corpora are kept together up to a 32nd of the
+  machine's memory in characters (`indexCache` replaces that): past it a
+  session's corpus is rebuilt at its next query, with a warning in the log.
 - **Deleting a session is not complete erasure of its summaries.** Committed
   notes deliberately survive under that project and can contain sensitive
   material.

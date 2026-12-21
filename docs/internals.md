@@ -67,12 +67,19 @@ another identifier's digits, a count or a date.
 The archive is not scanned per query. The first query builds a session's
 **corpus** — every searchable document, rendered once — and keeps it in
 process memory; later queries rank it directly. On the largest real archive,
-191 million characters, a build takes 7–8 seconds and a later query 0.7
-seconds at the default depth and 1.4 seconds at `full`, and the corpus
-retains about 320 MB of heap. Corpora are evicted least recently used first
-past 160 million characters together (counted in document text), never the one
-a query is using, which is kept alone up to twice that; a larger one is not
-kept. A write under another session may still evict a corpus a slower query
+197 million characters in 35,621 documents, a build takes 8 seconds and a
+later query 0.7 seconds at the default depth and 1.4 seconds at `full`. The
+corpus retains about 330 MB of heap (1.7 bytes a character) and its build
+peaks about 480 MB above that: the build holds the archive's rows only until
+the last episode listing each has read them. Corpora are kept together up to
+a 32nd of the memory the process may fill (the machine's total, or the lower
+limit of the container it runs in), counted in characters of document text
+and never under 160 million; the `indexCache` option replaces that figure.
+Past it the least recently used corpus leaves, never the one a query is
+using, which is kept whatever its size. A session that finds its corpus gone
+rebuilds it at its next query and is told why once, in the log. Builds run
+one at a time, so a first query can wait for another session's. A write under
+another session may still evict a corpus a slower query
 holds: that query finishes on the documents it holds, and the session's next
 query rebuilds. Every write the
 process lands under a session — a row archived, a call saved, a row stripped

@@ -1309,12 +1309,16 @@ written through by a save — for the eight sessions used most recently, 32 mill
 characters each (the largest real chain, 973 records, is 13 MB of JSON).
 The search corpus is cached per session under the checkpoint, the archive serial
 (every local archive, chain, fork or cut bumps it) and the write journal position
-its facts were read at, LRU-evicted whole corpora at a time under its own
-160-million-character limit, never the one in use: one larger than the limit is kept
-alone, up to twice it, and one above that is not kept. The largest real archive (191 M
-characters, 34,492 documents) is above the limit and kept alone, at 322 MB of heap,
-where a build from the archive costs 7–8 s and a kept corpus answers in 1.4 s (0.7 s
-at the default layer).
+its facts were read at, LRU-evicted whole corpora at a time under a limit of a 32nd
+of the memory the process may fill (the machine's total, or its cgroup's limit
+where lower) in characters of document text, 160 M at least, the `indexCache`
+option in place of it — and never the one in use, which is kept whatever its size,
+since refusing it would rebuild it at every query. A session put out is told once,
+at the rebuild it costs. Builds run one at a time, each holding a whole archive's
+rows while it runs. The largest real archive (197 M characters, 35,621 documents;
+484 M is this machine's limit) builds in 7.6 s, peaking 476 MB over the heap it
+keeps (2.4 B/char) and keeping 332 MB (1.7 B/char); a kept corpus answers in
+1.4 s (0.7 s at the default layer).
 A mutation outdates an entry instead of dropping it. A write journal per session,
 shared across store instances and dropped with the session or the process, names
 every landed archive write in order — a row archived, a call saved, a row stripped of
@@ -1559,7 +1563,7 @@ src/
   estimate.ts    retained/growth/evidence/request meters and calibration
   thermostat.ts  versioned adaptive baseline bounds and +50%/−20% updates
   safeguard.ts   fresh-evidence allowance, pause detection and reminder spacing
-  host.ts        host-database location
+  host.ts        host-database location; the memory this process may fill, under a cgroup limit where lower
   cli.ts         ocq, a read-only inspector for the local OpenCode session database
   outcome.ts     what a checkpoint result says — phrases, classes and reasons — as the runtime writes it and ocq reads it back
   health.ts      the build a call is laid to (Builds); ocq health: calls by build and outcome, upgrade windows, cuts by author

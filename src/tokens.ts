@@ -4,7 +4,8 @@
 import { object } from "./guards.ts"
 
 export type Part = { readonly type: string }
-export type Message = { readonly content: readonly Part[] }
+/** A request message. The SDK lets a user or system message carry its text as a plain string in place of parts. */
+export type Message = { readonly content: readonly Part[] | string }
 export type ArchivedCall = { readonly id: string; readonly name: string; readonly input: unknown; readonly result: { readonly type: string; readonly value: unknown } }
 
 // Non-CJK text matches the native chars/4 estimate. Han, kana and hangul are
@@ -42,4 +43,4 @@ export function partTokens(part: Part): number {
 }
 
 export const messageTokens = (messages: readonly Message[]) =>
-  messages.reduce((sum, message) => sum + message.content.reduce((n, part) => n + partTokens(part), 0), 0)
+  messages.reduce((sum, message) => sum + (typeof message.content === "string" ? tokens(message.content) : message.content.reduce((n, part) => n + partTokens(part), 0)), 0)

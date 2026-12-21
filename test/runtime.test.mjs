@@ -873,6 +873,92 @@ test("the index cache keeps a corpus larger than one transcript and does not evi
   assert.equal(out.join("  "), "s:2  s:0  t:2  t:0  s:0  t:0  s:0  t:0  s:0", "[2 = corpus built, 0 = served from the cache]")
 })
 
+test("under an indexCache too small for two corpora each session is warned once, at the rebuild another session cost it", async (t) => {
+  const warnings = []
+  t.mock.method(console, "warn", (text) => warnings.push(text))
+  const h = harness({ indexCache: 5_000_000 })
+  await h.store.archiveRows(Array.from({ length: 9 }, (_, i) => readStep(`s${i}`, 1_000_000, i)))
+  await createStore(h.storage, "t").archiveRows([readStep("t0", 100, 1)])
+  let scans = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async (options) => { scans++; return scan(options) }
+  const query = async (sessionID) => { scans = 0; await h.controller.recall(sessionID, { query: "zzqqxxvv" }); return scans }
+  const out = [], counts = []
+  for (const id of ["s", "s", "t", "s", "t", "s", "t"]) {
+    out.push(`${id}:${await query(id)}`)
+    counts.push(warnings.length)
+  }
+  // t's build puts s out; s's next query rebuilds and says so; t's likewise; then silence.
+  assert.equal(counts.join(" "), "0 0 0 1 2 2 2", "each session is told once, at the rebuild the other cost it")
+  assert.equal(out.join("  "), "s:2  s:0  t:2  s:2  t:2  s:2  t:2", "each corpus is built again at every return: neither stays under the limit together")
+  assert.equal(warnings.length, 2, "one warning for each session, however many rebuilds follow")
+  for (const id of ["s", "t"]) {
+    const own = warnings.filter((text) => text.includes(`index ${id}:`))
+    assert.equal(own.length, 1)
+    assert.match(own[0], new RegExp(`^\\[nextdcp\\] index ${id}: rebuilt in [\\d.]+ s because another session's corpus put it out of the cache \\(5 M characters together\\); the indexCache option raises that$`))
+  }
+})
+
+/** A session with one archived compaction behind it: a cut archives the rows and completes. */
+const archiveSession = async (h, sessionID, text) => {
+  h.state.rows = [user("u1", text), running("c1")]
+  const item = event(sessionID)
+  await h.controller.onCompaction(item)
+  assert.ok(item.result, "custom compaction must produce a checkpoint")
+  h.state.rows = [completed("c1", item.result), user("live", "x")]
+}
+
+test("builds run one at a time: two sessions' cold queries never overlap their scans of the archive", async () => {
+  const h = harness()
+  await archiveSession(h, "s", "onesessionneedle wording")
+  await archiveSession(h, "t", "othersessionneedle wording")
+  // Which sessions have a scan of their rows or calls in flight, one count each.
+  const inflight = new Map()
+  let overlap = 0
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async ({ prefix, ...options }) => {
+    if (!/\/(rows|calls)/.test(prefix)) return scan({ prefix, ...options })
+    const owner = prefix.slice(0, prefix.indexOf("/", "sessions/".length))
+    inflight.set(owner, (inflight.get(owner) ?? 0) + 1)
+    if (inflight.size > 1) overlap++
+    try { await setImmediate(); return await scan({ prefix, ...options }) } finally {
+      if (inflight.get(owner) === 1) inflight.delete(owner); else inflight.set(owner, inflight.get(owner) - 1)
+    }
+  }
+  const answers = await Promise.all([h.controller.recall("s", { query: "onesessionneedle" }), h.controller.recall("t", { query: "othersessionneedle" })])
+  for (const answer of answers) assert.match(answer, /Historical evidence, page 1 of 1 \(1 hit\)/)
+  assert.equal(overlap, 0, "a build holds a whole archive's facts while it runs, so a second waits for the first")
+})
+
+test("a session deleted while its build waits for another's builds nothing", async () => {
+  const h = harness()
+  await archiveSession(h, "s", "onesessionneedle wording")
+  await archiveSession(h, "t", "othersessionneedle wording")
+  // s's first read of its rows stays open until t's query has queued behind it.
+  const scanned = new Set()
+  let release, opened
+  const open = new Promise((resolve) => { opened = resolve })
+  const scan = h.storage.scan.bind(h.storage)
+  h.storage.scan = async ({ prefix, ...options }) => {
+    const owner = prefix.slice("sessions/".length, prefix.indexOf("/", "sessions/".length))
+    if (/\/(rows|calls)/.test(prefix)) {
+      scanned.add(owner)
+      if (owner === "s" && release === undefined) { opened(); await new Promise((resolve) => { release = resolve }) }
+    }
+    return scan({ prefix, ...options })
+  }
+  const first = h.controller.recall("s", { query: "onesessionneedle" })
+  await open
+  const second = h.controller.recall("t", { query: "othersessionneedle" })
+  await setImmediate()
+  const deleting = h.controller.onDeleted("t")
+  release()
+  assert.match(await first, /Historical evidence, page 1 of 1 \(1 hit\)/)
+  assert.doesNotMatch(await second, /othersessionneedle/, "the deleted session's query is answered from nothing")
+  await deleting
+  assert.ok(scanned.has("s") && !scanned.has("t"), "the build the deleted session had queued never reads its archive")
+})
+
 test("deleted sessions graduate their episode notes into the project archive; a fresh session searches and fetches them", async () => {
   const h = harness()
   await compactRows(h, [user("u1", "needle wording"), running("c1")])

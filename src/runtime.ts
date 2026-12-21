@@ -16,6 +16,7 @@ import { formatDuration, recencyBoost } from "./time.ts"
 import { createModels } from "./models.ts"
 import { createLifecycle } from "./lifecycle.ts"
 import { createLruCache } from "./lru.ts"
+import { addressableMemory } from "./host.ts"
 import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
@@ -119,6 +120,9 @@ type SessionState = {
   guard?: ReturnType<typeof setTimeout>
   /** Counts the session's archive mutations: a search corpus built before the latest one is stale. */
   archive?: number
+  /** `pending` once another session's corpus has put this one out of the corpus cache:
+   *  said once, at the rebuild it costs, then `said`. */
+  evicted?: "pending" | "said"
   admission?: Promise<Admission>
   attempt?: { key: string; time: number; reason: string }
   cooldownUntil?: number
@@ -200,12 +204,14 @@ const currentRender = (sessionID: string, rendered: Rendered | undefined, rows?:
 }
 const GUARD_TIMEOUT = 3 * 60_000
 const TRANSCRIPT_CACHE_CHARS = 8_000_000
-/** Eviction removes whole corpora, so this bounds what every kept corpus holds
- *  together; the corpus in use is kept alone when larger, up to twice this. The
- *  largest real archive (191,415,008 characters, 34,492 documents) then retains
- *  322 MB of heap and answers a query in 1.4 s (0.7 s at the default layer),
- *  where a build from the archive costs 7–8 s; one above twice this is not kept. */
-const INDEX_CACHE_CHARS = 160_000_000
+/** Characters of document text every kept corpus holds together at most, before the least
+ *  recently used leaves: a 32nd of the memory this process may fill, and never under
+ *  `INDEX_CACHE_FLOOR`. The floor holds below 5 GB, where the fixed limit did; a 16 GB
+ *  machine holds 484 M characters, about 800 MB of heap at the 1.7 bytes a character of
+ *  a built corpus costs — its three largest real archives (197 M, 145 M and 96 M
+ *  characters) together. The `indexCache` option replaces the limit. */
+export const INDEX_CACHE_FLOOR = 160_000_000
+export const indexCacheLimit = (memory: number): number => Math.max(INDEX_CACHE_FLOOR, Math.floor(memory / 32))
 /** The measurement window for the live growth rate: the most recent assistant
  *  turns whose durable tokens one backwards walk counts. */
 const RECENT_TURNS = 10
@@ -237,6 +243,7 @@ export function createController(context: Plugin.Context) {
   const ctx = { ...context, storage: lifecycle.storage }
   const rawMemory = object(ctx.options.memory) ? ctx.options.memory : {}
   const idleOption = ctx.options.idle === false ? Infinity : positive(ctx.options.idle, 0)
+  const indexCache = positive(ctx.options.indexCache, indexCacheLimit(addressableMemory()))
   const budgetOption = ctx.options.budget === false ? Infinity : positive(ctx.options.budget, 0), memoryBudget = positive(rawMemory.budget, DEFAULT_MEMORY_BUDGET)
   const automatic = budgetOption === 0
   const debug = ctx.options.debug === true
@@ -269,20 +276,33 @@ export function createController(context: Plugin.Context) {
   // write can have changed, so a cut costs its own rows rather than the whole archive.
   // `memo` holds what membership needs per row, so that step reads nothing again. Queries
   // that arrive during a build share it. The cache is LRU-evicted under its own limit,
-  // one whole corpus at a time and never the one in use, the way transcripts are.
+  // one whole corpus at a time and never the one in use, the way transcripts are — but
+  // with no ceiling: a corpus in use is kept whatever its size, since refusing one would
+  // rebuild it at every query, at several times what keeping it holds. The limit decides
+  // only how many corpora stay together between sessions' queries.
   type Memo = { readonly calls: readonly string[]; readonly original: boolean }
   type IndexEntry = { journal: WriteJournal; consumed: number; checkpoint: string | null; seen: number; documents: BuiltDocument[]; chars: number; memo: Map<string, Memo>; calls: string[] }
-  const indexes = createLruCache<IndexEntry>(INDEX_CACHE_CHARS, (entry) => entry.chars, INDEX_CACHE_CHARS * 2)
   const inflight = new Map<string, { journal: WriteJournal; checkpoint: string | null; seen: number; end: number; promise: Promise<SearchDocument[]> }>()
+  const indexes = createLruCache<IndexEntry>(indexCache, (entry) => entry.chars, Infinity, (other) => {
+    // A session building carries over what it reads before the build, so the cache
+    // costs it nothing: the warning is for a session that finds its corpus gone at a query.
+    const lost = sessions.get(other)
+    if (lost && !inflight.has(other) && lost.evicted !== "said") lost.evicted = "pending"
+  })
+  // Builds run one at a time: each holds a whole archive's facts while it runs, several
+  // times what the corpus it keeps costs.
+  let buildTail: Promise<unknown> = Promise.resolve()
   /** An archive mutation: a corpus built before it is stale at any checkpoint. */
   const touchArchive = (sessionID: string) => { state(sessionID).archive = (state(sessionID).archive ?? 0) + 1 }
-  /** Record a session's corpus for the queries that follow. */
-  const keepIndex = (sessionID: string, entry: IndexEntry) => { indexes.set(sessionID, entry) }
+  /** Record a session's corpus for the queries that follow: false when it was not kept. */
+  const keepIndex = (sessionID: string, entry: IndexEntry) => indexes.set(sessionID, entry)
   const keyFor = (sessionID: string, id: string) => `${sessionID}\0${id}`
   const warn = (where: string, error?: unknown) => {
     const detail = error instanceof Error ? `: ${error.message}` : error === undefined ? "" : `: ${String(error)}`
     console.warn(`[nextdcp] ${where}${detail}`)
   }
+  /** A character count as a log line gives it. */
+  const rough = (chars: number) => chars >= 1_000_000 ? `${Math.round(chars / 1_000_000)} M` : String(chars)
   const log = (where: string, error: unknown) => {
     if (debug) warn(where, error)
   }
@@ -1594,6 +1614,9 @@ export function createController(context: Plugin.Context) {
         for (const document of carry?.documents ?? []) prior.set(`${document.id}\0${document.thinking ? "thinking" : "text"}`, document)
         const rowEpisodes = new Map<string, string[]>(), callEpisodes = new Map<string, string[]>(), keptCalls = new Set<string>()
         for (const episode of memory.catalog.values()) for (const id of episode.rowIDs) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
+        // From here a row is read as an episode's, one episode at a time below, or as an
+        // original's home at the end: a row no episode lists is let go now unless it is one.
+        for (const [id] of rowsByID) if (!rowEpisodes.has(id) && !memo.get(id)?.original) rowsByID.delete(id)
         // A staged cut archives its kept tail at the cut, but the tail opens the next
         // episode, which does not exist until that cut: it is no reverted branch meanwhile.
         const kept = new Set(checkpoint ? (await keptIDs(store, checkpoint).catch(() => ({ ids: [] as readonly string[] }))).ids : [])
@@ -1620,6 +1643,9 @@ export function createController(context: Plugin.Context) {
             const thinking = thinkingDocument(episode.id, thought, [episode.id])
             if (thinking) built.push({ ...thinking, rendered: thought.rendered })
           }
+          // The last episode to list a row has now read it: only an original's text is
+          // rendered elsewhere, so the rest is let go as the build goes instead of at its end.
+          for (const rowID of episode.rowIDs) if (!memo.get(rowID)?.original && rowEpisodes.get(rowID)?.at(-1) === episode.id) rowsByID.delete(rowID)
           const { title, body } = episodeNote(episode.summary)
           // The latest note already rides with the summary: a hit on it would only point back at context in view.
           if ((title || body) && episode.id !== memory.through) built.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
@@ -1670,16 +1696,32 @@ export function createController(context: Plugin.Context) {
         // The commit is the promise's own, so every awaiter resumes on the committed entry;
         // a session deleted or disposed meanwhile keeps nothing.
         const run = async () => {
+          await buildTail
+          // One deleted or unloaded while it waited for another's build builds nothing: its
+          // query's answer goes nowhere, and the build would hold the next in line.
+          if (lifecycle.signal(sessionID).aborted) return []
+          const started = performance.now()
           try {
             const result = await build(carry, since)
-            if (!lifecycle.signal(sessionID).aborted) keepIndex(sessionID, { journal, consumed: end, checkpoint, seen, documents: result.documents,
-              chars: result.documents.reduce((sum, document) => sum + document.text.length, 0), memo: result.memo, calls: result.calls })
+            const entry: IndexEntry = { journal, consumed: end, checkpoint, seen, documents: result.documents,
+              chars: result.documents.reduce((sum, document) => sum + document.text.length, 0), memo: result.memo, calls: result.calls }
+            const kept = !lifecycle.signal(sessionID).aborted && keepIndex(sessionID, entry)
+            if (debug) {
+              const home = { conversation: 0, thinking: 0, tools: 0, note: 0 }
+              for (const document of entry.documents) home[document.note ? "note" : document.thinking ? "thinking" : document.layer ?? "conversation"] += document.text.length
+              console.info(`[nextdcp] index ${shortId(sessionID)}: ${entry.chars} chars in ${entry.documents.length} documents (conversation ${home.conversation}, thinking ${home.thinking}, tools ${home.tools}, notes ${home.note}), ${carry ? `carried from ${carry.documents.length}` : "a full scan"}, built in ${(performance.now() - started).toFixed(0)} ms, ${kept ? `kept with ${[...indexes.keys()].length - 1} other corpora` : "not kept: its session ended"}`)
+            }
+            if (kept && state(sessionID).evicted === "pending") {
+              state(sessionID).evicted = "said"
+              warn(`index ${shortId(sessionID)}: rebuilt in ${((performance.now() - started) / 1000).toFixed(1)} s because another session's corpus put it out of the cache (${rough(indexCache)} characters together); the indexCache option raises that`)
+            }
             return result.documents
           } catch (error) { indexes.delete(sessionID); throw error }
           finally { if (inflight.get(sessionID) === flight) inflight.delete(sessionID) }
         }
         const flight = { journal, checkpoint, seen, end, promise: run() }
         inflight.set(sessionID, flight)
+        buildTail = flight.promise.catch(() => {})
         documents = await flight.promise
         break
       }

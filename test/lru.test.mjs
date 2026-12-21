@@ -79,6 +79,34 @@ test("a size that is not a non-negative finite number is kept nowhere and leaves
   assert.deepEqual(keysOf(cache), ["a", "b"], "a refused size added nothing: the two still fit together")
   cache.set("c", sized(6))
   assert.deepEqual(keysOf(cache), ["b", "c"], "and eviction still counts from the true sum")
+  // Without a ceiling nothing is too large, so an infinite size would be kept and turn the sum infinite: every other entry would leave from then on.
+  const unbounded = createLruCache(10, (entry) => entry.size, Infinity)
+  assert.equal(unbounded.set("infinite", sized(Infinity)), false)
+  unbounded.set("a", sized(6))
+  unbounded.set("b", sized(4))
+  assert.deepEqual(keysOf(unbounded), ["a", "b"])
+})
+
+test("the eviction hook hears each key the limit removes, and never the entry just recorded or read", () => {
+  const heard = []
+  const cache = createLruCache(10, (entry) => entry.size, Infinity, (key) => heard.push(key))
+  cache.set("a", sized(6))
+  cache.set("b", sized(4))
+  assert.deepEqual(heard, [], "nothing left while the two fit")
+  cache.set("c", sized(6)) // 16: a leaves
+  assert.deepEqual(heard, ["a"])
+  cache.use("b")
+  cache.set("d", sized(6)) // 16: c leaves, since b was read more recently
+  assert.deepEqual(heard, ["a", "c"], "the entry recorded and the one just read are never named")
+  cache.set("alone", sized(11)) // over the whole limit, so the rest leaves
+  assert.deepEqual(heard, ["a", "c", "b", "d"])
+  cache.set("later", sized(1)) // alone is no longer the most recent: 12, so it leaves
+  assert.deepEqual(heard, ["a", "c", "b", "d", "alone"], "the entry recorded last time is named like any other once it leaves")
+  cache.set("nan", sized(NaN))
+  cache.delete("later")
+  cache.clear()
+  cache.set("again", sized(1))
+  assert.equal(heard.length, 5, "a refused size, a delete and a clear are not evictions by the limit")
 })
 
 test("an entry changed after it was recorded leaves at the size it came in with", () => {

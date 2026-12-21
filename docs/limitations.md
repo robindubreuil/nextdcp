@@ -93,15 +93,19 @@ Reference for nextdcp; the overview is in the [README](../README.md).
   outputs; the archived originals are available through `recall` when the
   archive is intact.
 - Recall keeps each session's search corpus in process memory. The first
-  query after a process start builds it from the archive: about 7–8 seconds
-  on the largest real archive (191 million characters), which then retains
-  about 320 MB of heap. Later queries answer from it in about 0.7 seconds at
-  the default depth and 1.4 seconds at `full`, plus what a write changed
-  since. These are one idle core's times: a core shared with other busy
-  processes takes about twice as long. Corpora are evicted least recently used past 160 million characters
-  together; the one in use is kept alone up to twice that, and a larger one
-  is not kept, so it is rebuilt at each query. Nothing persists between
-  process starts.
+  query after a process start builds it from the archive: about 8 seconds on
+  the largest real archive (197 million characters), which then retains about
+  330 MB of heap, with about 480 MB more at the peak of the build. Later
+  queries answer from it in about 0.7 seconds at the default depth and 1.4
+  seconds at `full`, plus what a write changed since. These are one idle
+  core's times: a core shared with other busy processes takes about twice as
+  long. Corpora are kept together up to a 32nd of the memory this process may
+  fill, counted in characters of document text (160 million at least; the
+  `indexCache` option replaces that figure). Past it the least recently used
+  corpus leaves, never the one in use, and that session's next query rebuilds
+  its own, which costs a build and is said once in the log. Builds run one at
+  a time, so a first query can wait for another session's. Nothing persists
+  between process starts.
 - Enabling the plugin after history was already compacted cannot restore raw
   data that it never archived. Summaries remain lossy; recall must be used for
   omitted details. Lower token usage does not by itself guarantee lower total

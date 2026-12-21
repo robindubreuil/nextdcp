@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { partTokens, tokens } from "../src/tokens.ts"
+import { messageTokens, partTokens, tokens } from "../src/tokens.ts"
 
 const msg = (role, ...content) => ({ role, content })
 
@@ -18,4 +18,10 @@ test("token estimates count CJK scripts per character while keeping chars/4 else
   // Tool parts estimate at the same rates: 500 CJK characters cost 500 tokens.
   const cjk = msg("tool", { type: "tool-result", id: "cjk", name: "read", result: { type: "text", value: "細".repeat(500) } })
   assert.equal(partTokens(cjk.content[0]), 500)
+})
+
+test("a message's text counts the same as parts and as the plain string the SDK also allows", () => {
+  const text = "a plain string in place of parts"
+  assert.equal(messageTokens([{ role: "user", content: text }]), messageTokens([msg("user", { type: "text", text })]))
+  assert.equal(messageTokens([{ role: "system", content: "café 日本" }]), tokens("café 日本"))
 })
