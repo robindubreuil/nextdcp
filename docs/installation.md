@@ -55,6 +55,15 @@ nothing of nextdcp runs to say so. In the terminal the host shows a toast, `Plug
 default). Repair the entry or the source and reload. A `file:` entry also logs
 `failed to check plugin update` whenever the host loads it: that one is harmless, since
 update checks cover registry and Git packages only.
+**Releasing.** `npm run ship -- <version> --notes-file <path>` is the whole
+routine, run from a clean checkout with the notes file outside it. The file is
+the version commit's message and the annotated tag's, so its first line starts
+with `<version>: `. `ship` bumps `package.json`, commits, tags `v<version>`,
+runs `install:local` — its typecheck and tests gate the switch — and only then
+pushes the branch and the tag: nothing leaves the machine until the release is
+tested and this host runs it. It refuses a wrong subject, a dirty tree, a
+detached HEAD and an existing tag before changing anything, and a failure after
+the commit names the one command that finishes or undoes it.
 To publish a version on GitHub, run `npm run release:gh -- --commit <sha>` (default
 `HEAD`). The version comes from that commit's `package.json`. The title is the
 commit subject, which must start with `<version>: `, and the notes are `# nextdcp
