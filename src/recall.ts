@@ -31,13 +31,20 @@ export type SearchDocument = {
   readonly echoes?: readonly (readonly [number, number])[]
 }
 type Location = { readonly id: string; readonly page: number }
-export type SearchHit = { readonly id: string; readonly page: number; readonly score: number; readonly snippet: string; readonly note?: boolean; readonly thinking?: boolean; readonly graduated?: { readonly session: string; readonly end: number }; readonly outsideChain?: boolean; readonly also?: readonly Location[]
+export type SearchHit = { readonly id: string; readonly page: number; readonly score: number; readonly snippet: string
+  /** The match's span in `snippet`, not counting its lead ellipsis: a shorter line opens and
+   *  closes around it, never inside it. */
+  readonly match: readonly [number, number]; readonly note?: boolean; readonly thinking?: boolean; readonly graduated?: { readonly session: string; readonly end: number }; readonly outsideChain?: boolean; readonly also?: readonly Location[]
   /** Query identifiers this page holds literally (an exact path, symbol, version or number). */
   readonly identifiers?: readonly string[] }
 export const RECALL_PAGE_CHARS = 6_000
 /** Whole-original recall returns up to five pages in one call; only larger originals page. */
 export const RECALL_ALL_CHARS = 5 * RECALL_PAGE_CHARS
-export const SEARCH_PAGE_HITS = 4
+/** Hits to a page of search results. A line's width follows its rank (lineExcerpt): the
+ *  first two carry the whole excerpt, the rest a window around the match, so a page holds
+ *  ten at about the size four full lines took — a capped result was ten pages, and the
+ *  model turned past the first ten times in 1,670 searches. */
+export const SEARCH_PAGE_HITS = 10
 export const MAX_SEARCH_HITS = 40
 /** Copies of one near-identical output (a status line returned by hundreds of calls) merge
  *  on their lead: the matched sentence or paragraph from the match on, digits aside. A
@@ -603,22 +610,66 @@ function hasWords(text: string, echoes: readonly (readonly [number, number])[]):
   return false
 }
 
-function snippet(text: string, index: number, before = 160, span = 900): string {
+/** An excerpt of `text` around the match from `index` to `till`, cut on word boundaries;
+ *  `match` is the match's span in it, not counting the lead ellipsis. */
+function snippet(text: string, index: number, before = 160, span = 900, till = index): { readonly text: string; readonly match: readonly [number, number] } {
   let start = Math.max(0, index - before)
   if (splitsPair(text, start)) start--
   let end = Math.min(text.length, start + span)
   if (splitsPair(text, end)) end++
-  // Cut on word boundaries: a snippet never opens or closes on a word fragment.
+  // Cut on word boundaries: a snippet never opens or closes on a word fragment, and never
+  // inside the match. A run without whitespace — a minified blob — is no word to keep
+  // whole: it runs into the match, the excerpt opens at the match and closes at its end.
   // Whitespace is never half a surrogate pair, so these adjustments cannot split one.
   if (start > 0 && !/\s/u.test(text[start - 1]) && !/\s/u.test(text[start])) {
     const gap = text.slice(start, end).search(/\s/u)
-    if (gap !== -1 && start + gap + 1 < end) start += gap + 1
+    if (gap !== -1 && start + gap + 1 < end) start = Math.min(index, start + gap + 1)
   }
   if (end < text.length && !/\s/u.test(text[end]) && !/\s/u.test(text[end - 1])) {
     const gap = text.slice(start, end).search(/\s\S*$/u)
-    if (gap > 0) end = start + gap
+    if (gap > 0) end = start + gap >= till ? start + gap : till
+    else if (end < till) end = till
   }
-  return `${start ? "…" : ""}${text.slice(start, end).replace(/\s+/gu, " ").trim()}${end < text.length ? "…" : ""}`
+  const body = text.slice(start, end).replace(/\s+/gu, " ")
+  // The span counts the characters the excerpt shows before it — collapsed and trimmed as
+  // the excerpt is, so it addresses the excerpt whatever whitespace the page held.
+  const offset = (at: number) => text.slice(start, Math.max(start, Math.min(at, end))).replace(/\s+/gu, " ").trimStart().length
+  return { text: `${start ? "…" : ""}${body.trim()}${end < text.length ? "…" : ""}`, match: [offset(index), offset(till)] }
+}
+
+/** The hits a page held at full width: a result this small hid nothing and keeps whole excerpts. */
+export const FULL_LINES = 4
+/** What one hit line shows of its excerpt, by the hit's rank in the result. The first two
+ *  lines keep the whole excerpt — five fetches in six come from there — the next four show
+ *  a sentence around the match, the rest the match in its opening: depth where a page is
+ *  read, location where it only helps choose. A shorter line is a window inside the stored
+ *  excerpt, cut on word boundaries like it, that holds the whole match; the line's id still
+ *  fetches the whole page. */
+export function lineExcerpt(hit: SearchHit, rank: number): string {
+  const [before, span] = rank <= 2 ? [0, 0] : rank <= 6 ? [100, 300] : [60, 200]
+  if (!span) return hit.snippet
+  // The stored excerpt's ellipses say what it cut; the window's own say what it cuts further.
+  const stored = hit.snippet, lead = stored.startsWith("…") ? 1 : 0, tail = stored.endsWith("…") ? 1 : 0
+  const text = stored.slice(lead, stored.length - tail), [index, close] = hit.match, till = Math.min(close, text.length)
+  let start = Math.max(0, index - before), end = Math.max(till, Math.min(text.length, start + span))
+  if (start > 0 && !/\s/u.test(text[start - 1]) && !/\s/u.test(text[start])) {
+    const gap = text.slice(start, end).search(/\s/u)
+    if (gap !== -1 && start + gap + 1 < end) start = Math.min(index, start + gap + 1)
+  }
+  // Past the match a window closes at a word end, never before the match: a run that
+  // carries the match to the window's edge closes the window at the match's end.
+  if (end > till && end < text.length && !/\s/u.test(text[end]) && !/\s/u.test(text[end - 1])) {
+    const back = start + text.slice(start, end).search(/\s\S*$/u)
+    end = back >= till ? back : till
+  }
+  return `${lead || start > 0 ? "…" : ""}${text.slice(start, end).trim()}${tail || end < text.length ? "…" : ""}`
+}
+
+/** The excerpt of the hit at `at` in a result's `hits` as its line shows it. A result that
+ *  fits on a page of full lines keeps them: width follows rank only where full lines would
+ *  hide hits. */
+export function shownExcerpt(hits: readonly SearchHit[], at: number): string {
+  return lineExcerpt(hits[at], hits.length <= FULL_LINES ? 1 : at + 1)
 }
 
 /** What one page bears of a query, built by search's scan alone: its word count, each
@@ -754,8 +805,8 @@ export function search(query: string, documents: readonly SearchDocument[], limi
     const preferred = phraseMatches[0] ?? (held.length ? found[held[0]] : undefined)
     if (preferred) { index = preferred.index; end = preferred.end }
     // The matched core is what identifies the evidence; its surroundings differ per transcript.
-    const core = words(text.slice(index, end)).map((word) => word.text)
-    return [{ hit: { id, page, score: score * boost, snippet: snippet(text, index), ...(note ? { note: true } : {}), ...(thinking ? { thinking: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}),
+    const core = words(text.slice(index, end)).map((word) => word.text), excerpt = snippet(text, index, 160, 900, end)
+    return [{ hit: { id, page, score: score * boost, snippet: excerpt.text, match: excerpt.match, ...(note ? { note: true } : {}), ...(thinking ? { thinking: true } : {}), ...(graduated ? { graduated } : {}), ...(outsideChain ? { outsideChain: true } : {}),
       ...(held.length ? { identifiers: held.map((at) => identifiers[at].raw) } : {}) },
       // Copies of one near-identical output differ in digits and in the text before and
       // after the matched sentence. Less than TWIN_BODY_MIN after the match is not
@@ -842,12 +893,10 @@ export function pointers(query: string, corpus: readonly SearchDocument[], layer
   // different bytes: a page is its layer and its id together.
   const pageKey = (id: string, thinking?: boolean) => `${thinking ? "t" : "c"}${id}`
   const documents = new Map(corpus.map((document) => [pageKey(document.id, document.thinking), document]))
-  // Shown is literal on each kept page: a merged hit carries its copies' identifiers in
-  // union, and its line shows the kept page's snippet alone.
-  const shown = new Set(hits.slice(0, SEARCH_PAGE_HITS).flatMap((hit) => identifiers.filter((needle) => {
-    const document = documents.get(pageKey(hit.id, hit.thinking))
-    return document !== undefined && onPage(document, hit.page, needle) !== undefined
-  }).map((needle) => needle.raw)))
+  // Shown is literal in a rendered line, not merely on its page: a merged hit carries its
+  // copies' identifiers in union and its line shows the kept page's excerpt alone — a window
+  // of it at the lower ranks — so an identifier outside every window still gets its place.
+  const shown = new Set(hits.slice(0, SEARCH_PAGE_HITS).flatMap((hit, at) => identifiers.filter((needle) => shownExcerpt(hits, at).includes(needle.raw)).map((needle) => needle.raw)))
   // A bare number names nothing specific: counts, dates and line numbers all match one.
   const missing = identifiers.filter((needle) => !shown.has(needle.raw) && !/^\p{N}+$/u.test(needle.raw))
   if (!missing.length) return { places: [], absent: [], rest: [] }
@@ -893,7 +942,7 @@ export function pointers(query: string, corpus: readonly SearchDocument[], layer
     if (!second) pointed.add(needle.raw)
     places.push({ identifiers: held.map((other) => other.raw), target: chosen.document.note ? `catalog ${chosen.id.split("#")[0]} page ${chosen.page}`
       : address(chosen.id, chosen.page, chosen.home === "thinking" ? "thinking" : undefined), home: chosen.home, below: chosen.below,
-      outsideChain: !!chosen.document.outsideChain, excerpt: snippet(chosen.document.text, chosen.at, 80, 320) })
+      outsideChain: !!chosen.document.outsideChain, excerpt: snippet(chosen.document.text, chosen.at, 80, 320).text })
   }
   return { places, absent: located.filter((item) => !item.candidates.length).map((item) => item.needle.raw),
     rest: found.filter((item) => !covered.has(item.needle.raw)).map((item) => item.needle.raw) }

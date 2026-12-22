@@ -48,6 +48,8 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.54.0: the episode map is not said here — a capped page's own lead gives the scoped call
   // and its lines say which scopes come back whole; a sentence cost 44 more (1,459 measured)
   // to teach before use what the result teaches at use; 1,415 measured, the cap itself.
+  // 0.55.0: likewise the page's shape — its own header says that lines shorten by rank and
+  // that each id fetches its whole page, on the pages that shorten one; 1,415 measured, unchanged.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) + tokens(JSON.stringify(RECALL_INPUT))
   assert.ok(total <= 1420, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000", "page map", "page 2-6"])

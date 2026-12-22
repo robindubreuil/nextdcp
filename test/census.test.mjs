@@ -18,7 +18,7 @@ const CATALOG = "Archive catalog (newest first) — an objective's lanes and epi
 const CUT_READ = "recall id=E5 layer full (whole output too large: first 60000 of 120000 characters; use a query to locate the relevant page first, or continue at page 3)\n…"
 const OVERVIEW = "recall id=E5 layer full (whole output too large: 42000 characters in 7 pages; overview: the archive note, then a page map)\nArchive note for E5 — the catalog entry, an archive note, not original evidence:\nE5 — a title"
 const SEARCH = "Historical evidence, page 1 of 2 (12 hits)\n- recall id=call_a page 1: …No matching snippets inside the evidence…"
-const CUT_SEARCH = "Historical evidence, page 1 of 10 (40 hits); top 40 matches only—scope the query to one episode, or narrow it\n- recall id=call_b page 1: …"
+const CUT_SEARCH = "Historical evidence, page 1 of 4 (40 hits; lines shorten by rank—each id fetches its whole page); top 40 matches only—scope the query to one episode\n- recall id=call_b page 1: …"
 const REFUSED = "Provide either id or query."
 const UNAVAILABLE = "Recall unavailable: session archive is closed."
 
@@ -52,7 +52,7 @@ test("classify: what a recall result is, by its status, its label and how it end
   assert.deepEqual(classify(undefined, "").why, ["error: no status"])
   assert.deepEqual(classify("completed", UNAVAILABLE), { class: "error", out: UNAVAILABLE.length, search: false, why: ["error: Recall unavailable"] })
   // A marker quoted below the label is evidence about an earlier result, not this result's shape.
-  const quoting = `${FETCH}\nHistorical evidence, page 1 of 10 (40 hits); top 40 matches only—narrow the query\nNo matching snippets.`
+  const quoting = `${FETCH}\nHistorical evidence, page 1 of 4 (40 hits; lines shorten by rank—each id fetches its whole page); top 40 matches only—narrow the query\nNo matching snippets.`
   assert.deepEqual(shape(classify("completed", quoting)), ["fetch", false])
   assert.deepEqual(shape(classify("completed", `${SEARCH}\nrecall id=E5 (whole output too large: first 1 of 2 characters)`)), ["search", true])
   assert.equal(classify("completed", SEARCH).out, SEARCH.length, "the result's characters, whatever its class")

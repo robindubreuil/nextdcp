@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, episodeMap, EPISODE_LINES, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, pageLeads, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { address, episodeMap, EPISODE_LINES, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, FULL_LINES, LAYERS, lineExcerpt, MAX_SEARCH_HITS, pageLeads, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, shownExcerpt, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatCatalog } from "../src/catalog.ts"
 import { recencyBoost } from "../src/time.ts"
 
@@ -374,14 +374,13 @@ test("a pointer names the page a word opens on, never one it runs into", () => {
   const byPage = (asked) => [1, 2, 3].map((page) => search(asked, corpus, MAX_SEARCH_HITS, "full").find((hit) => hit.page === page))
   const [first, second, third] = byPage(query)
   assert.deepEqual([first, second, third].map((hit) => hit.identifiers), [["BOTH_NAME"], ["STRADDLING_NAME"], ["BOTH_NAME", "LAST_NAME"]])
-  const shown = (page) => ({ id: "E1", page, score: 1, snippet: "" })
   const read = (asked, hits, ranked) => { const found = pointers(asked, corpus, "full", hits, ranked); return { places: found.places.map((place) => [place.identifiers, place.target]), absent: found.absent } }
   // Page 3 ranks first, but holds neither word that runs into it; page 2 is shown, so the
   // first page's identifier is placed by its own scan, from the text's start.
-  assert.deepEqual(read(query, [shown(1)], [third, second, first]), { places: [[["STRADDLING_NAME"], "E1 page 2"], [["LAST_NAME"], "E1 page 3"]], absent: ["NOWHERE_NAME"] })
-  assert.deepEqual(read(query, [shown(3)], [third, second, first]), { places: [[["STRADDLING_NAME"], "E1 page 2"]], absent: ["NOWHERE_NAME"] })
+  assert.deepEqual(read(query, [first], [third, second, first]), { places: [[["STRADDLING_NAME"], "E1 page 2"], [["LAST_NAME"], "E1 page 3"]], absent: ["NOWHERE_NAME"] })
+  assert.deepEqual(read(query, [third], [third, second, first]), { places: [[["STRADDLING_NAME"], "E1 page 2"]], absent: ["NOWHERE_NAME"] })
   const [one, two] = byPage("BOTH_NAME STRADDLING_NAME")
-  assert.deepEqual(read("BOTH_NAME STRADDLING_NAME", [shown(2)], [one, two]), { places: [[["BOTH_NAME"], "E1 page 1"]], absent: [] })
+  assert.deepEqual(read("BOTH_NAME STRADDLING_NAME", [two], [one, two]), { places: [[["BOTH_NAME"], "E1 page 1"]], absent: [] })
 })
 
 test("an astral run longer than one regex match stays one word", () => {
@@ -403,12 +402,13 @@ test("a page's scan reads a word whole across its window's edge: an astral run, 
     // emoji astride page 3's window edge at 19_023; the last word runs to the text's end.
     { id: "R1", text: edge + "y".repeat(1_024) + bold + " EDGE_NAME " + "x ".repeat(2_482) + "\ud800BOUND_LONE " + "x ".repeat(2_993) + " " + "w".repeat(1_024) + "\u{1f600}" + "EMOJI_NAME LAST_NAME" },
   ]
-  const shown = (id, ...pages) => pages.map((page) => ({ id, page, score: 1, snippet: "" }))
+  // Shown is what a line renders: a listed page's line shows the words it holds.
+  const shown = (id, ...pages) => pages.map(([page, snippet = ""]) => ({ id, page, score: 1, snippet }))
   const read = (query, hits) => { const found = pointers(query, documents, "full", hits); return [found.places.map((place) => [place.identifiers, place.target]), found.absent] }
   // Shown page 2 of P1 holds nothing: the run it runs into is read from its pair's start and dropped by offset.
-  assert.deepEqual(read("HEAD_NAME " + astral, shown("P1", 2)), [[[["HEAD_NAME", astral], "P1 page 1"]], []])
-  assert.deepEqual(read("AFTER_LONE", shown("Q1", 1)), [[[["AFTER_LONE"], "Q1 page 2"]], []])
-  assert.deepEqual(read("EDGE_NAME BOUND_LONE EMOJI_NAME LAST_NAME", shown("R1", 1, 3)), [[[["EDGE_NAME"], "R1 page 2"], [["EMOJI_NAME", "LAST_NAME"], "R1 page 4"]], []])
+  assert.deepEqual(read("HEAD_NAME " + astral, shown("P1", [2])), [[[["HEAD_NAME", astral], "P1 page 1"]], []])
+  assert.deepEqual(read("AFTER_LONE", shown("Q1", [1])), [[[["AFTER_LONE"], "Q1 page 2"]], []])
+  assert.deepEqual(read("EDGE_NAME BOUND_LONE EMOJI_NAME LAST_NAME", shown("R1", [1], [3, "BOUND_LONE"])), [[[["EDGE_NAME"], "R1 page 2"], [["EMOJI_NAME", "LAST_NAME"], "R1 page 4"]], []])
 })
 
 test("snippets cut on word boundaries and never open or close on a word fragment", () => {
@@ -421,6 +421,91 @@ test("snippets cut on word boundaries and never open or close on a word fragment
   assert.equal(words.at(-1), "bbbbbb", "the snippet closes at a word end")
   assert.equal(words.filter((word) => word === "needle").length, 1)
   assert.ok(hit.snippet.startsWith("…") && hit.snippet.endsWith("…"), "both ends show the text is truncated")
+})
+
+test("a match inside a run without whitespace — a minified blob — is never cut out of its own excerpt", () => {
+  const blob = (around) => "lead ".repeat(40) + '{"k' + "9".repeat(200) + '":' + '"vvvvvvvvvv",'.repeat(30) + around + '"vvvvvvvvvv",'.repeat(120) + '"end":1}'
+  const core = (text) => { const [hit] = search("needle", [{ id: "E1", text }]); return hit.snippet.replace(/^…|…$/gu, "").slice(...hit.match) }
+  assert.equal(core(blob('"last":"needle","tail":"')), "needle", "a blob before and after the match")
+  assert.equal(core("plain words here and there ".repeat(20) + '"first":"needle",' + '"vvvvvvvvvv",'.repeat(120)), "needle", "the match runs into a blob")
+  assert.equal(core(blob('"last":"needle','tail":"')), "needle", "a phrase inside a blob")
+  const [hit] = search("needle", [{ id: "E1", text: blob('"last":"needle","tail":"') }])
+  // With no word boundary to cut at, a window keeps its lead inside the run and still holds the match.
+  const brief = lineExcerpt(hit, 7)
+  assert.ok(brief.includes("needle") && brief.endsWith("needle…"), brief)
+  assert.ok(brief.length <= 2 + 60 + "needle".length, `a window inside a blob opens no wider than its lead: ${brief}`)
+})
+
+test("a hit line's width follows its rank: two whole excerpts, four a sentence around the match, the rest the match in its opening", () => {
+  const tag = (name, at) => `${name}${String(at).padStart(3, "0")}`, unit = (name) => Array.from({ length: 150 }, (_, at) => tag(name, at)).join(" ")
+  const [hit] = search("needle", [{ id: "E1", text: `open ${unit("pre")} needle ${unit("post")} close` }])
+  const known = new Set(["open", "needle", "close", ...["pre", "post"].flatMap((name) => Array.from({ length: 150 }, (_, at) => tag(name, at)))])
+  const lines = Array.from({ length: 10 }, (_, at) => lineExcerpt(hit, at + 1))
+  assert.deepEqual(lines.slice(0, 2), [hit.snippet, hit.snippet], "the first two lines keep the whole excerpt")
+  assert.deepEqual(lines.slice(2, 6).map((line) => line.split(" ").indexOf("needle")), [14, 14, 14, 14], "a medium line opens about a hundred characters before the match")
+  assert.deepEqual(lines.slice(6).map((line) => line.split(" ").indexOf("needle")), [8, 8, 8, 8], "a brief line about sixty")
+  assert.ok(lines.slice(2, 6).every((line) => line.length <= 302), `a medium line stays inside its window: ${lines.slice(2, 6).map((line) => line.length)}`)
+  assert.ok(lines.slice(6).every((line) => line.length <= 202), `a brief line stays inside its window: ${lines.slice(6).map((line) => line.length)}`)
+  for (const line of lines.slice(2)) {
+    assert.ok(line.startsWith("…") && line.endsWith("…"), `a window says what it cuts: ${line}`)
+    assert.ok(line.split(" ").every((word) => known.has(word.replace(/^…|…$/gu, ""))), `a window never opens or closes on a word fragment: ${line}`)
+  }
+})
+
+test("a window holds the whole match, however long: an identifier longer than the window is never cut", () => {
+  const long = "L".repeat(420) + "9", unit = Array.from({ length: 150 }, (_, at) => `pre${String(at).padStart(3, "0")}`).join(" ")
+  const [hit] = search(long, [{ id: "E1", text: `open ${unit} ${long} ${unit} close` }])
+  for (const rank of [1, 3, 7, 40]) {
+    const line = lineExcerpt(hit, rank)
+    assert.ok(line.includes(long), `rank ${rank} shows the whole identifier: ${line.length} characters`)
+  }
+  assert.ok(lineExcerpt(hit, 7).endsWith(`${long}…`), "a brief line ends where the identifier does")
+  assert.ok(lineExcerpt(hit, 7).length < 60 + long.length + 2, "and opens no wider for it")
+})
+
+test("a window's match offsets hold under collapsed whitespace and a trimmed lead", () => {
+  const text = "xxxx" + Array.from({ length: 300 }, () => "pre").join("\n\n") + "\n\nneedle\n\t\t" + Array.from({ length: 300 }, () => "post").join("\n\n")
+  const [hit] = search("needle", [{ id: "E1", text }])
+  const stored = hit.snippet.slice(1, -1)
+  assert.doesNotMatch(stored, /[\n\t]/u, "the excerpt collapses whitespace")
+  assert.equal(stored.slice(...hit.match), "needle", "the match spans the collapsed excerpt")
+  for (const rank of [3, 6, 7, 10]) {
+    const line = lineExcerpt(hit, rank)
+    assert.equal(line.slice(1, -1).includes("needle"), true, `rank ${rank} shows the match`)
+    assert.match(line, /^…pre pre /u, `rank ${rank} opens at a word start`)
+  }
+})
+
+test("a short excerpt is shown whole at every rank", () => {
+  const [hit] = search("needle", [{ id: "E1", text: "a short line with needle inside" }])
+  assert.deepEqual(Array.from({ length: 12 }, (_, at) => lineExcerpt(hit, at + 1)), Array(12).fill(hit.snippet))
+})
+
+test("shownExcerpt: a result that fits on a page of full lines keeps them; past that, width follows rank", () => {
+  const unit = (name) => Array.from({ length: 150 }, (_, on) => `${name}${String(on).padStart(3, "0")}`).join(" ")
+  // The bodies differ in letters, not digits: copies that differ in digits alone merge into one hit.
+  const docs = Array.from({ length: 8 }, (_, at) => { const letter = String.fromCharCode(97 + at); return { id: `E${at + 1}`, text: `open ${unit(`p${letter}`)} needle ${unit(`q${letter}`)} close` } })
+  const hits = search("needle", docs)
+  assert.equal(hits.length, 8)
+  assert.deepEqual(hits.slice(0, FULL_LINES).map((_, at) => shownExcerpt(hits.slice(0, FULL_LINES), at)), hits.slice(0, FULL_LINES).map((hit) => hit.snippet), `${FULL_LINES} hits or fewer keep whole lines`)
+  assert.deepEqual([0, 1].map((at) => shownExcerpt(hits, at)), hits.slice(0, 2).map((hit) => hit.snippet))
+  assert.deepEqual([2, 5].map((at) => shownExcerpt(hits, at).length <= 302), [true, true], "the middle ranks show a sentence")
+  assert.deepEqual([6, 7].map((at) => shownExcerpt(hits, at).length <= 202), [true, true], "the rest show the opening")
+})
+
+test("an identifier a listed page holds outside its line's window still gets its pointer, to that page", () => {
+  const query = "gamma-1 beta-2", dual = { id: "E1", text: `gamma-1 ${"filler ".repeat(100)}beta-2 done`, layer: "conversation" }
+  const others = ["first", "second", "third", "fourth"].map((word, at) => ({ id: `E${at + 2}`, text: `gamma-1 ${word} remark`, layer: "conversation" }))
+  const corpus = [dual, ...others]
+  // The page holding both ranks fifth, where its line is a window on the match alone.
+  const hits = [...search(query, others, Number.MAX_SAFE_INTEGER, "conversation"), ...search(query, [dual], Number.MAX_SAFE_INTEGER, "conversation")]
+  assert.equal(hits.length, 5)
+  assert.equal(shownExcerpt(hits, 4).includes("beta-2"), false)
+  const found = pointers(query, corpus, "conversation", hits)
+  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "E1 page 1", false]])
+  assert.match(formatPointers(found), /^- "beta-2" in the conversation — recall id=E1 page 1: …(filler )+beta-2 done$/u)
+  // Ranked first, its whole excerpt shows both identifiers: the trailer is silent.
+  assert.deepEqual(pointers(query, corpus, "conversation", search(query, corpus, MAX_SEARCH_HITS, "conversation")), none)
 })
 
 test("~1.5k-token pages preserve every character and have explicit continuation", () => {
@@ -1173,7 +1258,7 @@ test("phrase preference never bridges a recall echo and centers a genuine later 
 
 const none = { places: [], absent: [], rest: [] }
 
-test("a search page says where the exact identifiers its hits do not hold are archived, and nothing when it holds them", () => {
+test("a search page says where the exact identifiers its hits do not show are archived, and nothing when it shows them", () => {
   const corpus = [{ id: "E1", text: "we discussed alpha at length", layer: "conversation" }, { id: "call-1", text: "alpha ran with beta-2 installed", layer: "tools", outsideChain: true }]
   const found = pointers("alpha beta-2", corpus, "conversation", search("alpha beta-2", corpus, MAX_SEARCH_HITS, "conversation"))
   assert.deepEqual(found, { ...none, places: [{ identifiers: ["beta-2"], target: "call-1 page 1", home: "tools", below: false, outsideChain: true, excerpt: "alpha ran with beta-2 installed" }] })
@@ -1192,12 +1277,12 @@ test("a merged hit shows its kept page alone: an identifier only a copy holds st
 })
 
 test("a place already past the first page of hits is named lower in this result, on one line", () => {
-  const corpus = ["E1", "E2", "E3", "E4", "E5"].map((id) => ({ id, text: id === "E5" ? "alpha beta-2" : "alpha", layer: "conversation" }))
-  const hits = corpus.map((document, at) => ({ id: document.id, page: 1, score: 1 - at / 10, snippet: document.text }))
+  const ids = Array.from({ length: SEARCH_PAGE_HITS + 1 }, (_, at) => `E${at + 1}`)
+  const corpus = ids.map((id) => ({ id, text: id === ids.at(-1) ? "alpha beta-2" : "alpha", layer: "conversation" }))
+  const hits = corpus.map((document) => ({ id: document.id, page: 1, score: 1, snippet: document.text, match: [0, 5] }))
   const found = pointers("alpha beta-2", corpus, "conversation", hits)
-  assert.equal(hits.length, SEARCH_PAGE_HITS + 1)
-  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "E5 page 1", true]])
-  assert.equal(formatPointers(found), `- "beta-2" lower in this result — recall id=E5 page 1: alpha beta-2`)
+  assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "E11 page 1", true]])
+  assert.equal(formatPointers(found), `- "beta-2" lower in this result — recall id=E11 page 1: alpha beta-2`)
 })
 
 test("at the full depth the page's own search is the pointer probe: given its unbounded ranking, pointers() searches nothing and finds the same", () => {
@@ -1205,7 +1290,8 @@ test("at the full depth the page's own search is the pointer probe: given its un
   const ranked = search("alpha beta-2", corpus, Number.MAX_SAFE_INTEGER)
   // A search applies its limit last: the page's hits are a slice of the unbounded ranking.
   assert.deepEqual(ranked.slice(0, MAX_SEARCH_HITS), search("alpha beta-2", corpus, MAX_SEARCH_HITS))
-  const hits = corpus.map((document, at) => ({ id: document.id, page: 1, score: 1 - at / 10, snippet: document.text }))
+  // The page lists E1 to E4 alone: the probe, given or run, is what places beta-2 on E5.
+  const hits = ranked.filter((hit) => hit.id !== "E5")
   const found = pointers("alpha beta-2", corpus, "full", hits)
   assert.deepEqual(found.places.map((place) => place.target), ["E5 page 1"])
   assert.deepEqual(pointers("alpha beta-2", corpus, "full", hits, ranked), found)
@@ -1231,7 +1317,7 @@ test("a page stands for every uncovered identifier it holds literally, only in t
   assert.deepEqual(pointers(query, one, "conversation", search(query, one, MAX_SEARCH_HITS, "conversation")).places.map((place) => place.identifiers), [["beta-2", "gamma-3"]])
   // gamma-3's own best place is lower in this result: it keeps its line, and is not absorbed by the tool page.
   const corpus = [...one, { id: "E5", text: "alpha gamma-3 said", layer: "conversation" }]
-  const hits = [1, 2, 3, 4].map((page) => ({ id: "E1", page, score: 1, snippet: "alpha" })).concat([{ id: "E5", page: 1, score: 0.5, snippet: "alpha gamma-3 said" }])
+  const hits = Array.from({ length: SEARCH_PAGE_HITS }, (_, at) => ({ id: "E1", page: at + 1, score: 1, snippet: "alpha", match: [0, 5] })).concat([{ id: "E5", page: 1, score: 0.5, snippet: "alpha gamma-3 said", match: [0, 5] }])
   const found = pointers(query, corpus, "conversation", hits)
   assert.deepEqual(found.places.map((place) => [place.identifiers, place.target, place.below]), [[["beta-2"], "call-1 page 1", false], [["gamma-3"], "E5 page 1", true], [["gamma-3"], "call-1 page 1", false]])
 })

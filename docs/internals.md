@@ -51,9 +51,12 @@ selected model must support the attachment's media type; URI-only files must
 still exist.
 
 Keyword search covers archived notes, transcript passages, and originals of elided
-tool data. Results return up to four focused, deduplicated excerpts per page,
-with fetchable IDs/pages; a sufficient excerpt needs no follow-up fetch. At most
-40 ranked hits are exposed per query. Lightweight BM25 favors compact query
+tool data. Results return up to ten focused, deduplicated excerpts per page,
+with fetchable IDs/pages; a sufficient excerpt needs no follow-up fetch. A
+line's width follows its rank: the first two carry the whole excerpt, the next
+four and the rest a window around the match that always holds it whole, and a
+line's ID fetches its whole page. At most 40 ranked hits are exposed per query.
+Lightweight BM25 favors compact query
 coverage, whole/quoted phrases and exact structured identifiers (paths, symbols,
 error codes), without silently dropping broader lexical matches. Quoting is a
 ranking preference, not a mandatory-match filter, and an identifier counts for
@@ -64,7 +67,7 @@ ends with an episode map: the episodes at their first appearance in the unbounde
 ranking, each line the catalog's own with its count and whether the same query
 scoped to it comes back whole, then the hits in unlisted episodes and those
 outside every episode. A first results page also says where the exact query
-identifiers its hits do not hold are archived — in tool output, in the
+identifiers its lines do not show are archived — in tool output, in the
 conversation, in model thinking, in an archive note, or lower in this same
 result — each as a
 fetchable address with a short excerpt, and names one that is on no archived

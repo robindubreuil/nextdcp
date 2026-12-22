@@ -584,7 +584,7 @@ async function threeHomes() {
   return h
 }
 
-test("a first search page says where the exact identifiers its hits do not hold are archived, and every place fetches", async () => {
+test("a first search page says where the exact identifiers its hits do not show are archived, and every place fetches", async () => {
   const h = await threeHomes()
   const query = "alpha beta-9 delta-7 epsilon-4"
   // Thinking ranks at every depth, so epsilon-4 is a hit of its own; delta-7 is on the page shown.
@@ -592,7 +592,7 @@ test("a first search page says where the exact identifiers its hits do not hold 
   assert.equal(conversation[0], "Historical evidence, page 1 of 1 (2 hits)")
   assert.match(conversation[1], /^- recall id=E1 page 1: /)
   assert.match(conversation[2], /^- recall id=E1 layer thinking page 1 \(model thinking, unverified; not evidence of results\): /)
-  assert.deepEqual(conversation.slice(3, 4), ["Exact query identifiers the hits above do not hold:"])
+  assert.deepEqual(conversation.slice(3, 4), ["Exact query identifiers the hits above do not show:"])
   assert.match(conversation[4], /^- "beta-9" in tool output — recall id=call-x page 1: …call call-x Tool: read .*the build printed beta-9 before it stopped$/)
   assert.equal(conversation.length, 5)
   // The same evidence from the two other homes: each page points at what its layer cannot show.
@@ -600,13 +600,13 @@ test("a first search page says where the exact identifiers its hits do not hold 
   assert.equal(tools[0], "Historical evidence, page 1 of 1 (2 hits)")
   assert.match(tools[1], /^- recall id=call-x page 1: /)
   assert.match(tools[2], /^- recall id=E1 layer thinking page 1 /)
-  assert.deepEqual(tools.slice(3, 4), ["Exact query identifiers the hits above do not hold:"])
+  assert.deepEqual(tools.slice(3, 4), ["Exact query identifiers the hits above do not show:"])
   assert.match(tools[4], /^- "delta-7" in the conversation — recall id=E1 page 1: Episode E1 — Continue work — conversation \[User\]: we discussed alpha and delta-7 here/)
   assert.equal(tools.length, 5)
   const thinking = (await h.controller.recall("s", { query, layer: "thinking" })).split("\n")
   assert.equal(thinking[0], "Historical evidence, page 1 of 1 (1 hit)")
   assert.match(thinking[1], /^- recall id=E1 layer thinking page 1 /)
-  assert.deepEqual(thinking.slice(2, 3), ["Exact query identifiers the hits above do not hold:"])
+  assert.deepEqual(thinking.slice(2, 3), ["Exact query identifiers the hits above do not show:"])
   assert.match(thinking[3], /^- "beta-9" in tool output — recall id=call-x page 1: …call call-x Tool: read .*the build printed beta-9 before it stopped$/)
   assert.match(thinking[4], /^- "delta-7" in the conversation — recall id=E1 page 1: Episode E1 — Continue work — conversation \[User\]: we discussed alpha and delta-7 here/)
   assert.equal(thinking.length, 5)
@@ -649,7 +649,7 @@ test("an identifier no page of this session holds is pointed at its graduated no
   assert.match(await h.controller.recall("s", { id: "P1 page 1" }), /delta-5 was settled/, "the pointer's address fetches the note")
   const page = (await h.controller.recall("s", { query: "session delta-5 zzz-typo", layer: "conversation" })).split("\n")
   assert.match(page[1], /^- recall id=E1 page 1: /)
-  assert.deepEqual(page.slice(2, 3), ["Exact query identifiers the hits above do not hold:"])
+  assert.deepEqual(page.slice(2, 3), ["Exact query identifiers the hits above do not show:"])
   assert.deepEqual(page.slice(3).map((line) => line.replace(/: .*$/, "")).sort(), [
     '- "delta-5" in an archive note — recall id=P1 page 1',
     '- "zzz-typo" appears on no archived page.',
@@ -662,8 +662,8 @@ test("only a first page carries the trailer: a second page of the same query sta
   const call = { id: "a3", type: "assistant", content: [
     { type: "tool", id: "call-x", name: "read", state: { status: "completed", input: { path: "a.ts" }, content: [{ type: "text", text: "the build printed beta-9" }] } },
   ] }
-  // Five episodes hold alpha: four fill the first page, the fifth is a second page.
-  const words = ["first", "second", "third", "fourth", "fifth"]
+  // Eleven episodes hold alpha: ten fill the first page, the eleventh is a second page.
+  const words = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh"]
   const rows = []
   let result
   for (const [at, word] of words.entries()) {
@@ -674,14 +674,14 @@ test("only a first page carries the trailer: a second page of the same query sta
     rows.length = 0
   }
   // A live context holds every completed compaction, then the work after the last cut.
-  h.state.rows = [completed("c5", result), user("live", "x")]
+  h.state.rows = [completed("c11", result), user("live", "x")]
   const query = { query: "alpha beta-9", layer: "conversation" }
   const first = (await h.controller.recall("s", { ...query, page: 1 })).split("\n")
-  assert.equal(first[0], "Historical evidence, page 1 of 2 (5 hits)")
-  assert.equal(first.length, 7, "header, four hits, the trailer's heading and its one line")
-  assert.deepEqual(first.slice(5, 6), ["Exact query identifiers the hits above do not hold:"])
-  assert.match(first[6], /^- "beta-9" in tool output — recall id=call-x page 1: ….*the build printed beta-9$/)
-  assert.equal((await h.controller.recall("s", { ...query, page: 2 })).split("\n").length, 2, "the fifth hit alone")
+  assert.equal(first[0], "Historical evidence, page 1 of 2 (11 hits; lines shorten by rank—each id fetches its whole page)")
+  assert.equal(first.length, 13, "header, ten hits, the trailer's heading and its one line")
+  assert.deepEqual(first.slice(11, 12), ["Exact query identifiers the hits above do not show:"])
+  assert.match(first[12], /^- "beta-9" in tool output — recall id=call-x page 1: ….*the build printed beta-9$/)
+  assert.equal((await h.controller.recall("s", { ...query, page: 2 })).split("\n").length, 2, "the eleventh hit alone")
 })
 
 test("a capped unscoped search maps its matches by episode: where the same query comes back whole", async () => {
@@ -700,23 +700,23 @@ test("a capped unscoped search maps its matches by episode: where the same query
   }
   h.state.rows = [completed("c3", result), user("live", "x")]
   const first = (await h.controller.recall("s", { query: "zeta", layer: "tools", page: 1 })).split("\n")
-  assert.equal(first[0], "Historical evidence, page 1 of 10 (40 hits); top 40 matches only—scope the query to one episode, or narrow it")
-  assert.equal(first.length, 8, "header, four hits, the map's lead and its two lines")
-  for (const line of first.slice(1, 5)) assert.match(line, /^- recall id=[zy]-\d+ page 1: .*zeta item \d+ checked$/)
-  assert.equal(first[5], 'Matches by episode, 50 in all (the 40 shown included). The same query inside one episode: recall episode=E2 query="zeta" layer=tools')
+  assert.equal(first[0], "Historical evidence, page 1 of 4 (40 hits; lines shorten by rank—each id fetches its whole page); top 40 matches only—scope the query to one episode")
+  assert.equal(first.length, 14, "header, ten hits, the map's lead and its two lines")
+  for (const line of first.slice(1, 11)) assert.match(line, /^- recall id=[zy]-\d+ page 1: .*zeta item \d+ checked$/)
+  assert.equal(first[11], 'Matches by episode, 50 in all (the 40 shown included). The same query inside one episode: recall episode=E2 query="zeta" layer=tools')
   // The map's lines carry the catalog's own labels; the two episodes rank either way first.
   const catalog = (await h.controller.recall("s", { id: "catalog objective E1" })).split("\n")
-  const lines = first.slice(6, 8).map((line) => line.replace(/ — (\d+ hits?, (?:comes back whole|still capped))$/, "|$1")).sort()
+  const lines = first.slice(12, 14).map((line) => line.replace(/ — (\d+ hits?, (?:comes back whole|still capped))$/, "|$1")).sort()
   assert.deepEqual(lines.map((line) => line.split("|")[1]), ["45 hits, still capped", "5 hits, comes back whole"])
   for (const [label] of lines.map((line) => line.split("|"))) assert.ok(catalog.includes(`    ${label.slice(2)}`), `${label} is the catalog's own line; the catalog reads:\n${catalog.join("\n")}\nthe map:\n${first.join("\n")}`)
   assert.equal((await h.controller.recall("s", { query: "zeta", layer: "tools", page: 2 })).includes("Matches by episode"), false, "the map rides the first page alone")
-  assert.equal((await h.controller.recall("s", { query: "zeta", layer: "tools", episode: "E1", page: 1 })).split("\n")[0], "Historical evidence in E1, page 1 of 10 (40 hits); top 40 matches only—narrow the query for other evidence")
+  assert.equal((await h.controller.recall("s", { query: "zeta", layer: "tools", episode: "E1", page: 1 })).split("\n")[0], "Historical evidence in E1, page 1 of 4 (40 hits; lines shorten by rank—each id fetches its whole page); top 40 matches only—narrow the query for other evidence")
   const whole = (await h.controller.recall("s", { query: "zeta", layer: "tools", episode: "E2", page: 1 })).split("\n")
-  assert.equal(whole[0], "Historical evidence in E2, page 1 of 2 (5 hits)")
-  assert.equal(whole.length, 5, "a header and this page's four hits, no map: a scoped page never carries one")
+  assert.equal(whole[0], "Historical evidence in E2, page 1 of 1 (5 hits; lines shorten by rank—each id fetches its whole page)")
+  assert.equal(whole.length, 6, "a header and its five hits, no map: a scoped page never carries one")
   const exact = (await h.controller.recall("s", { query: "kappa", layer: "tools", page: 1 })).split("\n")
-  assert.equal(exact[0], "Historical evidence, page 1 of 10 (40 hits)", "forty hits is the cap, not past it")
-  assert.equal(exact.length, 5, "no clause and no map")
+  assert.equal(exact[0], "Historical evidence, page 1 of 4 (40 hits; lines shorten by rank—each id fetches its whole page)", "forty hits is the cap, not past it")
+  assert.equal(exact.length, 11, "no clause and no map")
 })
 
 test("a corrupt archived row and an out-of-range page return plain content, never a tool failure", async () => {

@@ -1345,8 +1345,10 @@ Digits a query gives only inside a longer identifier weigh nothing on a page
 holding no query identifier whole; a number the query gives alone keeps its
 weight everywhere.
 A first results page carries at most `POINTER_LINES` pointer lines for the
-query identifiers its hits hold on no page literally (a bare number is never
-pointed at): where each is archived — the layer's own home first, then tool
+query identifiers its lines do not show (a bare number is never pointed at;
+shown is literal in a rendered line, so an identifier on a page whose shortened
+line leaves it out keeps its pointer): where each is archived — the layer's own
+home first, then tool
 output, the conversation, model thinking, an archive note last — as the
 fetchable address of a page holding it whole with a short excerpt
 (`snippet(text, offset, 80, 320)`), or lower in this same result, whose tail
@@ -1365,8 +1367,19 @@ carry the episodes that reference them. A scoped miss never widens silently;
 graduated notes and off-chain originals have no place in that active scope.
 Cached document arrays are not mutated by a per-call scope.
 
-Return up to four focused, deduplicated excerpts per page,
-at most 40 ranked results. Equal snippets, and equal matched cores of at least
+Return up to ten focused, deduplicated excerpts per page — four until 0.55.0 —
+at most 40 ranked results: a capped result is four pages, one of ten hits or
+fewer a single page. A line's width follows its rank in the result, not its
+place on the page, so pages past the first are skim lists (`lineExcerpt`): the
+first two lines carry the whole excerpt — 900 characters from 160 before the
+match, cut on word boundaries — the next four 300 characters from 100 before
+it, the rest 200 from 60 before. Every window holds the whole match, however
+far it spans: a scattered multi-word match keeps its floor. A window is cut on
+word boundaries like the excerpt it sits in, and its own ellipses say what it
+cuts further; every line's id fetches its whole page. A result of four hits or
+fewer hides nothing and keeps whole excerpts (`FULL_LINES`), and the header of
+a page that shortens lines says so — `lines shorten by rank—each id fetches its
+whole page`. Equal snippets, and equal matched cores of at least
 eight words, collapse into one hit; so do copies of one near-identical output,
 merged on their lead — the matched sentence or paragraph from the match on, at
 least `TWIN_LEAD_MIN` characters and at most `TWIN_BODY_CHARS`, digits aside —
@@ -1376,9 +1389,30 @@ identifiers. On the longest real session a status line in 685 copies is one hit
 and failed edits merge per tool and error, never across errors; the accepted
 false merge is one code region read across versions. Every merged copy is a
 fetchable `also` address, `ALSO_SHOWN` shown and the rest counted, so a flood
-never turns one hit line into a page. Notes are explicitly labeled summaries,
+never turns one hit line into a page. A shortened line is a window inside the
+stored excerpt, so the dedupe keys, the `also` lists and the twins stand on the
+whole excerpt still. Notes are explicitly labeled summaries,
 not original quotations, and are indexed as the exact
 `catalog E<n> page N` bytes they point to.
+
+The taper follows use. A census of 1,670 stored searches and the 215 fetches
+that followed a first page: a page past the first was turned ten times, so the
+first page is the whole search; the fetches came from lines 1–4 in the ratio
+121 : 55 : 22 : 17, 82% from the first two — depth where a page is read,
+location where it only helps choose. And on 53% of searches four lines hid 90%
+of a capped result: after a capped unscoped search the model stopped 83 times
+and reworded 74, 72 of which capped again, against 26 scopes and 23 fetches.
+The map says where; a wider page says what. Ten a page is also the default of
+search APIs built for agents (Tavily, Exa). No outside evidence fixes the
+widths — human result snippets run near 160 characters and paragraphs near 300
+— so they rest on that fetch census, which was taken while lines 3–4 were full:
+whether an answer read off a shortened line now costs a fetch is the next
+census's question. Measured live before shipping on four real sessions, 80 real
+queries each: a capped ten-hit page with its map is a median 5.4k characters
+(p10 4.8k, p90 6.5k, at most 7.7k) and about 1.35k tokens (p90 1.6k, at most
+1.9k), of which the hit lines hold about 4.6k — a full line a median 964, a
+medium 368, a brief 268, a shortened one passing its width only where the match
+floor holds — where four full lines took 3.6k.
 Archived call/row evidence outside the active episode chain is labeled
 as such, including potentially reverted work; it remains directly fetchable.
 A staged cut's kept tail is no reverted work: until the next cut owns it, its
@@ -1389,7 +1423,9 @@ it rides live in the context instead.
 Since 0.54.0 a capped unscoped first page — strictly more than 40 matches, where
 exactly 40 is complete and no longer claims truncation — ends with a map of its
 matches by episode, between the hit lines and the pointer trailer. The header
-then advises `scope the query to one episode, or narrow it`: a census of 1,658
+then advises `scope the query to one episode` — since 0.55.0 the page that
+carries the map leaves off `, or narrow it`, its lead naming the narrowing,
+and a later page, without a map, keeps both: a census of 1,658
 stored searches found a capped search reworded 92% of the time caps again, while
 the same query scoped to one episode comes back under the cap 94% of the time —
 and callers rarely knew which episode to name. `episodeMap` walks the unbounded
@@ -1403,16 +1439,16 @@ reverted branch's), which no scope reaches. The lead gives a runnable example
 naming the first listed episode that comes back whole, or says none does, with
 the query echoed (≤ 200 characters, on one line). Every depth now ranks the
 corpus once, unbounded, and slices it: the cost is the same, the limit was
-always applied last. Pages 2–10 and scoped searches carry no map. Measured
-live before shipping, over 26 capped pages of a 500-episode session: every
-page listed an episode that comes back whole (every listed line at the
+always applied last. Pages past the first and scoped searches carry no map.
+Measured live before shipping, over 26 capped pages of a 500-episode session:
+every page listed an episode that comes back whole (every listed line at the
 default depth; at the tools depth six of eight capped again for the broadest
 word, where the marker earns its place); a broad word spreads almost
 uniformly — the listed episodes hold 2–8% of its matches, and the tail says
 so — while a focused one puts a third to a half there; 165 scoped runs
 against the listed counts returned each exactly, the verdict included; the
-block is a median 1.2k characters, at most 1.34k, on a page that is a median
-3.7k without it. A scoped count can still differ — twins re-merge in a
+block is a median 1.2k characters, at most 1.34k, on the four-line pages of the
+time, a median 3.7k without it. A scoped count can still differ — twins re-merge in a
 smaller corpus — so the map says where the mass is, not an exact promise.
 
 A default fetch returns up to 30,000 characters; larger originals disclose the

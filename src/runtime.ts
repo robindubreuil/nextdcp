@@ -9,7 +9,7 @@ import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BU
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { catalogLine, eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
-import { address, ALSO_SHOWN, episodeMap, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type Pages, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { address, ALSO_SHOWN, episodeMap, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, FULL_LINES, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shownExcerpt, shortId, thinkingDocument, type Layer, type Pages, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type WriteJournal } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1852,7 +1852,7 @@ export function createController(context: Plugin.Context) {
         return found.absent.length && !scope && layer !== "full" ? pointers(query, [...documents, ...await graduatedDocuments()], layer, hits) : found
       }
       if (start >= hits.length) return at === 1 ? formatMiss(await locate(), scope) : "No more search results."
-      const lines = hits.slice(start, start + SEARCH_PAGE_HITS).map((hit) => {
+      const lines = hits.slice(start, start + SEARCH_PAGE_HITS).map((hit, shown) => {
         // A thinking hit addresses the thinking layer, the fetch that returns its page.
         const depth: Layer | undefined = hit.thinking ? "thinking" : undefined
         const target = `recall id=${hit.note ? `catalog ${hit.id.split("#")[0]} page ${hit.page}` : address(hit.id, hit.page, depth)}`
@@ -1865,17 +1865,19 @@ export function createController(context: Plugin.Context) {
           : hit.graduated ? ` (graduated session note, ${shortId(hit.graduated.session)}, ${formatDuration(Math.max(0, Date.now() - hit.graduated.end))} ago)`
           : hit.outsideChain ? " (archived evidence outside the active episode chain; may be from a reverted branch)"
           : ""
-        return `- ${target}${also}${label}: ${hit.snippet}`
+        // A line's width follows its rank in the result, not its place on the page.
+        return `- ${target}${also}${label}: ${shownExcerpt(hits, start + shown)}`
       })
-      // A first page also says where the exact identifiers its hits do not hold are archived
+      // A first page also says where the exact identifiers its lines do not show are archived
       // — another layer, lower in this result, or nowhere. Later pages stay as they are.
       const found = at === 1 ? await locate() : undefined
-      const trailer = found && (found.places.length || found.absent.length) ? `\nExact query identifiers the hits above do not hold:\n${formatPointers(found, scope)}` : ""
+      const trailer = found && (found.places.length || found.absent.length) ? `\nExact query identifiers the hits above do not show:\n${formatPointers(found, scope)}` : ""
       // A capped unscoped first page maps its matches by episode: scoping the same query to
       // one episode is the narrowing that works, and it needs a map to pick from.
       const map = capped && !scope && at === 1
         ? `\n${episodeMap(all, corpus, new Map([...memory.catalog.values()].map((episode) => [episode.id, catalogLine(entryOf(episode))])), query, layer)}` : ""
-      return `Historical evidence${scope ? ` in ${scope}` : ""}, page ${at} of ${Math.ceil(hits.length / SEARCH_PAGE_HITS)} (${hits.length} hit${hits.length === 1 ? "" : "s"})${capped ? scope ? `; top ${MAX_SEARCH_HITS} matches only—narrow the query for other evidence` : `; top ${MAX_SEARCH_HITS} matches only—scope the query to one episode, or narrow it` : ""}\n${lines.join("\n")}${map}${trailer}`
+      // Where the map rides, its lead is the narrowing advice; a later page keeps the whole.
+      return `Historical evidence${scope ? ` in ${scope}` : ""}, page ${at} of ${Math.ceil(hits.length / SEARCH_PAGE_HITS)} (${hits.length} hit${hits.length === 1 ? "" : "s"}${hits.length > FULL_LINES ? "; lines shorten by rank—each id fetches its whole page" : ""})${capped ? scope ? `; top ${MAX_SEARCH_HITS} matches only—narrow the query for other evidence` : `; top ${MAX_SEARCH_HITS} matches only—scope the query to one episode${at === 1 ? "" : ", or narrow it"}` : ""}\n${lines.join("\n")}${map}${trailer}`
     } catch (error) { log("recall", error); return `Recall unavailable: ${error instanceof Error ? error.message : "unexpected error"}` }
   }
   // Main-authored edits replace the canonical working state, never append a notes

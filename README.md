@@ -61,7 +61,9 @@ so omitted details return through `recall`.
 - **What `recall` searches.** No topic classifier, observer model, embedding
   service, or merge request runs. A lightweight BM25 ranks archived notes,
   transcript passages and elided tool data (at most 40 hits per query, up to
-  four excerpts per page); a query's `layer` selects the depth, and originals
+  ten excerpts per page — the first two whole, the rest a window around the
+  match; each ID fetches its whole page); a query's `layer` selects the depth,
+  and originals
   return in pages of at most 6,000 characters — complete in one call up to
   30,000, and an episode longer than that as an overview: its archive note and
   a page map, from which a page, or a range of up to five pages, is fetched in
