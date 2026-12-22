@@ -1314,11 +1314,16 @@ of the memory the process may fill (the machine's total, or its cgroup's limit
 where lower) in characters of document text, 160 M at least, the `indexCache`
 option in place of it — and never the one in use, which is kept whatever its size,
 since refusing it would rebuild it at every query. A session put out is told once,
-at the rebuild it costs. Builds run one at a time, each holding a whole archive's
-rows while it runs. The largest real archive (197 M characters, 35,621 documents;
-484 M is this machine's limit) builds in 7.6 s, peaking 476 MB over the heap it
-keeps (2.4 B/char) and keeping 332 MB (1.7 B/char); a kept corpus answers in
-1.4 s (0.7 s at the default layer).
+at the rebuild it costs. A full scan streams: the store yields rows a page at a
+time, an episode renders from the rows at hand once every row it lists has been
+read — none is read back by key — and a row is let go when no episode still
+waits for it; an original renders as its row is read, and calls stream after
+the rows. A build so peaks little over the corpus it keeps, and builds run one
+at a time because each is the largest allocation the plugin makes, its corpus
+live from its first document to its last. The largest real archive (197 M
+characters, 35,621 documents; 484 M is this machine's limit) builds in 6.5 s,
+peaking 9 MB over the heap it keeps and keeping 332 MB (1.7 B/char); a kept
+corpus answers in 1.4 s (0.7 s at the default layer).
 A mutation outdates an entry instead of dropping it. A write journal per session,
 shared across store instances and dropped with the session or the process, names
 every landed archive write in order — a row archived, a call saved, a row stripped of

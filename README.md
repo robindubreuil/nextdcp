@@ -199,7 +199,7 @@ everyday use:
   conversation is the truth, and `done` is its author's claim.
 - The first `recall` query after a process start builds the session's corpus:
   about 8 seconds on the largest real archive (197 million characters), which
-  then takes about 330 MB of memory while it is kept and about 480 MB more
+  then takes about 330 MB of memory while it is kept and about 10 MB more
   while it is built. Later queries answer from it in under a second at the
   default depth. Sessions' corpora are kept together up to a 32nd of the
   machine's memory in characters (`indexCache` replaces that): past it a

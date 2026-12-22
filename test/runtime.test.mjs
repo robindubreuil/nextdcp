@@ -992,7 +992,7 @@ test("builds run one at a time: two sessions' cold queries never overlap their s
   }
   const answers = await Promise.all([h.controller.recall("s", { query: "onesessionneedle" }), h.controller.recall("t", { query: "othersessionneedle" })])
   for (const answer of answers) assert.match(answer, /Historical evidence, page 1 of 1 \(1 hit\)/)
-  assert.equal(overlap, 0, "a build holds a whole archive's facts while it runs, so a second waits for the first")
+  assert.equal(overlap, 0, "a build is the largest allocation the plugin makes, so a second waits for the first")
 })
 
 test("a session deleted while its build waits for another's builds nothing", async () => {

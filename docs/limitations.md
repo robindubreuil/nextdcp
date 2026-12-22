@@ -95,7 +95,7 @@ Reference for nextdcp; the overview is in the [README](../README.md).
 - Recall keeps each session's search corpus in process memory. The first
   query after a process start builds it from the archive: about 8 seconds on
   the largest real archive (197 million characters), which then retains about
-  330 MB of heap, with about 480 MB more at the peak of the build. Later
+  330 MB of heap, with about 10 MB more at the peak of the build. Later
   queries answer from it in about 0.7 seconds at the default depth and 1.4
   seconds at `full`, plus what a write changed since. These are one idle
   core's times: a core shared with other busy processes takes about twice as

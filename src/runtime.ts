@@ -278,7 +278,7 @@ export function createController(context: Plugin.Context) {
   // that arrive during a build share it. The cache is LRU-evicted under its own limit,
   // one whole corpus at a time and never the one in use, the way transcripts are — but
   // with no ceiling: a corpus in use is kept whatever its size, since refusing one would
-  // rebuild it at every query, at several times what keeping it holds. The limit decides
+  // rebuild it at every query, seconds each instead of under a second. The limit decides
   // only how many corpora stay together between sessions' queries.
   type Memo = { readonly calls: readonly string[]; readonly original: boolean }
   type IndexEntry = { journal: WriteJournal; consumed: number; checkpoint: string | null; seen: number; documents: BuiltDocument[]; chars: number; memo: Map<string, Memo>; calls: string[] }
@@ -289,8 +289,8 @@ export function createController(context: Plugin.Context) {
     const lost = sessions.get(other)
     if (lost && !inflight.has(other) && lost.evicted !== "said") lost.evicted = "pending"
   })
-  // Builds run one at a time: each holds a whole archive's facts while it runs, several
-  // times what the corpus it keeps costs.
+  // Builds run one at a time: a build is the largest allocation the plugin makes, its
+  // corpus live from its first document to its last, so two would stack their peaks.
   let buildTail: Promise<unknown> = Promise.resolve()
   /** An archive mutation: a corpus built before it is stale at any checkpoint. */
   const touchArchive = (sessionID: string) => { state(sessionID).archive = (state(sessionID).archive ?? 0) + 1 }

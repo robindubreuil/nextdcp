@@ -67,11 +67,13 @@ another identifier's digits, a count or a date.
 The archive is not scanned per query. The first query builds a session's
 **corpus** — every searchable document, rendered once — and keeps it in
 process memory; later queries rank it directly. On the largest real archive,
-197 million characters in 35,621 documents, a build takes 8 seconds and a
+197 million characters in 35,621 documents, a build takes 6.5 seconds and a
 later query 0.7 seconds at the default depth and 1.4 seconds at `full`. The
-corpus retains about 330 MB of heap (1.7 bytes a character) and its build
-peaks about 480 MB above that: the build holds the archive's rows only until
-the last episode listing each has read them. Corpora are kept together up to
+corpus retains about 330 MB of heap (1.7 bytes a character), and its build
+peaks only about 10 MB above that because it streams: rows are read a page
+at a time, an episode is rendered from the rows at hand once every row it
+lists has been read, and each row is dropped as soon as no episode still
+waits for it. Corpora are kept together up to
 a 32nd of the memory the process may fill (the machine's total, or the lower
 limit of the container it runs in), counted in characters of document text
 and never under 160 million; the `indexCache` option replaces that figure.
