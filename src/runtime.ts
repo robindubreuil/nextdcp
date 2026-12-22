@@ -9,7 +9,7 @@ import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BU
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
-import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type Pages, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type WriteJournal } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1533,7 +1533,7 @@ export function createController(context: Plugin.Context) {
       if (!(LAYERS as readonly string[]).includes(layer)) return `layer must be one of: ${LAYERS.join(", ")}.`
       if (query.length > 2_000) return "Use a query of at most 2,000 characters; prefer exact identifiers and a few task keywords."
       if (id.length > 2_000) return "Use an id of at most 2,000 characters; addresses are short handles like E57, call_01HZ2a3 or catalog."
-      if (page !== undefined && (!Number.isSafeInteger(page) || page < 1)) return "Page must be a positive safe integer."
+      if (page !== undefined && (!Number.isSafeInteger(page) || page < 1)) return 'Page must be a positive safe integer; a range goes in the address, as id "E57 layer tools page 2-6".'
       // Callers say an episode's search as {id: E57, query} and its read as {episode: E57}; both are
       // taken as meant. Only a query is scoped: beside a read, `episode` narrows nothing.
       const idLabel = EPISODE_LABEL.test(id) ? id : undefined
@@ -1547,7 +1547,7 @@ export function createController(context: Plugin.Context) {
       if (target?.kind === "error") return target.message
       let projectRead: Promise<GraduatedNote[]> | undefined
       const projectNotes = () => projectRead ??= ownerFor(sessionID).then(({ projectID }) => readGraduated(projectID))
-      const renderOriginal = async (handle: string, wanted: number | undefined): Promise<RecallContent | undefined> => {
+      const renderOriginal = async (handle: string, wanted: Pages | undefined): Promise<RecallContent | undefined> => {
         const files: RecallFile[] = []
         const call = await store.getCall(handle)
         if (call) return recallPage(shortId(handle), formatCall(call, files), wanted, files)
@@ -1562,7 +1562,7 @@ export function createController(context: Plugin.Context) {
         }
         return undefined
       }
-      const renderOpaque = async (handle: string, wanted: number | undefined): Promise<{ content: RecallContent } | { error: string }> => {
+      const renderOpaque = async (handle: string, wanted: Pages | undefined): Promise<{ content: RecallContent } | { error: string }> => {
         const exact = await renderOriginal(handle, wanted)
         if (exact !== undefined) return { content: exact }
         const notes = handle.startsWith("P") ? await projectNotes() : []
@@ -1611,7 +1611,7 @@ export function createController(context: Plugin.Context) {
           if (!era) return `No episode "${target.objective}" in the archive; recall the catalog for current labels.`
           return recallPage(`catalog objective ${target.objective}`, formatObjective(era), target.page ?? page)
         }
-        // Listings page like search hits: one page per call, never a whole dump.
+        // Listings page like search hits: one page per call unless a range asks for more (five at most), never a whole dump.
         return recallPage(`catalog${target.all ? " all" : ""}`, formatCatalog(entries, target.all ? "all" : "compact"), target.page ?? page ?? 1)
       }
 

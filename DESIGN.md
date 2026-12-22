@@ -1262,13 +1262,16 @@ per-turn observer/retriever, embedding service, topic graph, or system-prefix
 rewrite. Apart from the optional gate notice, live history is left unchanged.
 
 Provide exactly one of `query` or `id`. Addresses accept optional `layer` and
-`page` pairs; direct parameters fill only what the address omits. Rendered
-suggestions spell the field — `recall id=…` — and a copied marker or command
-word is tolerated and stripped:
+`page` pairs; direct parameters fill only what the address omits. A page in an
+address is one page (`page 2`) or a range (`page 2-6`; any dash a model may
+type for it — the page map's en dash, an em dash, a minus — reads the same).
+Rendered suggestions spell the field — `recall id=…` — and a
+copied marker or command word is tolerated and stripped:
 
 ```text
 E57
 E57 layer tools page 2
+E57 layer full page 2-6
 E57 layer thinking
 call_<full opaque ID>
 msg_<full opaque ID>
@@ -1281,8 +1284,12 @@ catalog E7
 
 Rendered opaque IDs are full, never a fixed-length prefix that might collide.
 An exact input ID wins; a unique prefix resolves; ambiguity lists distinct full
-candidates. Pages must be positive safe integers, and unreasonable catalog ID
-ranges are rejected before allocating a missing-ID list.
+candidates. A page is a positive safe integer — alone in the structured `page`
+field, whose refusal names the address as where a range goes — a range's first
+page comes first
+(`page 5-3` is refused by name, and a range is never refused for its width — the
+fetch cuts it), and unreasonable catalog ID ranges are rejected before
+allocating a missing-ID list.
 
 | Layer | Fetch an episode | Search |
 |---|---|---|
@@ -1378,8 +1385,11 @@ archive note (the catalog entry, cut at its first page), then a page map — one
 line per page naming each block that opens there, clipped, with its page range
 when it runs on, and the first line starting on a page inside a longer block,
 or what the page holds when none does — to pick a page or a narrower query
-from before spending calls on raw pages. Explicit pages fetch one page;
-catalog listings also return one page per call. The default catalog is a
+from before spending calls on raw pages. An explicit page fetches one page, and a
+range (`page 3-7`) fetches its pages in one call — up to five, the cap of an
+unpaged read, and never past the last page; the label names the pages it
+returned and says so only when the cap, not the last page, ended it. Catalog
+listings page the same way. The default catalog is a
 hierarchy, derived at read time and never stored: one block per **objective era**,
 newest first — `Objective E612–E714 (103 episodes, 12-18 → 12-19): <the goal as
 first stated>` — then one line per lane with its latest status and the span and
@@ -1640,7 +1650,8 @@ joined text parts: the result shapes `recall.ts` writes (`recall …`,
 archived` openings and the `recall gap.` ending) sort into `fetch`, `search`,
 `overview` (an episode too long for one call, answered by its archive note
 and a page map), `trunc`, `miss` and `refused`, and anything else into `refused` with the
-head of the text as its reason. Because that reading rests on `recall.ts`'s
+head of the text as its reason. A page past the last opens like a read but
+reads nothing, so it is `refused` too, by that head. Because that reading rests on `recall.ts`'s
 wording, the drift test in `test/runtime.test.mjs` classes the harness's own
 answers through `classify`: a fetch, an overview, a search, a miss and a refusal, so a
 wording change that would miscount fails there first. A result that is not

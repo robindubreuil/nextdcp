@@ -94,6 +94,8 @@ export function classify(status: unknown, text: string, errorType: unknown = nul
   }
   const first = label(text)
   if (text.startsWith("recall ") || text.startsWith("Archive catalog")) {
+    // A page past the last opens like a read but reads nothing: it counts with the answers about the input.
+    if (first.includes("is out of range")) return { class: "refused", out, search: false, why: [`refused: ${head(text)}`] }
     return { class: first.includes("whole output too large: first") ? "trunc" : first.includes("whole output too large") ? "overview" : "fetch", out, search: false, why: [] }
   }
   if (text.startsWith("Historical evidence")) {

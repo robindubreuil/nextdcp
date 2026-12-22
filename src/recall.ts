@@ -1193,12 +1193,27 @@ export function address(id: string, page?: number, layer?: Layer): string {
 }
 
 export type ParsedTarget =
-  | { readonly kind: "catalog"; readonly entry?: string; readonly objective?: string; readonly all?: boolean; readonly page?: number }
-  | { readonly kind: "episode"; readonly handle: string; readonly layer?: Layer; readonly page?: number }
-  | { readonly kind: "opaque"; readonly handle: string; readonly page?: number }
+  | { readonly kind: "catalog"; readonly entry?: string; readonly objective?: string; readonly all?: boolean; readonly page?: Pages }
+  | { readonly kind: "episode"; readonly handle: string; readonly layer?: Layer; readonly page?: Pages }
+  | { readonly kind: "opaque"; readonly handle: string; readonly page?: Pages }
   | { readonly kind: "error"; readonly message: string }
 
-/** Parse a lean target address: a handle plus optional `layer <L>` and `page <n>` pairs.
+/** One page, or a run of pages: first and last, both inclusive. */
+export type Pages = number | readonly [number, number]
+
+/** The `page` value of an address: `N`, or the range `N-M` — any dash a model may type for it
+ *  (the page map's en dash, an em dash, a minus sign) reads as the range's hyphen. */
+const PAGE_WORDS = /^(\d+)(?:[-\u2010-\u2015\u2212](\d+))?$/
+
+/** A page word as Pages, or the message refusing it; a range of one page is that page. */
+function pagesOf(value: string): Pages | string {
+  const [, first, last] = PAGE_WORDS.exec(value)!, from = Number(first), to = last === undefined ? from : Number(last)
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < 1) return "Page must be a positive safe integer."
+  return to < from ? `Page range "${clip(value)}" is reversed: the first page comes first, as page <n>-<m>.` : from === to ? from : [from, to]
+}
+
+/** Parse a lean target address: a handle plus optional `layer <L>` and `page <n>` pairs,
+    a page being one page (`page 3`) or a range (`page 3-7`).
     `catalog` instead takes one view: `all`, one exact entry label (E<n>), or the objective
     era holding an episode (`objective E<n>`).
     A copied `recall id=…` suggestion may carry its own field marker or command word;
@@ -1208,32 +1223,34 @@ export function parseTarget(input: string): ParsedTarget {
   if (!tokens.length) return { kind: "error", message: "Provide a target: catalog, an episode (E57), a tool call, or an archived row." }
   const handle = tokens[0]
   if (handle === "catalog") {
-    let entry: string | undefined, objective: string | undefined, all = false, page: number | undefined
+    let entry: string | undefined, objective: string | undefined, all = false, page: Pages | undefined
     for (let i = 1; i < tokens.length; i++) {
       const key = tokens[i], value = tokens[i + 1]
-      if (key === "page" && value !== undefined && /^\d+$/.test(value)) {
-        if (!Number.isSafeInteger(Number(value)) || Number(value) < 1) return { kind: "error", message: "Page must be a positive safe integer." }
-        page = Number(value)
+      if (key === "page" && value !== undefined && PAGE_WORDS.test(value)) {
+        const pages = pagesOf(value)
+        if (typeof pages === "string") return { kind: "error", message: pages }
+        page = pages
         i++
       }
       else if (key === "all") all = true
       else if (key === "objective" && value !== undefined && /^E\d+$/.test(value) && objective === undefined) { objective = value; i++ }
       else if (/^E\d+$/.test(key) && entry === undefined) entry = key
-      else return { kind: "error", message: `Cannot parse catalog target near "${clip(key)}". Use: catalog [all | E<n> | objective E<n>] [page N].` }
+      else return { kind: "error", message: `Cannot parse catalog target near "${clip(key)}". Use: catalog [all | E<n> | objective E<n>] [page N | N-M].` }
     }
     if ([all, entry !== undefined, objective !== undefined].filter(Boolean).length > 1) return { kind: "error", message: "catalog takes one view: all, one entry label (E<n>), or one objective's episodes (objective E<n>)." }
     return { kind: "catalog", ...(all ? { all: true } : {}), ...(entry !== undefined ? { entry } : {}), ...(objective !== undefined ? { objective } : {}), ...(page !== undefined ? { page } : {}) }
   }
-  let layer: Layer | undefined, page: number | undefined
+  let layer: Layer | undefined, page: Pages | undefined
   for (let i = 1; i < tokens.length; i++) {
     const key = tokens[i], value = tokens[i + 1]
     if (key === "layer" && value !== undefined && (LAYERS as readonly string[]).includes(value)) { layer = value as Layer; i++ }
-    else if (key === "page" && value !== undefined && /^\d+$/.test(value)) {
-      if (!Number.isSafeInteger(Number(value)) || Number(value) < 1) return { kind: "error", message: "Page must be a positive safe integer." }
-      page = Number(value)
+    else if (key === "page" && value !== undefined && PAGE_WORDS.test(value)) {
+      const pages = pagesOf(value)
+      if (typeof pages === "string") return { kind: "error", message: pages }
+      page = pages
       i++
     }
-    else return { kind: "error", message: `Cannot parse target near "${clip(key)}". Use: <target> [layer conversation|tools|full] [page N].` }
+    else return { kind: "error", message: `Cannot parse target near "${clip(key)}". Use: <target> [layer conversation|tools|full] [page N | N-M].` }
   }
   if (/^E\d/.test(handle)) return { kind: "episode", handle, ...(layer !== undefined ? { layer } : {}), ...(page !== undefined ? { page } : {}) }
   if (layer !== undefined) return { kind: "error", message: "layer applies only to an episode (E57)." }
@@ -1309,31 +1326,36 @@ export function pageLeads(text: string, pageChars = RECALL_PAGE_CHARS): string[]
   return lines.length > 40 ? lines.filter((_, index) => index % every === 0 || index === lines.length - 1) : lines
 }
 
+/** A page word as an address prints it: one page alone, a range first-last. */
+const pageWord = (first: number, last: number) => first === last ? `${first}` : `${first}-${last}`
+
 /** An episode too long for one call, asked for whole: its archive note — the catalog entry, cut
  *  at its first page — then the page map and how to go on. The transcript's head is not
  *  returned: a reader picks a page or a query from the map before spending calls on raw pages. */
 function overview(base: string, text: string, oversized: { readonly id: string; readonly entry: string }): string {
-  const pages = pageBounds(text, RECALL_PAGE_CHARS).length - 1
+  const pages = pageBounds(text, RECALL_PAGE_CHARS).length - 1, most = RECALL_ALL_CHARS / RECALL_PAGE_CHARS
   const note = paginate(oversized.entry)
   const space = base.indexOf(" ")
   const narrow = space === -1 ? `id=${base}` : `episode=${base.slice(0, space)} ${base.slice(space + 1)}`
   return [
     `recall id=${base} (whole output too large: ${text.length} characters in ${pages} pages; overview: the archive note, then a page map)`,
-    `Archive note for ${oversized.id} — the catalog entry, an archive note, not original evidence${note.pages > 1 ? `; the rest: recall id=catalog ${oversized.id} page 2` : ""}:`,
+    `Archive note for ${oversized.id} — the catalog entry, an archive note, not original evidence${note.pages > 1 ? `; the rest: recall id=catalog ${oversized.id} page ${pageWord(2, note.pages)}` : ""}:`,
     note.content,
     "Pages (one line per page: a block's opening line, clipped, with its page range when it runs on; `  n …` a page inside a longer block — then the first line starting on it, or `(blank)`, `(no line starts here)` or `(one long line continues)`):",
     ...pageLeads(text),
-    `Fetch a page: recall id=${base} page <n> (${pages} is the last), or narrow: recall ${narrow} query="<keywords or an exact identifier>".`,
+    `Fetch pages: recall id=${base} page <n> (${pages} is the last), or page <n>-<m> for up to ${most} pages in one call; or narrow: recall ${narrow} query="<keywords or an exact identifier>".`,
   ].join("\n")
 }
 
-/** Return attachments only on the page where their label starts, never as base64 text.
+/** Return attachments only on the pages where their label starts, never as base64 text.
     Without page, return the whole original up to RECALL_ALL_CHARS in one call; an explicit
-    page steps through larger originals in RECALL_PAGE_CHARS pages. A page beyond the last
-    is reported as content naming the last page — a range hint, not a failure. `base` is
-    the lean target (handle plus any layer), without the page. `oversized` — an episode's
-    label and catalog entry — turns an unpaged read too large for one call into an overview. */
-export function recallPage(base: string, text: string, page?: number, files: readonly RecallFile[] = [], oversized?: { readonly id: string; readonly entry: string }): RecallContent {
+    page steps through larger originals in RECALL_PAGE_CHARS pages, and a range returns its
+    pages in one call — cut at the cap of an unpaged read and at the last page, never refused.
+    A range starting beyond the last page is reported as content naming the last page — a
+    range hint, not a failure. `base` is the lean target (handle plus any layer), without
+    the page. `oversized` — an episode's label and catalog entry — turns an unpaged read
+    too large for one call into an overview. */
+export function recallPage(base: string, text: string, page?: Pages, files: readonly RecallFile[] = [], oversized?: { readonly id: string; readonly entry: string }): RecallContent {
   const bounds = pageBounds(text, RECALL_PAGE_CHARS)
   const pages = bounds.length - 1
   const attach = (from: number, to: number) => files.filter(({ offset }) => offset >= from && offset < to).map(({ file }) => file)
@@ -1350,10 +1372,17 @@ export function recallPage(base: string, text: string, page?: number, files: rea
     const whole = `${label}\n${text.slice(0, end)}`
     return attached.length ? [{ type: "text", text: whole }, ...attached] : whole
   }
-  if (!Number.isSafeInteger(page) || page < 1) throw new RangeError("Invalid page")
-  if (page > pages) return `recall id=${base} page ${page} is out of range: this original has ${pages} page${pages === 1 ? "" : "s"}; the last page is ${pages}.`
-  const attached = attach(bounds[page - 1], bounds[page])
-  const result = paginate(text, page)
-  const content = `recall id=${base} page ${page} (page ${page} of ${result.pages}${result.nextPage ? `; next page: ${result.nextPage}` : ""})\n${result.content}`
+  const first = typeof page === "number" ? page : page[0], last = typeof page === "number" ? page : page[1]
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) throw new RangeError("Invalid page")
+  if (first > pages) return `recall id=${base} page ${pageWord(first, last)} is out of range: this original has ${pages} page${pages === 1 ? "" : "s"}; the last page is ${pages}.`
+  // The pages returned: cut where an unpaged read ends, and at the last page. The label
+  // names what was returned — it is the address that fetches it again — and the cap when
+  // the cap, not the last page, ended it; the last page needs no note beside `of <pages>`.
+  const to = Math.min(last, first + RECALL_ALL_CHARS / RECALL_PAGE_CHARS - 1, pages)
+  const attached = attach(bounds[first - 1], bounds[to])
+  // The cap note when the cap, and not the last page, ended the range: a range that ends
+  // at the last page says so by `of <pages>` alone.
+  const parenthetical = `${to === first ? `page ${first} of ${pages}` : `pages ${pageWord(first, to)} of ${pages}`}${last > to && to === first + RECALL_ALL_CHARS / RECALL_PAGE_CHARS - 1 && to < pages ? `; a fetch returns ${RECALL_ALL_CHARS / RECALL_PAGE_CHARS} pages at most` : ""}${to < pages ? `; next page: ${to + 1}` : ""}`
+  const content = `recall id=${base} page ${pageWord(first, to)} (${parenthetical})\n${text.slice(bounds[first - 1], bounds[to])}`
   return attached.length ? [{ type: "text", text: content }, ...attached] : content
 }

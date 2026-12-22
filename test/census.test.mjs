@@ -24,9 +24,11 @@ const UNAVAILABLE = "Recall unavailable: session archive is closed."
 
 test("classify: what a recall result is, by its status, its label and how it ends", () => {
   const shape = (result) => [result.class, result.search]
-  for (const [text, name] of [[FETCH, "fetch"], [PAGE, "fetch"], [CATALOG, "fetch"], ["recall id=E9 page 4 is out of range: this original has 3 pages; the last page is 3.", "fetch"]]) {
+  for (const [text, name] of [[FETCH, "fetch"], [PAGE, "fetch"], [CATALOG, "fetch"], ["recall id=E9 page 2-4 (pages 2-4 of 7; next page: 5)\np2 p3 p4", "fetch"]]) {
     assert.deepEqual(shape(classify("completed", text)), [name, false], text.slice(0, 40))
   }
+  // A page past the last is an answer about the address: it reads nothing, so it is no read.
+  assert.deepEqual(shape(classify("completed", "recall id=E9 page 9-12 is out of range: this original has 8 pages; the last page is 8.")), ["refused", false])
   assert.deepEqual(shape(classify("completed", CUT_READ)), ["trunc", false], "a read cut for size")
   assert.deepEqual(shape(classify("completed", OVERVIEW)), ["overview", false], "an episode too long for one call answers with its note and a page map")
   assert.deepEqual(shape(classify("completed", SEARCH)), ["search", true])
@@ -39,6 +41,7 @@ test("classify: what a recall result is, by its status, its label and how it end
   assert.deepEqual(classify("completed", REFUSED), { class: "refused", out: REFUSED.length, search: false, why: ["refused: Provide either id or query"] })
   // The reason is the head of the answer, cut at its first clause end as health's reasons are.
   assert.deepEqual(classify("completed", "Something else, with no reason given"), { class: "refused", out: 36, search: false, why: ["refused: Something else"] })
+  assert.deepEqual(classify("completed", "recall id=E9 page 4 is out of range: this original has 3 pages; the last page is 3.").why, ["refused: recall id=E9 page 4 is out of range"])
   assert.deepEqual(classify("completed", ""), { class: "error", out: 0, search: false, why: ["error: completed with no text"] }, "a completed call without text answered nothing")
   // A failure: its type, then the head of its message — as health names one; by its status when
   // it says nothing more; by the tool's own word that it could not.

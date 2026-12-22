@@ -42,7 +42,8 @@ up to 30,000 characters and larger originals available through
 pages of at most 6,000 characters. An episode longer than that is not answered
 with its head but with an overview: its archive note, then a page map — one
 line per page naming the blocks that open there and the first line starting on
-it — from which a page is fetched or a query narrowed. Everything recall
+it — from which a page, or a range of pages (`page 3-7`, up to five in one
+call), is fetched or a query narrowed. Everything recall
 returns stays live for the rest of the episode. Images, PDFs, and attachments
 return as native files on the page containing their attachment label, not as
 JSON or base64 text. Inline text attachments are decoded and searchable. The
@@ -106,7 +107,8 @@ If the relevant episode is known, scope the query to it with `episode`, for exam
 `recall({ query: "requestCompact", episode: "E16", layer: "tools" })`. The two shapes callers
 reach for are taken as meant: an episode label under `id` beside a `query` is that episode's
 search, and an `episode` with neither `id` nor `query` is that episode's read, `layer` and
-`page` applying.
+`page` applying. The `page` field is one integer; a range is written in the address itself,
+`id: "E16 layer tools page 3-7"`, as the overview's rendered suggestion shows.
 `recall` takes `id`, `query`, `episode`, `layer` and `page` alone, and its schema,
 like `checkpoint_now`'s, is open: a key it does not take is refused by name
 (`Unknown querry; recall takes id, query, episode, layer, page.`) rather than

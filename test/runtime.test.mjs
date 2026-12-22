@@ -238,7 +238,7 @@ test("compaction archives every original before generation and recall retrieves 
   assert.match(await h.controller.recall("s", { query: "currentcontextneedle" }), /No matching/)
   assert.match(await h.controller.recall("s", { id: "E1", query: "currentcontextneedle" }), /No matching/, "a label under id beside a query is that episode's search")
   assert.match(await h.controller.recall("s", { id: "tool-1", query: "x" }), /either id or query, not both/)
-  assert.match(await h.controller.recall("s", { id: "E1", page: 0 }), /positive safe integer/)
+  assert.match(await h.controller.recall("s", { id: "E1", page: 0 }), /positive safe integer; a range goes in the address, as id "E57 layer tools page 2-6"\./)
 })
 
 // The drift test: what the runtime answers is classed by the census's reader as `ocq census`
@@ -256,6 +256,9 @@ test("recall's answers read back as the census classes them", async () => {
   assert.deepEqual(await shape({ query: "currentcontextneedle" }), ["miss", false], "a miss")
   assert.deepEqual(await shape({ id: "tool-1", query: "x" }), ["refused", false], "an answer about the input")
   assert.deepEqual(await shape({ id: "nope" }), ["miss", false], "an unknown id is a miss, not a failure")
+  assert.deepEqual(await shape({ id: "E1 page 1-1" }), ["fetch", false], "a page range is a read")
+  assert.deepEqual(await shape({ id: "E1 page 3-2" }), ["refused", false], "a reversed range is an answer about the input")
+  assert.deepEqual(await shape({ id: "E1 page 9" }), ["refused", false], "a page past the last reads nothing, so it is no read")
 })
 
 test("an episode too long for one call answers with its archive note and a page map; a call keeps its head", async () => {
@@ -278,12 +281,16 @@ test("an episode too long for one call answers with its archive note and a page 
     "Work: preserve the exact request.",
     '1 [User]: exact user wording | 1–6 [Tool read {"path":"big.ts"}]:',
     "  2–6 … (one long line continues)",
-    'Fetch a page: recall id=E1 layer full page <n> (6 is the last), or narrow: recall episode=E1 layer full query="<keywords or an exact identifier>".',
+    'Fetch pages: recall id=E1 layer full page <n> (6 is the last), or page <n>-<m> for up to 5 pages in one call; or narrow: recall episode=E1 layer full query="<keywords or an exact identifier>".',
   ], "the head line is no map entry: the note above names the title")
   assert.match(lines[4], /^Pages \(one line per page: /)
   assert.equal(lines.length, 8)
   assert.equal(classify("completed", overview).class, "overview")
   assert.match(await h.controller.recall("s", { id: "E1", layer: "full", page: 6 }), /^recall id=E1 layer full page 6 \([^\n]*\)\n[\s\S]*bigtool /, "an explicit page fetches the original")
+  // 0.53.0: a range goes in the address; the page field stays one integer.
+  assert.match(await h.controller.recall("s", { id: "E1 layer full page 2-6" }), /^recall id=E1 layer full page 2-6 \(pages 2-6 of 6\)\n[\s\S]*bigtool /, "a range of pages fetches in one call")
+  assert.equal(classify("completed", await h.controller.recall("s", { id: "call-big page 2-4" })).class, "fetch", "an opaque target takes a range too")
+  assert.equal(classify("completed", await h.controller.recall("s", { id: "call-big page 5-2" })).class, "refused", "a reversed range is an answer about the input, not a failure")
   assert.match(await h.controller.recall("s", { id: "E1", query: "exact" }), /^Historical evidence in E1/, "a query inside a long episode still searches")
   assert.match(await h.controller.recall("s", { id: "call-big" }), /^recall id=call-big \(whole output too large: first 30000 of \d+ characters/, "a call's original keeps its head: it has no note to answer with")
 })

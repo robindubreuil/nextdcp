@@ -64,7 +64,8 @@ so omitted details return through `recall`.
   four excerpts per page); a query's `layer` selects the depth, and originals
   return in pages of at most 6,000 characters — complete in one call up to
   30,000, and an episode longer than that as an overview: its archive note and
-  a page map, from which a page is fetched or a query narrowed. A session's
+  a page map, from which a page, or a range of up to five pages, is fetched in
+  one call or a query narrowed. A session's
   corpus is built from its archive once and kept in memory, sized to the
   machine's memory: on the largest real archive (197 million characters) the
   first query takes about 8 seconds and later ones under a second at the

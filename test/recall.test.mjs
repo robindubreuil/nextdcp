@@ -505,15 +505,39 @@ the note's body
 Pages (one line per page: a block's opening line, clipped, with its page range when it runs on; \`  n …\` a page inside a longer block — then the first line starting on it, or \`(blank)\`, \`(no line starts here)\` or \`(one long line continues)\`):
 1–7 [User]: hi
   2–7 … (one long line continues)
-Fetch a page: recall id=E9 page <n> (7 is the last), or narrow: recall id=E9 query="<keywords or an exact identifier>".`)
+Fetch pages: recall id=E9 page <n> (7 is the last), or page <n>-<m> for up to 5 pages in one call; or narrow: recall id=E9 query="<keywords or an exact identifier>".`)
   const layered = recallPage("E9 layer full", text, undefined, [], note)
   assert.match(layered, /^recall id=E9 layer full \(whole output too large: /)
-  assert.match(layered, /\nFetch a page: recall id=E9 layer full page <n> \(7 is the last\), or narrow: recall episode=E9 layer full query="<keywords or an exact identifier>"\.$/)
+  assert.match(layered, /\nFetch pages: recall id=E9 layer full page <n> \(7 is the last\), or page <n>-<m> for up to 5 pages in one call; or narrow: recall episode=E9 layer full query="<keywords or an exact identifier>"\.$/)
   const long = "\n" + recallPage("E9", text, undefined, [], { id: "E9", entry: "n".repeat(RECALL_PAGE_CHARS + 10) })
   assert.match(long, new RegExp(`\\nArchive note for E9 — the catalog entry, an archive note, not original evidence; the rest: recall id=catalog E9 page 2:\\nn{${RECALL_PAGE_CHARS}}\\nPages \\(one line per page: `), "an entry longer than a page is cut at its first page and points to the rest")
+  const longer = recallPage("E9", text, undefined, [], { id: "E9", entry: "n".repeat(RECALL_PAGE_CHARS * 2 + 10) })
+  assert.match(longer, /; the rest: recall id=catalog E9 page 2-3:\nn{6000}\n/, "a rest of more than one page is pointed at as a range")
+  assert.deepEqual(parseTarget("catalog E9 page 2-3").page, [2, 3], "the address the note renders parses back")
   const five = "b".repeat(RECALL_PAGE_CHARS * 5)
   for (const extra of [undefined, note]) assert.equal(recallPage("E9", five, undefined, [], extra), `recall id=E9 (whole output)\n${five}`, "five pages fit in one call, with or without an archive note")
   assert.match(recallPage("E9", text, 6, [], note), /^recall id=E9 page 6 \(page 6 of 7; next page: 7\)\n/, "an explicit page still fetches the original")
+})
+test("a page range fetches its pages in one call, cut at the cap and at the last page, never refused", () => {
+  // 0.53.0: an address takes `page N-M`. The cap of an unpaged read bounds a range too, so one call
+  // never carries more than a whole original would; the label names the pages it returned — the address
+  // that fetches them again — and the cap only when the cap, not the last page, ended it.
+  const text = Array.from({ length: 8 }, (_, page) => `p${page + 1} ${"x".repeat(RECALL_PAGE_CHARS - 4)}\n`).join("")
+  const page = (first, last) => text.slice((first - 1) * RECALL_PAGE_CHARS, last * RECALL_PAGE_CHARS)
+  assert.equal(recallPage("E9", text, [2, 6]), `recall id=E9 page 2-6 (pages 2-6 of 8; next page: 7)\n${page(2, 6)}`)
+  assert.equal(recallPage("E9", text, [3, 9]), `recall id=E9 page 3-7 (pages 3-7 of 8; a fetch returns 5 pages at most; next page: 8)\n${page(3, 7)}`, "the cap of an unpaged read cuts the range and says so")
+  assert.equal(recallPage("E9", text, [6, 12]), `recall id=E9 page 6-8 (pages 6-8 of 8)\n${page(6, 8)}`, "the last page cuts the range, and needs no cap note beside `of 8`")
+  assert.equal(recallPage("E9", text, [4, 12]), `recall id=E9 page 4-8 (pages 4-8 of 8)\n${page(4, 8)}`, "when the cap and the last page would end the range together, only `of 8` is said")
+  assert.equal(recallPage("E9", text, [7, Number.MAX_SAFE_INTEGER]), recallPage("E9", text, [7, 8]), "a range past the last page allocates nothing for the pages it names")
+  assert.equal(recallPage("E9", text, [8, 12]), `recall id=E9 page 8 (page 8 of 8)\n${page(8, 8)}`, "a range the last page cuts to one page reads as that page")
+  assert.equal(recallPage("E9", text, [9, 12]), "recall id=E9 page 9-12 is out of range: this original has 8 pages; the last page is 8.")
+  for (const one of [1, 4, 8]) assert.equal(recallPage("E9", text, [one, one]), recallPage("E9", text, one), "a range of one page is that page")
+  assert.equal(recallPage("E9", text, [1, 5]), `recall id=E9 page 1-5 (pages 1-5 of 8; next page: 6)\n${page(1, 5)}`, "a range of exactly the cap is not cut, and says nothing about the cap")
+  const image = { type: "file", uri: "data:image/png;base64,AAAA", mime: "image/png", name: "chart.png" }
+  const files = [1, 2, 5, 6, 7].map((at) => ({ offset: (at - 1) * RECALL_PAGE_CHARS + 10, file: { ...image, name: `p${at}.png` } }))
+  const ranged = recallPage("E9", text, [2, 6], files)
+  assert.deepEqual(ranged.slice(1), [files[1].file, files[2].file, files[3].file], "attachments return on the pages of the range that hold their label")
+  assert.deepEqual(recallPage("E9", text, [6, 12], files).slice(1), [files[3].file, files[4].file])
 })
 test("recall output contains complete original tool input and text or structured output", () => {
   const input = { path: "dir/file.ts", content: "é😀".repeat(5_000) }
@@ -896,6 +920,18 @@ test("parseTarget reads every rendered address and rejects what it cannot mean",
   assert.deepEqual(parseTarget("id=E57"), { kind: "episode", handle: "E57" }, "a copied field marker is tolerated")
   assert.deepEqual(parseTarget("recall id=E57 layer tools page 2"), { kind: "episode", handle: "E57", layer: "tools", page: 2 }, "so is the whole rendered suggestion")
   assert.deepEqual(parseTarget("E57 layer tools page 2"), { kind: "episode", handle: "E57", layer: "tools", page: 2 })
+  // 0.53.0: a range of pages is part of the address, on every paged target.
+  assert.deepEqual(parseTarget("recall id=E57 layer tools page 2-6"), { kind: "episode", handle: "E57", layer: "tools", page: [2, 6] }, "the range the overview suggests")
+  assert.deepEqual(parseTarget("catalog E7 page 2–4"), { kind: "catalog", entry: "E7", page: [2, 4] }, "the page map's en dash reads as a range too")
+  for (const dash of ["\u2010", "\u2011", "\u2012", "\u2014", "\u2015", "\u2212"]) assert.deepEqual(parseTarget(`E57 page 2${dash}6`).page, [2, 6], "any dash a model may type reads as the range's hyphen")
+  assert.deepEqual(parseTarget("catalog objective E7 page 2-4"), { kind: "catalog", objective: "E7", page: [2, 4] })
+  assert.deepEqual(parseTarget("msg_9f page 3-3"), { kind: "opaque", handle: "msg_9f", page: 3 }, "a range of one page is that page")
+  assert.deepEqual(parseTarget("E57 page 3-9007199254740991"), { kind: "episode", handle: "E57", page: [3, Number.MAX_SAFE_INTEGER] }, "a range is never refused for its width: the fetch clamps it")
+  assert.match(parseTarget("E57 page 6-2").message, /Page range "6-2" is reversed: the first page comes first, as page <n>-<m>\./)
+  assert.match(parseTarget("catalog all page 2-0").message, /Page must be a positive safe integer/)
+  assert.match(parseTarget("catalog E7 page 2-9007199254740992").message, /Page must be a positive safe integer/)
+  assert.match(parseTarget("E57 page 2-x").message, /Cannot parse target near "page"\. Use: <target> \[layer conversation\|tools\|full\] \[page N \| N-M\]\./)
+  assert.match(parseTarget("catalog sideways page 2-6").message, /Use: catalog \[all \| E<n> \| objective E<n>\] \[page N \| N-M\]\./)
   assert.deepEqual(parseTarget("call_01HZ2a3"), { kind: "opaque", handle: "call_01HZ2a3" })
   assert.deepEqual(parseTarget("msg_9f page 3"), { kind: "opaque", handle: "msg_9f", page: 3 })
   assert.match(parseTarget("catalog layer full").message, /Cannot parse catalog target near "layer"/)
@@ -1045,6 +1081,7 @@ test("unsafe page integers and huge sparse catalog ranges are rejected before al
     assert.throws(() => paginate("text", page), /Invalid/)
     assert.throws(() => recallPage("E1", "text", page), /Invalid/)
   }
+  for (const range of [[2, 1], [0, 3], [NaN, 3], [1.5, 3], [1, Infinity], [1, Number.MAX_SAFE_INTEGER + 1]]) assert.throws(() => recallPage("E1", "text", range), /Invalid/)
   const rendered = formatCatalog([{ id: "E1", note: "one" }, { id: `E${Number.MAX_SAFE_INTEGER}`, note: "far away" }])
   assert.doesNotMatch(rendered, /Missing ids/)
   assert.ok(rendered.length < 500)
