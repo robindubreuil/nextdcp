@@ -21,7 +21,10 @@ Reference for nextdcp; the overview is in the [README](../README.md).
   once before it settles.
   Failure to save essential checkpoint metadata
   or produce a valid handoff falls back to native compaction.
-- The memory budget is checked against the entire rendered state. A main edit
+- The memory budget is checked against the state its author wrote, rendered —
+  the kept rules apart: they ride every cut whole, and the same budget is a
+  finding over them alone, never a refusal, since only the user's words retire a
+  rule. A main edit
   commits whole at any size under it, its size stated once in the tool result,
   with no generation; one above the budget spills its longest state items
   verbatim to the session's spill file when that lands it under — the one

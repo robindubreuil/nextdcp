@@ -536,53 +536,52 @@ export function renderWorking(working: WorkingMemory, through: string, gap = fal
  *  ceiling reads it: the field's name, its weight, and how many items it holds. */
 export type Section = { readonly name: string; readonly size: number; readonly holds: string }
 /** The weight of every non-empty section, on the bytes the next context reads.
- *  Chrome — the objective, kept verbatim, the tail line, the headings around the
- *  note — is attributed to none: an overshoot is measured on the whole, never
- *  as a sum of sections, and none of it is a lever. */
+ *  The kept rules are apart (`rulesWeight`): no lever to an author over the
+ *  ceiling. Chrome — the objective, kept verbatim, the tail line, the headings
+ *  around the note — is attributed to none: an overshoot is measured on the
+ *  whole, never as a sum of sections, and none of it is a lever. */
 export function sectionsOf(working: WorkingMemory, conclusions?: string): readonly Section[] {
   const counted = (size: number, item: string) => `${size} ${item}${size === 1 ? "" : "s"}`
   return [
-    ...LISTS.flatMap(({ heading, name, item, items }) => { const lines = items(working), size = tokens(block(heading, lines)); return size ? [{ name, size, holds: counted(lines.length, item) }] : [] }),
+    ...LISTS.flatMap(({ heading, name, item, items }) => { if (name === "constraints") return []; const lines = items(working), size = tokens(block(heading, lines)); return size ? [{ name, size, holds: counted(lines.length, item) }] : [] }),
     ...(conclusions?.trim() ? [{ name: "archive note", size: tokens(conclusions.trim()), holds: "" }] : []),
   ]
 }
+/** The kept rules as rendered, heading and bullets included: what rides every
+ *  cut whole, outside the ceiling the author writes under. */
+const rulesWeight = (working: WorkingMemory): number => { const { heading, items } = LISTS[1]; return tokens(block(heading, items(working))) }
 /** The sections a refusal names: at least a twentieth of the budget — 100
  *  tokens at the default ceiling, and never one too small to reach an
  *  overshoot — heaviest first, at most three. */
 export const heavySections = (sections: readonly Section[], budget: number): readonly Section[] =>
   sections.filter((section) => section.size >= budget / 20).sort((one, other) => other.size - one.size).slice(0, 3)
-/** The standing rules as an author over the ceiling reads them. Kept rules are
- *  no lever to omission, so the line says how they do shrink: a main model's
- *  edit gathers near-duplicates and retires on the user's words; a generated
- *  handoff may neither — only the main model may replace a standing rule — so
- *  there they are kept whole, and no lever is named that the author lacks. */
-const rulesLine = (section: Section, replace: boolean, pairs: readonly (readonly [string, string])[]): string =>
-  `rules ~${section.size} (${section.holds}` + (replace
-    ? ` — omitting the kept ones shrinks nothing${pairs.length ? `; gather near-duplicates with replaces (${pairs.map(([one, other]) => `"${one}" ≈ "${other}"`).join("; ")})` : ""}; retire only what the user withdrew, quoting their words`
-    : ", kept whole") + ")"
 const weight = (section: Section): string => `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
 const heaviest = (heavy: readonly Section[], line: (section: Section) => string): string => heavy.length ? `heaviest: ${heavy.map(line).join(", ")}` : ""
-/** A refusal's `heaviest: …` line, or nothing when no section is heavy: the
- *  rules as their author can shrink them. Read once, where a cut is demanded. */
-export const weightsLine = (sections: readonly Section[], budget: number, replace: boolean, pairs: readonly (readonly [string, string])[] = []): string =>
-  heaviest(heavySections(sections, budget), (section) => section.name === "constraints" ? rulesLine(section, replace, pairs) : weight(section))
-/** A cut's note's `heaviest: …` line: the heavy sections by weight alone, the
- *  rules left out. The note rides every cut of a long session, and there the
- *  rules' levers were a constant — never a pair to gather, a retire the user's
- *  act — leading the line at a weight its author cannot move, and crowding out
- *  a section it can. Their weight rides the digest's nudge instead. */
-export const noteWeights = (sections: readonly Section[], budget: number): string =>
-  heaviest(heavySections(sections.filter((section) => section.name !== "constraints"), budget), weight)
+/** The `heaviest: …` line of a size refusal or a cut's note, or nothing when no
+ *  section is heavy: the heavy sections by weight alone. Never the kept rules,
+ *  which ride outside the ceiling and are no author's to cut — their weight is
+ *  the digest's and the note's to name, and their levers a finding of their own. */
+export const heaviestLine = (sections: readonly Section[], budget: number): string =>
+  heaviest(heavySections(sections, budget), weight)
 /** What to cut, for the author of a state over the ceiling: at least the
  *  overshoot, and more rather than less — the tool's count is exact and the
  *  author's is not. */
 export const cutClause = (size: number, budget: number): string => `cut at least ~${size - budget}, more rather than less`
 /** The overshoot and the heaviest sections it comes out of. Nothing when no
  *  section is heavy. */
-export const sectionAdvice = (size: number, budget: number, sections: readonly Section[], replace: boolean, pairs: readonly (readonly [string, string])[] = []): string => {
-  const weights = weightsLine(sections, budget, replace, pairs)
+export const sectionAdvice = (size: number, budget: number, sections: readonly Section[]): string => {
+  const weights = heaviestLine(sections, budget)
   return weights ? `${cutClause(size, budget)}; ${weights}` : ""
 }
+/** How kept rules shrink — the only two levers, neither a cut: a merge of
+ *  near-duplicates, and a retirement on the user's words. */
+export const RULE_LEVERS = "gather near-duplicates with replaces; retire only what the user withdrew, quoting their words"
+/** The finding when the kept rules alone exceed the ceiling. Never a refusal:
+ *  no author may cut them, so a refusal would shrink nothing and stop every cut
+ *  from landing — which rules stand is the user's call. */
+export const rulesOver = (rules: number, budget: number): string => rules > budget
+  ? `The kept rules alone are ~${rules} tokens, over the ${budget} ceiling, and ride whole: ${RULE_LEVERS}`
+  : ""
 /** The sentence of a size refusal when no one field is named: the repair as
  *  every build before 0.45.0 wrote it. The author read "the changed fields" as
  *  every field it had changed, and re-sent them all — 955 tokens written at the
@@ -1139,19 +1138,26 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
 export const handoffShell = (handoff: Handoff): string =>
   JSON.stringify({ archive: handoff.archive, working: handoff.working, retiredConstraints: handoff.retiredConstraints })
 
-/** Count the entire rendered working state — headings, preserved constraints,
- *  references, the last cut's conclusions and gap notices — in budget units,
- *  and weigh its sections for a refusal. */
+/** The measure of a working state against its ceiling, in budget units. `rendered`
+ *  is the whole block, kept rules and all. `size` is the author's — everything
+ *  but the kept rules' block, headings, references, the last cut's conclusions
+ *  and gap notices included — because the rules are not the author's to cut: a
+ *  ceiling over the whole block refused a state whose own content fit, by
+ *  roughly the rules' weight, every time. `rules` is that block's weight, the
+ *  same ceiling holding over it alone as a finding. Rendered apart rather than
+ *  subtracted: the estimate rounds, and the author's count must reconcile.
+ *  `sections` are the author's, weighed for a refusal. */
 export function measureWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string):
-  { readonly rendered: string; readonly size: number; readonly sections: readonly Section[] } {
+  { readonly rendered: string; readonly size: number; readonly rules: number; readonly sections: readonly Section[] } {
   const rendered = renderWorking(working, through, gap, conclusions)
-  return { rendered, size: tokens(rendered), sections: sectionsOf(working, conclusions) }
+  const bare: WorkingMemory = { ...working, constraints: [] }
+  return { rendered, size: tokens(renderWorking(bare, through, gap, conclusions)), rules: rulesWeight(working), sections: sectionsOf(working, conclusions) }
 }
 
 /** The canonical over-budget failure, carried verbatim into the repair prompt.
- *  Its author generates the state: the standing rules are kept whole, and no
- *  sections are named when none is heavy (`sections` is the settled state's). */
+ *  The size is the generator's own, the kept rules apart; no sections are named
+ *  when none is heavy (`sections` is the settled state's). */
 export const budgetFailure = (size: number, budget: number, sections: readonly Section[] = []): string => {
-  const advice = sectionAdvice(size, budget, sections, false)
-  return `Working state exceeds its budget (${size} > ${budget} estimated tokens)${advice ? `: ${advice}` : ""}; active rules were not truncated`
+  const advice = sectionAdvice(size, budget, sections)
+  return `Working state exceeds its budget (your content ~${size} > ${budget} estimated tokens, the kept rules counted apart)${advice ? `: ${advice}` : ""}; active rules were not truncated`
 }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, HANDOFF_SCHEMA, isAuthorField, OBJECTIVE_REQUIRED, parseHandoff, readNear, ROOT_CHECKS, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
+import { HandoffError, HANDOFF_SCHEMA, isAuthorField, OBJECTIVE_REQUIRED, parseHandoff, readNear, ROOT_CHECKS, type Handoff, type HandoffBase, type ReadAs, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
@@ -31,6 +31,18 @@ export const CONCLUSIONS_REPAIR = "; re-send with archive, or send {} for compac
 /** What a note says beyond its Title line: a title alone names the episode and
  *  concludes nothing. */
 const conclusions = (note: string): string => note.replace(/^(?:Title|标题)[:：][^\r\n]*(?:\r?\n|$)/, "").trim()
+
+/** An archive nested under working — `{working:{archive}}` — read as the root's when the root
+ *  sends none and the value is a note. Done on the raw input, before a base or an aside lends
+ *  the root its own archive, so a retry lifts as the first call did; the key leaves working, so
+ *  a working left empty composes as an empty one. The read is the handoff's to report; a value
+ *  that is no note keeps the named refusal. */
+export function liftArchive(input: CheckpointInput): { readonly input: CheckpointInput; readonly readAs?: ReadAs } {
+  const nested: unknown = (input.working as Record<string, unknown> | undefined)?.archive
+  if (input.archive !== undefined || typeof nested !== "string" || !conclusions(nested.trim())) return { input }
+  const { archive: _nested, ...working } = input.working as Record<string, unknown>
+  return { input: { ...input, archive: nested, working: working as CheckpointInput["working"] }, readAs: ["working.archive", "archive"] }
+}
 
 /** The words the target counts: a note's body past its Title line, whitespace words. */
 export const noteWords = (archive: string): number => (conclusions(archive).match(/\S+/g) ?? []).length

@@ -5,7 +5,7 @@ import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RECALL_INPUT, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts"
-import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
+import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, heaviestLine, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, RULE_LEVERS, rulesOver, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { catalogLine, eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
@@ -21,7 +21,7 @@ import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
-import { AGAIN, CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
+import { AGAIN, CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, CHECKPOINT_INPUT, liftArchive, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
 import { freshEvidence, liveBudget, NEAR_SHARE, pause, reminderFor, type Reminder } from "./safeguard.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
@@ -50,7 +50,7 @@ type Thermostat = { readonly bounds: BudgetBounds; readonly entry: ThermostatEnt
 type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff; readonly steps: readonly Step[]; readonly archiveStep: string }
 /** A handoff measured as the cut would store it: its summary, size, the sections
  *  that size is made of, and its generator. */
-type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly sections: readonly Section[]; readonly generator?: string }
+type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly rules: number; readonly sections: readonly Section[]; readonly generator?: string }
 type Memory = ReturnType<typeof resolveMemory>
 /** Standing rules alone past this are mostly task steps and restatements: said
  *  once, in the tool result, where the author can gather them. */
@@ -108,37 +108,42 @@ const carriedFrom = (sent: CheckpointInput, base: Handoff, written: string, cycl
   return alone !== undefined ? `${alone} ${/rules|retirements|lanes|references$/.test(alone) ? "carry" : "carries"} from it`
     : `${carries.slice(0, -1).join(", ")} and ${carries.at(-1)} carry from it`
 }
-const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"], sent = 0): string => {
+const digest = (handoff: Handoff, size: number, rules: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"], sent = 0): string => {
   const { state, next, constraints } = handoff.working
   const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule))
   const lanes = lanesOf(handoff.working)
   const spread = (["done", "active", "pending"] as const).flatMap((status) => { const count = lanes.filter((lane) => lane.status === status).length; return count ? [`${count} ${status}`] : [] })
   const findings = laneFindings(was, handoff.working), atCut = laneBoundary(handoff.working)
   const gathered = [...new Set(handoff.replaced.map((item) => item.by))].map((by) => `${handoff.replaced.filter((item) => item.by === by).map((item) => `"${item.old}"`).join(", ")} → "${by}"`)
-  const weight = tokens(ruleTexts(constraints).join("\n"))
   const resent = handoff.resent ?? [], resentCount = new Set(resent.map((item) => item.standing)).size
   const pairs = nearDuplicates(constraints).map(([one, other]) => `"${one}" ≈ "${other}"`)
-  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} kept rules${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : sent === 0 ? " (none new)" : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}.` +
+  // The size is the author's own. The kept rules ride apart, and are named whenever they ride,
+  // so the author's count reconciles with the block it reads; past the target, with their levers —
+  // and over the ceiling, while the author can still withdraw an admission in this same round.
+  // Never refused there: which rules stand is the user's call, and a refusal would make the author choose.
+  const apart = !rules ? "" : `; kept rules ~${rules}, counted apart${rules > budget
+    ? `, over the ${budget} ceiling and riding whole: ${RULE_LEVERS}${pairs.length ? ` (${pairs.join("; ")})` : ""}`
+    : rules > RULE_TARGET ? `: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}` : ""}`
+  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} kept rules${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : sent === 0 ? " (none new)" : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}${apart}.` +
     (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
     (findings.length ? ` ${findings.join(" ")}` : "") +
     (atCut ? ` State at the cut: ${atCut}.` : "") +
     (resent.length ? ` ${resentCount} standing rule${resentCount === 1 ? "" : "s"}${TEXT.resent}${resentNote(resent) ? ` (${resentNote(resent)})` : ""}; send only new rules.` : "") +
     (handoff.merged?.length ? ` Lanes merged by name: ${mergedNote(handoff.merged)}.` : "") +
     (handoff.restored?.length ? ` Restored on the user's newer words: ${quoted(handoff.restored)}.` : "") +
-    (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
-    (weight > RULE_TARGET ? ` The rules alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
+    (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "")
 }
 /** The cut's zone line for the summary it leaves behind, for either author:
  *  the next edit's author reads the summary, never the result a staging digest
  *  lived in — a digest's distance was shown before 14 of 16 near misses and
- *  stopped none. Past three quarters of the ceiling it names the distance and
- *  where the weight sits that the next edit's author can move, the rules apart;
- *  over it, what to cut. Nothing below the zone. */
-const sizeFinding = (size: number, budget: number, sections: readonly Section[]): string => {
+ *  stopped none. Past three quarters of the ceiling it names the distance — on
+ *  the author's own size, the kept rules apart — and where the weight sits that
+ *  the next edit's author can move; over it, what to cut. Nothing below the zone. */
+const sizeFinding = (size: number, budget: number, sections: readonly Section[], rules: number): string => {
   const distance = headroom(size, budget)
   if (!distance) return ""
-  const weights = noteWeights(sections, budget)
-  return `The working state is ~${size} tokens, ${distance}${size > budget ? `: ${cutClause(size, budget)}` : ""}${weights ? `; ${weights}` : ""}.`
+  const weights = heaviestLine(sections, budget)
+  return `The working state is ~${size} tokens, ${distance}${rules ? `, the kept rules ~${rules} counted apart` : ""}${size > budget ? `: ${cutClause(size, budget)}` : ""}${weights ? `; ${weights}` : ""}.`
 }
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
@@ -968,8 +973,8 @@ export function createController(context: Plugin.Context) {
       let chosen: Settled | undefined
       const prior: HandoffBase = existing // a checkpoint's shape already: its working state, or only its constraints
       const settle = (handoff: Handoff, generator?: string): Settled => {
-        const { rendered, size, sections } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
-        return { handoff, summary: rendered, size, sections, ...(generator ? { generator } : {}) }
+        const { rendered, size, rules, sections } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
+        return { handoff, summary: rendered, size, rules, sections, ...(generator ? { generator } : {}) }
       }
       let author: Checkpoint["author"] = "compactor"
       const proposal = staged?.proposal
@@ -1086,7 +1091,7 @@ export function createController(context: Plugin.Context) {
       // One an earlier attempt dropped stays named unless the repair proved it. An entry
       // quoting the prompt being admitted (`queued`) is no such loss: the user's message
       // enters the context beside the summary, and the next cut holds it as a row.
-      const { handoff: stood, summary, size, sections, generator } = chosen
+      const { handoff: stood, summary, size, rules, sections, generator } = chosen
       const handoff = withRefusalsOf(stood, candidates.map((item) => item.handoff).filter((one) => one !== stood))
       if (author === "compactor") {
         const dropped = handoff.refused.filter((item) => item.kind === "constraint" && !item.queued)
@@ -1094,6 +1099,9 @@ export function createController(context: Plugin.Context) {
         const unretired = handoff.refused.filter((item) => item.kind === "retirement" && !item.queued)
         if (unretired.length) await warnCycle(`The compactor's handoff proposed ${unretired.length} retirement${unretired.length === 1 ? "" : "s"} without proof: ${refusedNote(unretired)}. Standing rules are unchanged.`)
       }
+      // The kept rules alone over the ceiling are also the user's to know: only their words
+      // retire one, and a warning row is the one line they read.
+      if (rules > memoryBudget) await warnCycle(`Your kept rules alone are ~${rules} tokens, over the working state's ${memoryBudget}-token ceiling; they ride every cut whole. Withdraw the ones you no longer hold to retire them.`)
       // The cut's findings ride into the next context with the summary, since a
       // warning row never reaches the model: what to shed, what was dropped, what
       // the cut did to the objective and the lanes, the lane boundary it left —
@@ -1108,7 +1116,9 @@ export function createController(context: Plugin.Context) {
       const unreferenced = !stagedFailure || !stagedSpill || !orphaned.length ? ""
         : `; its batch${orphaned.length === 1 ? ` ${orphaned[0].at} in ${stagedSpill.file} is` : `es ${orphaned.map((batch) => batch.at).join(", ")} in ${stagedSpill.file} are`} unreferenced`
       const note = [
-        sizeFinding(size, memoryBudget, sections),
+        sizeFinding(size, memoryBudget, sections, rules),
+        // For either author, at any size: the cut lands, and the finding rides every context until the next cut.
+        rulesOver(rules, memoryBudget) ? `${rulesOver(rules, memoryBudget)}.` : "",
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
         handoff.readAs?.length ? `${TEXT.readAs.trim()} ${readAsNote(handoff.readAs)}.` : "",
         ...laneFindings(prior.working, handoff.working),
@@ -1886,6 +1896,9 @@ export function createController(context: Plugin.Context) {
     const { sessionID } = context
     if (!object(input)) return `${OPEN.refused} provide a working-state edit object, or {} for compactor generation.`
     const edited = Object.keys(input).length > 0
+    // An archive nested under working is read as the root's, before a base or an aside lends the root its own.
+    const lifted = liftArchive(input)
+    input = lifted.input
     let info: SessionInfo, rows: readonly Row[]
     try {
       [info, rows] = await Promise.all([sessionInfo(sessionID), ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) })])
@@ -2001,6 +2014,7 @@ export function createController(context: Plugin.Context) {
       try {
         parsed = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
           new Set(existing.catalog.keys()), archived)))
+        if (lifted.readAs) parsed = { ...parsed, readAs: [...(parsed.readAs ?? []), lifted.readAs] }
       } catch (error) { throw error instanceof HandoffError ? new EditRefused(error.message) : error }
       // Over a refused base, the handoff that stands tells what that edit dropped: its
       // refusal returned no digest. Size, notes and proposal all read the composed handoff,
@@ -2009,11 +2023,10 @@ export function createController(context: Plugin.Context) {
       const whole = carried ? withRefusalsOf(parsed, [carried]) : parsed
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
-      // The author is the main model, so the heaviest sections come with the levers
-      // it alone holds over the standing rules. It names the edit as sent, whatever
-      // a spill has moved out of it since.
-      const refuse = ({ size, sections }: { readonly size: number; readonly sections: readonly Section[] }): never => {
-        const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(whole.working.constraints))
+      // The size is the author's own — the kept rules ride apart and are no lever
+      // here — and it names the edit as sent, whatever a spill has moved out of it since.
+      const refuse = ({ size, rules, sections }: { readonly size: number; readonly rules: number; readonly sections: readonly Section[] }): never => {
+        const advice = sectionAdvice(size, memoryBudget, sections)
         // Size keeps a base only from a step that can carry a cut — one that cannot keeps its
         // edit as a base at the regenerate path, below —: this handoff passed every check but its
         // size, and the base keeps the record
@@ -2026,7 +2039,7 @@ export function createController(context: Plugin.Context) {
         const baseKept = typeof record !== "string"
         if (!staged?.proposal) entry.refused = baseKept ? { round, checkpoint, handoff: whole, steps: record, archiveStep } : undefined
         const stands = staged ? `. The earlier staged ${staged.proposal ? "edit" : "boundary"} stands and its cut lands at your next step` : ""
-        throw new HandoffError(`${TEXT.size}${size} tokens, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${typeof record === "string"
+        throw new HandoffError(`${TEXT.size}${size} tokens${rules ? ` (kept rules ~${rules}, counted apart)` : ""}, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${typeof record === "string"
           ? `: ${record} Nothing carries from this edit: send it whole and shorter${stands}`
           : staged?.proposal ? stands
           : `, then ${retryClause(size, memoryBudget, sections)} — or send {} for compactor generation${staged ? ", either as the only call of your next step: any other tool call lands the cut at the staged boundary, the compactor generating" : ""}`}`)
@@ -2043,11 +2056,11 @@ export function createController(context: Plugin.Context) {
         if (!spill) refuse(measured)
         else handoff = spill.handoff
       }
-      const { size, sections } = spill ?? measured
+      const { size, rules, sections } = spill ?? measured
       // A refused edit is the parse base alone: the retry takes the committed state's
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carried ? existing : undefined
-      notes = ` ${digest(handoff, size, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working, sentRules(composed))}`
+      notes = ` ${digest(handoff, size, rules, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working, sentRules(composed))}`
       if (handoff.readAs?.length) notes += `${TEXT.readAs}${readAsNote(handoff.readAs)}.`
       if (handoff.refused.length) notes += `${TEXT.dropped}${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)

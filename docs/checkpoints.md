@@ -46,7 +46,10 @@ checkpoint_now({
 - **A key the edit does not take refuses the whole edit, named with its repair**: a
   working field sent at the root (`state is a working field: send it under working`), a
   root key sent under `working` (`archive is a root key: send it beside working, not
-  under it`), a stray field (`unknown field objctv; working takes objective,
+  under it` — unless it is the archive note, sent as `working.archive` while the
+  root sends none: since 0.56.0 that is read as the root `archive` and reported
+  like a misspelled key, `working.archive as archive`; a root archive beside it,
+  or a value that is no note, keeps the refusal), a stray field (`unknown field objctv; working takes objective,
   replyLanguage, addRules (alias constraints), lanes, state, next, references`), and a lane's, a
   rule's or a reference's key by its place (`working.lanes[2]: unknown staus; expect lane,
   status, doneWhen, evidence`). Nothing of a refused edit is kept — its result ends
@@ -234,7 +237,9 @@ checkpoint_now({
   then its note reduced to its episode name and the fields it sent kept and named
   — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
-  entire merged state is measured, and no size under `memory.budget` (default 2k)
+  state its author writes is measured as rendered — the kept rules apart, by
+  their own weight, since they ride every cut whole and are no author's to cut —
+  and no size under `memory.budget` (default 2k)
   is a finding: the result states it and the edit commits whole. Above the budget
   an edit whose weight is its `state` **spills** first: the fewest of its longest
   items that land the state under the ceiling move, verbatim, to the session's
@@ -250,16 +255,16 @@ checkpoint_now({
   item, or no removal leaves both 100 tokens of room and a State block of 150
   tokens — is the edit **not admitted**, and the refusal names the overshoot of
   the edit as sent and where to cut —
-  `above the 2000 ceiling by ~160: cut at least ~160, more rather than less;
-  heaviest: state ~900 (31 items),
-  rules ~700 (16 rules — omitting the kept ones shrinks nothing; gather
-  near-duplicates with replaces ("…" ≈ "…"); retire only what the user withdrew,
-  quoting their words), archive note ~400` — every section of at least a
-  twentieth of the ceiling (~100 tokens at the default), heaviest first, at most
-  three, the rules with the levers the main model alone holds — then the repair:
+  `the merged state is ~2160 tokens (kept rules ~540, counted apart), above the
+  2000 ceiling by ~160: cut at least ~160, more rather than less; heaviest:
+  state ~1500 (31 items), archive note ~400, next ~260` — the size the author's
+  own, the rules named apart so its count reconciles; every section of at least
+  a twentieth of the ceiling (~100 tokens at the default), heaviest first, at
+  most three, and never the rules: no lever here, their levers are the result's
+  to name (below) — then the repair:
   move the detail, then send the heaviest of `state`, `next`, `lanes` and the
-  archive note alone at the size it lands — `send state alone at ~540 tokens or
-  less (now ~900), leaving the other fields out — they carry from this edit:
+  archive note alone at the size it lands — `send state alone at ~1140 tokens or
+  less (now ~1500), leaving the other fields out — they carry from this edit:
   {"working":{"state":[…]}}`: the overshoot out, then 200 tokens or half the
   overshoot more, whichever is larger, rounded down to tens, for the author's
   count against the tool's; never the rules, since the kept ones shrink nothing.
@@ -288,6 +293,8 @@ checkpoint_now({
   the next context is told how far over. The result
   reports what the edit became — item counts, estimated size (past three quarters
   of the ceiling with its headroom: `~1873 tokens, ~127 under the 2000 ceiling`),
+  the kept rules by their own weight, apart from that size (`; kept rules ~540,
+  counted apart`),
   its lanes by status (`Lanes: 3 (1 done,
   1 active, 1 pending).`), what it did to the objective and the lanes, a spill
   when one landed, as above, each
@@ -303,10 +310,17 @@ checkpoint_now({
   from is named the same way — `State at the cut: no lane is active while 2 lanes
   remain open.` or `State at the cut: an active lane lists no next step.` — where a
   re-stage fixes it, never as a refusal: a lane that waits on the user has no step
-  to list. When the standing
-  rules alone run past ~200 tokens it adds a nudge to keep only rules that
-  outlive the task and gather near-duplicates, naming up to three pairs it found
-  (`"A" ≈ "B"`): a nudge, never a cap — rules are never truncated.
+  to list. The kept rules ride the digest apart from the size the ceiling
+  judges — `; kept rules ~540, counted apart` — so the author's count reconciles
+  with the block it reads. Alone past ~200 tokens, that clause nudges the author
+  to add only rules that outlive the task and gather near-duplicates, naming up
+  to three pairs it found (`"A" ≈ "B"`); alone over the ceiling it says so with
+  the two levers that exist (`, over the 2000 ceiling and riding whole: gather
+  near-duplicates with replaces; retire only what the user withdrew, quoting
+  their words`) — in the round where an admission can still be withdrawn, a
+  finding and never a refusal: which rules stand is the user's call, and the
+  user is warned at the cut. A nudge, never a cap — rules are never truncated,
+  and never named in a refusal's heaviest line.
 
 Use the tool as the **only tool call in its step**. A step is staged as a whole: a
 built-in file edit or write beside the call is admitted and recorded — by id, name and
@@ -351,11 +365,18 @@ done under that name until a plan names it again. `recall id=catalog objective
 E<n>` opens one objective's episodes, `catalog E<n>` one note, `catalog all` every
 note. A cut that found something ends its summary
 with **`Last cut: …`**: a state past three quarters of the ceiling, whichever
-author wrote it — its distance to the ceiling and the heavy sections its next
-author can shorten, by weight alone (`The working state is ~1873 tokens, ~127
-under the 2000 ceiling; heaviest: …`; the rules are left out, being no lever to
-aim — a retire is the user's act, and a gather needs a pair only a refusal names
-— and the cut clause when a generated state stands over the ceiling) — entries dropped at the cut (an unproven
+author wrote it — its distance to the ceiling on the author's own size, the
+kept rules by their weight (`The working state is ~1873 tokens, ~127 under the
+2000 ceiling, the kept rules ~540 counted apart; heaviest: …`) and the heavy
+sections its next
+author can shorten, by weight alone — the rules left out of `heaviest`, being
+no lever to aim: a retire is the user's act, and a gather needs a pair only the
+digest's nudge names — and the cut clause when a generated state stands over
+the ceiling; kept rules alone over the ceiling are their own entry, at any
+state size (`The kept rules alone are ~2140 tokens, over the 2000 ceiling, and
+ride whole: gather near-duplicates with replaces; retire only what the user
+withdrew, quoting their words.`), and the user is warned by a notice row, since
+only their words retire a rule — entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did
 to the objective and the lanes (`Objective reworded — was: "…"`, open lanes that
 left the plan, a lane marked done without evidence) and the lane boundary it left

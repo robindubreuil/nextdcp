@@ -175,6 +175,8 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.match(WORKING_PROMPT, /The archive note is the cut's written conclusions — shown with the working state in the next context, search evidence afterwards — not a duplicate working state \(target 150 words\)\. A checkpoint_now call in the new conversation carries the main model's own conclusions: keep what still matters\./)
   const value = workingPrompt({ through: "E2", budget: 2000, archives: ["E1", "E2"] }, undefined, true)
   assert.match(value, /not a quota/)
+  // 0.56.0: the ceiling measures the author's state alone; the kept rules ride every cut whole.
+  assert.match(value, /not a quota; ceiling: 2000 for all you write, headings and references included; the kept rules are counted apart and kept whole\.\nCompaction context/)
   assert.doesNotMatch(value, /"users"|"previous"/)
 })
 

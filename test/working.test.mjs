@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, QUEUED, readAsNote, refusedNote, renderWorking, RESEND, retryClause, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, heaviestLine, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, readAsNote, refusedNote, renderWorking, RESEND, retryClause, RULE_LEVERS, rulesOver, sameLane, sectionAdvice, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
@@ -181,18 +181,20 @@ test("the reply language is the main model's, like the objective: carried when o
   assert.throws(() => reply({ ...working(), replyLanguage: 5 }, unset, true), /replyLanguage must be text/, "its shape is text: anything else fails the handoff by name")
 })
 
-test("budget counts the entire rendered state; the overage report is exact and canonical", () => {
-  const value = working({ references: [{ id: "E1", why: "Earlier design decision" }] })
+test("the ceiling measures the author's state: the kept rules ride whole, counted apart, and the overage report is exact and canonical", () => {
+  const value = constrained({ references: [{ id: "E1", why: "Earlier design decision" }] })
   const rendered = renderWorking(value, "E2", true)
-  const { size } = measureWorking(value, "E2", true)
-  assert.equal(size, Math.round(rendered.length / 4), "headings, constraints, references and gap notices all count")
-  assert.equal(budgetFailure(size, size - 1), `Working state exceeds its budget (${size} > ${size - 1} estimated tokens); active rules were not truncated`)
+  const { size, rules } = measureWorking(value, "E2", true)
+  assert.equal(size, Math.round(renderWorking({ ...value, constraints: [] }, "E2", true).length / 4), "the author's own: headings, references and gap notices included, the kept rules' block out")
+  assert.equal(rules, tokens(block(RULES_HEADING, [constraint])), "the rules as rendered, their heading included")
+  assert.ok(Math.abs(size + rules - Math.round(rendered.length / 4)) <= 1, "the two together are the block the next context reads, give or take the rounding")
+  assert.equal(budgetFailure(size, size - 1), `Working state exceeds its budget (your content ~${size} > ${size - 1} estimated tokens, the kept rules counted apart); active rules were not truncated`)
 })
 
-test("the state renders from one table byte for byte, each section is weighed on the bytes the next context reads, and a refusal names the heaviest with the levers its author holds", () => {
+test("the state renders from one table byte for byte, each of the author's sections is weighed on the bytes the next context reads, and a refusal names the heaviest of them — never the rules", () => {
   // 0.36.0: the heading over the kept rules says they are kept — the list format read as one to send back whole.
   const lane = { lane: "Design", status: "active", doneWhen: "reviews settle" }, pair = ["Ask before publishing.", "Ask before publishing anything."]
-  assert.deepEqual(nearDuplicates(pair), [pair], "the fixture is a pair the digest and a refusal would name")
+  assert.deepEqual(nearDuplicates(pair), [pair], "the fixture is a pair the digest would name")
   const value = working({ lanes: [lane], constraints: pair, references: [{ id: "E1", why: "Earlier design decision" }] })
   const note = episodeNote("Title: Recall fixes\nConclusions that matter.").body
   assert.equal(renderWorking(value, "E2", false, note), "## Current working state\nObjective: Implement bounded working memory\n\n" +
@@ -200,18 +202,19 @@ test("the state renders from one table byte for byte, each section is weighed on
     "Kept user rules (carry over unsent — addRules takes only rules not listed here):\n- Ask before publishing.\n- Ask before publishing anything.\n\n" +
     "State:\n- Development is isolated.\n\nNext:\n- Run isolated tests.\n\nReferences:\n- E1: Earlier design decision\n\n" +
     "Conclusions of the last cut (E2):\nConclusions that matter.\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).")
-  const { rendered, size, sections } = measureWorking(value, "E2", false, note)
-  assert.equal(rendered, renderWorking(value, "E2", false, note))
-  assert.equal(size, Math.round(rendered.length / 4))
+  const { rendered, size, rules, sections } = measureWorking(value, "E2", false, note)
+  assert.equal(rendered, renderWorking(value, "E2", false, note), "the block the next context reads, rules and all")
+  assert.equal(size, Math.round(renderWorking({ ...value, constraints: [] }, "E2", false, note).length / 4), "the author's size: the same state with no kept rules")
+  assert.equal(rules, tokens(block(RULES_HEADING, pair)), "the rules' block as rendered, its heading included")
   assert.deepEqual(sections, [
     { name: "lanes", size: tokens(block("Lanes", [laneLine(lane)])), holds: "1 lane" },
-    { name: "constraints", size: tokens(block("Kept user rules (carry over unsent — addRules takes only rules not listed here)", pair)), holds: "2 rules" },
     { name: "state", size: tokens(block("State", ["Development is isolated."])), holds: "1 item" },
     { name: "next", size: tokens(block("Next", ["Run isolated tests."])), holds: "1 step" },
     { name: "references", size: tokens(block("References", ["E1: Earlier design decision"])), holds: "1 reference" },
     { name: "archive note", size: tokens("Conclusions that matter."), holds: "" },
-  ], "every non-empty section in reading order, by the field's name; an empty list is no section")
-  assert.deepEqual(measureWorking(working(), "E2").sections.map((section) => section.name), ["state", "next"], "no lanes, rules, references or note: nothing weighed for them")
+  ], "every non-empty section in reading order, by the field's name; the rules are apart and an empty list is no section")
+  assert.deepEqual(measureWorking(working(), "E2").sections.map((section) => section.name), ["state", "next"], "no lanes, references or note: nothing weighed for them")
+  assert.deepEqual(measureWorking(constrained(), "E2").sections.map((section) => section.name), ["state", "next"], "the rules are no section: however heavy, no line built on sections names them")
   // A list's weight is what its rendering costs: the list alone grows an empty state by its weight, give or take
   // the rounding of either. The note's weight is its body alone — its Title line and heading are no lever.
   const empty = { ...working(), state: [], next: [] }, bare = measureWorking(empty, "E2").size
@@ -220,31 +223,32 @@ test("the state renders from one table byte for byte, each section is weighed on
     const alone = measureWorking({ ...empty, [section.name]: value[section.name] }, "E2")
     assert.ok(Math.abs(alone.size - bare - section.size) <= 1, `${section.name}: ${section.size} tokens are the bytes rendered (${alone.size - bare} added)`)
   }
+  // The rules weigh on the rendered block alone: they move `rules`, never the author's size.
+  const ruled = measureWorking({ ...empty, constraints: pair }, "E2")
+  assert.equal(ruled.size, bare, "rules beside an empty state leave the author's size what it was")
+  assert.equal(ruled.rules, tokens(block(RULES_HEADING, pair)))
+  assert.equal(measureWorking(working(), "E2").rules, 0, "no rules, no weight")
   // Heavy is at least a twentieth of the budget — 100 at the default ceiling — heaviest first, at most three:
   // five sections clear the floor here and the two lightest of them go unnamed.
   const weigh = (name, size, holds = "") => ({ name, size, holds })
   assert.deepEqual(heavySections([weigh("b", 100), weigh("c", 99), weigh("f", 101), weigh("a", 300), weigh("e", 150), weigh("d", 200)], 2_000).map((section) => section.name), ["a", "d", "e"])
   assert.deepEqual(heavySections([weigh("c", 99)], 2_000), [], "under the floor nothing is named, at any budget")
   assert.deepEqual(heavySections([weigh("c", 6)], 100), [weigh("c", 6)], "the floor scales with the ceiling: at 100, five tokens are heavy")
-  const rules = weigh("constraints", 700, "16 rules"), state = weigh("state", 900, "31 items"), steps = weigh("next", 120, "4 steps"), archive = weigh("archive note", 400)
+  const noLever = weigh("constraints", 700, "16 rules"), state = weigh("state", 900, "31 items"), steps = weigh("next", 120, "4 steps"), archive = weigh("archive note", 400)
   const margin = "cut at least ~160, more rather than less"
-  assert.equal(sectionAdvice(2_160, 2_000, [weigh("state", 40, "1 item")], true), "", "nothing heavy: no advice, and both texts stay as they were")
-  assert.equal(budgetFailure(2_160, 2_000, [weigh("state", 40, "1 item")]), "Working state exceeds its budget (2160 > 2000 estimated tokens); active rules were not truncated")
-  assert.equal(budgetFailure(2_160, 2_000), "Working state exceeds its budget (2160 > 2000 estimated tokens); active rules were not truncated", "bare where no state is named")
-  assert.equal(sectionAdvice(2_160, 2_000, [rules, archive, steps, state], true, [pair]),
-    `${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces ("Ask before publishing." ≈ "Ask before publishing anything."); retire only what the user withdrew, quoting their words), archive note ~400`,
-    "the main model's edit: three at most, each with what it holds, the rules with the two levers it alone holds and the pair to gather")
-  assert.equal(sectionAdvice(2_160, 2_000, [rules, state], true),
-    `${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)`,
-    "no pair to gather: the gather is not named")
-  assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules, kept whole)`,
-    "under generation the rules are kept whole — a gather is refused there — and no re-send is at stake: a second failure is accepted")
-  // A refusal names the rules with their levers, read once where a cut is demanded.
-  assert.equal(weightsLine([rules, state], 2_000, true), "heaviest: state ~900 (31 items), rules ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)")
-  // A cut's note weighs what the next edit's author can move, by weight alone: the rules are left out, since
-  // the line rides every cut and the rules led it at a weight that never moved, crowding out a section it can.
-  assert.equal(noteWeights([rules, archive, steps, state], 2_000), "heaviest: state ~900 (31 items), archive note ~400, next ~120 (4 steps)")
-  assert.equal(noteWeights([rules, state], 2_000), "heaviest: state ~900 (31 items)")
+  assert.equal(sectionAdvice(2_160, 2_000, [weigh("state", 40, "1 item")]), "", "nothing heavy: no advice, and both texts stay as they were")
+  assert.equal(budgetFailure(2_160, 2_000, [weigh("state", 40, "1 item")]), "Working state exceeds its budget (your content ~2160 > 2000 estimated tokens, the kept rules counted apart); active rules were not truncated")
+  assert.equal(budgetFailure(2_160, 2_000), "Working state exceeds its budget (your content ~2160 > 2000 estimated tokens, the kept rules counted apart); active rules were not truncated", "bare where no state is named")
+  assert.equal(sectionAdvice(2_160, 2_000, [archive, steps, state]), `${margin}; heaviest: state ~900 (31 items), archive note ~400, next ~120 (4 steps)`,
+    "three at most, heaviest first, each with what it holds")
+  // One line for a refusal and a cut's note alike: the author's sections by weight alone. The rules ride outside
+  // the ceiling — no section of the author's, so no line names them — and their levers are a finding of their own.
+  assert.equal(heaviestLine([archive, steps, state], 2_000), "heaviest: state ~900 (31 items), archive note ~400, next ~120 (4 steps)")
+  assert.equal(heaviestLine([weigh("state", 40, "1 item")], 2_000), "", "nothing heavy: no line")
+  assert.equal(rulesOver(700, 2_000), "", "rules under the ceiling: nothing to say")
+  assert.equal(rulesOver(2_000, 2_000), "", "at the ceiling: under it, as every size is")
+  assert.equal(rulesOver(2_100, 2_000), `The kept rules alone are ~2100 tokens, over the 2000 ceiling, and ride whole: ${RULE_LEVERS}`,
+    "over the ceiling on their own: a finding with the two levers that exist, never a refusal")
   // The retry a size refusal names: the heaviest field the author shrinks alone — never the rules — at the
   // size it lands: the overshoot out, then half of it again or 200, whichever is larger, rounded down to tens.
   // A list lands at 100 at the least, the note at 200, its 150-word target; under that the heavy ones are
@@ -252,7 +256,7 @@ test("the state renders from one table byte for byte, each section is weighed on
   const alone = (at, now, name = "state") => `send ${name} alone at ~${at} tokens or less (now ~${now}), leaving the other fields out — they carry from this edit: {"working":{"${name}":[…]}}`
   const together = (fields, call) => `no one field covers it: shorten ${fields} and send only those — the rest carry from this edit: ${call}`
   assert.equal(retryClause(2_160, 2_000, [weigh("state", 40, "1 item")]), RESEND, "no field heavy: the sentence as it was")
-  assert.equal(retryClause(2_160, 2_000, [rules]), RESEND, "the rules are no lever, however heavy")
+  assert.equal(retryClause(2_160, 2_000, [noLever]), RESEND, "a section with no call of its own is no lever, however heavy")
   assert.equal(retryClause(2_160, 2_000, [steps, state]), alone(540, 900), "the heaviest alone, with the overshoot and 200 out")
   assert.equal(retryClause(3_100, 2_000, [weigh("state", 3_000, "60 items")]), alone(1350, 3000), "a large overshoot keeps half of itself as the margin")
   assert.equal(retryClause(2_100, 2_000, [weigh("state", 400)]), alone(100, 400), "a landing of 100 is named")
@@ -276,14 +280,15 @@ test("the state renders from one table byte for byte, each section is weighed on
   assert.equal(retryClause(2_100, 2_000, [weigh("archive note", 490), weigh("state", 300)]),
     together("archive note and state", '{"working":{"state":[…]},"archive":"Title: <name>\\n…"}'), "a note landing under its floor is not sent alone")
   assert.equal(retryClause(2_100, 2_000, [weigh("lanes", 500, "2 lanes")]), alone(200, 500, "lanes"), "one of them, by name")
-  assert.equal(noteWeights([rules], 2_000), "", "the rules alone heavy: no line — nothing there to aim a cut at")
-  assert.equal(weightsLine([weigh("state", 40, "1 item")], 2_000, true), "", "nothing heavy: no line")
-  assert.equal(budgetFailure(2_160, 2_000, [rules, state]),
-    `Working state exceeds its budget (2160 > 2000 estimated tokens): ${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules, kept whole); active rules were not truncated`)
+  assert.equal(budgetFailure(2_160, 2_000, [state]),
+    `Working state exceeds its budget (your content ~2160 > 2000 estimated tokens, the kept rules counted apart): ${margin}; heaviest: state ~900 (31 items); active rules were not truncated`,
+    "the rules are no section: a refusal names the author's sections alone")
 })
 
 /** The bytes a list renders to, as the state's table writes them: heading, then a bullet a line. */
 const block = (heading, lines) => `\n\n${heading}:\n${lines.map((line) => `- ${line}`).join("\n")}`
+/** The heading over the kept rules: the block the ceiling counts apart, and every cut renders whole. */
+const RULES_HEADING = "Kept user rules (carry over unsent — addRules takes only rules not listed here)"
 
 test("malformed or incomplete responses fail closed without leaking output", () => {
   for (const response of ["", "not JSON secret-token", "{}", raw({ extra: "ignored?" }), raw({ archive: "" }), raw({ archive: "x", working: [] })]) {

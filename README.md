@@ -183,7 +183,7 @@ reported usage when compared against a model's window.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message; `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
-| `memory.budget` | `2000` | Ceiling for the complete rendered working state, including headings, the last cut's conclusions, references and the spill pointer. Constraints are never truncated. |
+| `memory.budget` | `2000` | Ceiling for the working state the model writes — headings, the last cut's conclusions, references and the spill pointer included; the kept rules are counted apart and kept whole. Constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Warnings are logged regardless. |
 | `indexCache` | a 32nd of the machine's memory in characters, 160 million at least | How much document text the search corpora of all sessions hold together in memory, a container's limit counting where it is lower. Past it the least recently used session's corpus is rebuilt at its next query, with one warning in the log; the corpus a query is using never leaves. |
 

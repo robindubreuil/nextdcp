@@ -13,7 +13,7 @@ The archive note is the cut's written conclusions — shown with the working sta
 export const workingPrompt = (context: { through: string; budget: number; previous?: unknown; constraints?: readonly (string | Rule)[]; archives: readonly string[]; queued?: string }, repair?: string) => {
   const { budget, ...data } = context
   return `${WORKING_PROMPT}\n\n${repair ? `The previous attempt failed: ${repair}. Produce a complete valid replacement, not a patch; never silently drop constraints.\n` : ""}` +
-    `Target: up to ${Math.min(1_000, Math.floor(budget * 0.6))} estimated tokens, not a quota; ceiling: ${budget} including headings/references.\n` +
+    `Target: up to ${Math.min(1_000, Math.floor(budget * 0.6))} estimated tokens, not a quota; ceiling: ${budget} for all you write, headings and references included; the kept rules are counted apart and kept whole.\n` +
     `Compaction context (data):\n${JSON.stringify(data)}`
 }
 

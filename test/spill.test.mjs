@@ -31,7 +31,7 @@ test("the plan moves the longest items first, the fewest that land the real rend
   assert.equal(landed.size, measure(landed.handoff.working), "sized as the next context reads it, the pointer included")
   assert.ok(landed.size <= 2000 - 100, "with room under the ceiling")
   assert.ok(landed.size > measure({ ...whole.working, state: [middle, light] }), "the pointer has weight of its own")
-  assert.deepEqual(landed.before, { size: measure(whole.working), sections: measureWorking(whole.working, "next").sections }, "the state as sent, for a refusal")
+  assert.deepEqual(landed.before, { size: measure(whole.working), rules: measureWorking(whole.working, "next").rules, sections: measureWorking(whole.working, "next").sections }, "the state as sent, for a refusal")
   assert.deepEqual(landed.batch, { at: AT, gists: [gist(heavy)] })
 })
 
@@ -64,6 +64,22 @@ test("no plan empties the state to save an edit whose weight sits elsewhere, and
   const elsewhere = plan(handoff(light, "Fact: another"), 2000, `${"conclusion ".repeat(900)}`)
   assert.ok(measureWorking(handoff(light, "Fact: another").working, "next", false, `${"conclusion ".repeat(900)}`).size > 2000)
   assert.equal(elsewhere, undefined, "the weight is the archive note's: no item moved brings it under")
+})
+
+test("the kept rules ride whole: the plan sizes the author's state alone and weighs the rules apart", () => {
+  const rules = Array.from({ length: 12 }, (_, n) => ({ rule: `Keep lane ${n} open until its own check passes`, quote: `keep lane ${n} open until its own check passes` }))
+  const base = handoff(item(1750), item(900), item(880))
+  const whole = { ...base, working: { ...base.working, constraints: rules } }
+  const before = measureWorking(whole.working, "next")
+  const landed = plan(whole), after = measureWorking(landed.handoff.working, "next")
+  assert.deepEqual(landed.handoff.working.constraints, rules, "the rules are not the spill's to move: only the user's words retire a rule")
+  assert.deepEqual(landed.moved, [item(1750)], "the longest item alone lands it")
+  assert.equal(landed.size, after.size, "sized on the author's state alone")
+  assert.equal(landed.rules, before.rules, "the rules weighed apart, unchanged by the spill")
+  assert.equal(landed.before.rules, before.rules)
+  assert.ok(landed.size <= 2000 - 100, `the author's state lands: ${landed.size}`)
+  assert.ok(tokens(after.rendered) > 2000, `the whole block would have been refused under a ceiling over it: ${tokens(after.rendered)}`)
+  assert.ok(after.sections.every((section) => section.name !== "constraints"), "no lever to an author: the rules are no section of a refusal")
 })
 
 test("the pointer keeps the latest three batches of its file, and none of another file's", () => {

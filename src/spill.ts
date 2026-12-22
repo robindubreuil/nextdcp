@@ -1,7 +1,8 @@
 // spill.ts — state items too heavy for the ceiling, moved verbatim into the session's spill
 // file. The plan is pure: it takes the fewest of the merged state's longest items whose removal
-// lands the real rendered state, pointer included, under the ceiling. The write happens for an
-// edit that stages, and for none refused.
+// lands the author's rendered state, pointer included, under the ceiling — the kept rules apart,
+// riding whole: they are not an author's to cut. The write happens for an edit that stages, and
+// for none refused.
 
 import { access, appendFile, mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -15,11 +16,12 @@ export type Spill = {
   readonly file: string
   readonly handoff: Handoff
   readonly size: number
+  readonly rules: number
   readonly sections: readonly Section[]
   /** The items moved, in the batch's order: longest first. */
   readonly moved: readonly string[]
   readonly batch: SpillBatch
-  readonly before: { readonly size: number; readonly sections: readonly Section[] }
+  readonly before: { readonly size: number; readonly rules: number; readonly sections: readonly Section[] }
 }
 /** Room under the ceiling the plan insists on: the estimate is not exact, and the cut
  *  re-judges the same state under its own headings. */
@@ -47,7 +49,7 @@ export const minute = (now: Date): string => `${now.toISOString().slice(0, 16)}Z
 
 /** The plan, or undefined when no spill lands: the merged state's items longest first, the first
  *  count whose removal leaves the rendered state under the ceiling with a State block still worth
- *  carrying. One item alone cannot spill — the pointer would outlive the state pointing at it —
+ *  carrying — the author's state, kept rules apart. One item alone cannot spill — the pointer would outlive the state pointing at it —
  *  and the pointer's own weight is counted, so a state of many small items plans against it too. */
 export function planSpill(handoff: Handoff, budget: number, through: string, gap: boolean, conclusions: string | undefined, file: string, at: string): Spill | undefined {
   const { working } = handoff
@@ -58,9 +60,9 @@ export function planSpill(handoff: Handoff, budget: number, through: string, gap
     const batch: SpillBatch = { at, gists: moved.map(({ item }) => gist(item)) }
     const trial: WorkingMemory = { ...working, state: working.state.filter((_, index) => !gone.has(index)),
       spilled: { file, batches: [...(working.spilled?.file === file ? working.spilled.batches : []), batch].slice(-SPILL_KEPT) } }
-    const { size, sections } = measureWorking(trial, through, gap, conclusions)
+    const { size, sections, rules } = measureWorking(trial, through, gap, conclusions)
     if (size <= budget - MARGIN && (sections.find((section) => section.name === "state")?.size ?? 0) >= FLOOR)
-      return { file, handoff: { ...handoff, working: trial }, size, sections, moved: moved.map(({ item }) => item), batch, before: { size: before.size, sections: before.sections } }
+      return { file, handoff: { ...handoff, working: trial }, size, rules, sections, moved: moved.map(({ item }) => item), batch, before: { size: before.size, rules: before.rules, sections: before.sections } }
   }
   return undefined
 }
