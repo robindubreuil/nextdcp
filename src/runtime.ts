@@ -28,10 +28,11 @@ type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>
 type Store = ReturnType<typeof createStore>
 type RecallInput = { readonly id?: string; readonly query?: string; readonly episode?: string; readonly layer?: Layer; readonly page?: number }
+const EPISODE_LABEL = /^E[1-9]\d*$/
 /** What recall takes. Open, like the checkpoint's: the host deletes an unlisted key of a closed
  *  object without a word, so a stray key is checked at execution and refused by name. */
 const RECALL_INPUT = {
-  type: "object", properties: { id: { type: "string" }, query: { type: "string" }, episode: { type: "string", pattern: "^E[1-9][0-9]*$", description: "Optional query-only scope: one exact episode label, e.g. E57." }, layer: { type: "string", enum: [...LAYERS] }, page: { type: "integer", minimum: 1 } },
+  type: "object", properties: { id: { type: "string" }, query: { type: "string" }, episode: { type: "string", pattern: "^E[1-9][0-9]*$", description: "One exact episode label, e.g. E57: with a query, the scope searched; with neither id nor query, the episode read." }, layer: { type: "string", enum: [...LAYERS] }, page: { type: "integer", minimum: 1 } },
 } as const
 /** When a render was taken: under which of the session's write journals (the store drops
  *  one with its session) and at what absolute write position. */
@@ -1473,21 +1474,28 @@ export function createController(context: Plugin.Context) {
     try {
       const id = typeof input.id === "string" ? input.id.trim() : ""
       const query = typeof input.query === "string" ? input.query.trim() : ""
-      const scope = typeof input.episode === "string" ? input.episode.trim() : undefined
+      const episode = typeof input.episode === "string" ? input.episode.trim() : ""
+      const label = EPISODE_LABEL.test(episode) ? episode : undefined
       const page = input.page
       const layer: Layer = input.layer ?? "conversation"
       // The schema is open (RECALL_INPUT): the host would delete a misspelled key unnamed.
       const unknown = Object.keys(input).filter((key) => !(Object.keys(RECALL_INPUT.properties) as string[]).includes(key))
       if (unknown.length) return `Unknown ${unknown.join(", ")}; recall takes ${Object.keys(RECALL_INPUT.properties).join(", ")}.`
-      if ((!id && !query) || (id && query)) return "Provide either id or query."
-      if (input.episode !== undefined && id) return "episode applies only to a query, not an id fetch."
-      if (input.episode !== undefined && (scope === undefined || !/^E[1-9]\d*$/.test(scope))) return "episode must be an exact episode label, such as E57."
+      if (input.episode !== undefined && !label) return "episode must be an exact episode label, such as E57."
       if (!(LAYERS as readonly string[]).includes(layer)) return `layer must be one of: ${LAYERS.join(", ")}.`
       if (query.length > 2_000) return "Use a query of at most 2,000 characters; prefer exact identifiers and a few task keywords."
       if (id.length > 2_000) return "Use an id of at most 2,000 characters; addresses are short handles like E57, call_01HZ2a3 or catalog."
       if (page !== undefined && (!Number.isSafeInteger(page) || page < 1)) return "Page must be a positive safe integer."
+      // Callers say an episode's search as {id: E57, query} and its read as {episode: E57}; both are
+      // taken as meant. Only a query is scoped: beside a read, `episode` narrows nothing.
+      const idLabel = EPISODE_LABEL.test(id) ? id : undefined
+      if (query && id && !idLabel) return "Provide either id or query, not both — to search inside an episode, pass its label as episode with the query."
+      if (query && label && idLabel && label !== idLabel) return `id names ${idLabel} and episode ${label}: search one episode at a time.`
+      const read = query ? "" : id || label || ""
+      if (!read && !query) return "Provide either id or query."
+      const scope = id && !query ? undefined : label ?? idLabel
       const store = storeFor(sessionID)
-      const target = id ? parseTarget(id) : undefined
+      const target = read ? parseTarget(read) : undefined
       if (target?.kind === "error") return target.message
       let projectRead: Promise<GraduatedNote[]> | undefined
       const projectNotes = () => projectRead ??= ownerFor(sessionID).then(({ projectID }) => readGraduated(projectID))

@@ -36,6 +36,8 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.47.0: nothing is closed — the host deletes an unlisted key of a closed object without a
   // word, so a stray key never reached the refusal that names it; 15 fewer, 1,225 measured, the cap
   // moves to 1,230.
+  // 0.50.0: recall takes the shapes its callers use — a label under id beside a query, a label
+  // under episode alone — and the episode line says the second in five more tokens; 1,230 measured, the cap itself.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
   assert.ok(total <= 1230, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])

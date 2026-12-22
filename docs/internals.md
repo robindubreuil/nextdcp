@@ -98,8 +98,11 @@ record is parsed once per storage — at most 32 million characters per
 session, evicted the same way, and for the eight sessions used most recently
 alone: a server outlives many sessions, and one put out is read again when it
 returns — rather than at each read of a chain.
-If the relevant episode is known, add a query-only scope, for example
-`recall({ query: "requestCompact", episode: "E16", layer: "tools" })`.
+If the relevant episode is known, scope the query to it with `episode`, for example
+`recall({ query: "requestCompact", episode: "E16", layer: "tools" })`. The two shapes callers
+reach for are taken as meant: an episode label under `id` beside a `query` is that episode's
+search, and an `episode` with neither `id` nor `query` is that episode's read, `layer` and
+`page` applying.
 `recall` takes `id`, `query`, `episode`, `layer` and `page` alone, and its schema,
 like `checkpoint_now`'s, is open: a key it does not take is refused by name
 (`Unknown querry; recall takes id, query, episode, layer, page.`) rather than

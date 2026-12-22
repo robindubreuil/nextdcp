@@ -234,7 +234,8 @@ test("compaction archives every original before generation and recall retrieves 
   assert.match(await h.controller.recall("s", { id: "tool-1" }), /file\.ts[\s\S]*complete output/)
   assert.match(await h.controller.recall("s", { query: "archiveneedle" }), /recall id=E1 page 1/)
   assert.match(await h.controller.recall("s", { query: "currentcontextneedle" }), /No matching/)
-  assert.match(await h.controller.recall("s", { id: "E1", query: "x" }), /either id or query/)
+  assert.match(await h.controller.recall("s", { id: "E1", query: "currentcontextneedle" }), /No matching/, "a label under id beside a query is that episode's search")
+  assert.match(await h.controller.recall("s", { id: "tool-1", query: "x" }), /either id or query, not both/)
   assert.match(await h.controller.recall("s", { id: "E1", page: 0 }), /positive safe integer/)
 })
 
@@ -272,7 +273,19 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { query: "SECOND_SCOPE_ONLY", episode: "E1" }), /No matching snippets/, "a scoped miss never widens silently")
   assert.match(await h.controller.recall("s", { query: "SECOND_SCOPE_ONLY" }), /recall id=E2 page 1/, "scoping never mutates the shared corpus")
 
-  assert.match(await h.controller.recall("s", { id: "E1", episode: "E1" }), /episode applies only to a query/)
+  // What callers mean is taken as meant: a label under id beside a query is that episode's search (B1),
+  // beside a read `episode` narrows nothing (B2), and under `episode` alone an episode is read (B4).
+  assert.match(await h.controller.recall("s", { id: "E1", episode: "E1" }), /^recall id=E1 \(whole output\)/, "an id fetch with its own label under episode fetches")
+  assert.equal(await h.controller.recall("s", { episode: "E1" }), await h.controller.recall("s", { id: "E1" }), "a label under episode alone reads the episode")
+  assert.equal(await h.controller.recall("s", { episode: "E1", layer: "tools", page: 2 }), await h.controller.recall("s", { id: "E1", layer: "tools", page: 2 }), "layer and page apply to that read")
+  assert.match(await h.controller.recall("s", { episode: "E999" }), /No episode "E999" in the active archive/, "an unknown label under episode alone is the normal not-found text")
+  assert.match(await h.controller.recall("s", { id: "E1", query: "SECOND_SCOPE_ONLY" }), /No matching snippets/, "a label under id beside a query searches that episode only")
+  assert.match(await h.controller.recall("s", { id: "E2", query: "SECOND_SCOPE_ONLY" }), /recall id=E2 page 1/, "the search is scoped to the label under id")
+  assert.match(await h.controller.recall("s", { id: "E2", query: "SECOND_SCOPE_ONLY", episode: "E2" }), /recall id=E2 page 1/, "the same label under id and episode is one scope")
+  assert.match(await h.controller.recall("s", { id: "call-first", episode: "E1" }), /^recall id=call-first /, "episode beside another kind of read narrows nothing")
+  assert.match(await h.controller.recall("s", { id: "call-first", query: "first" }), /^Provide either id or query, not both — to search inside an episode, pass its label as episode with the query\.$/)
+  assert.match(await h.controller.recall("s", { id: "E1", episode: "E2", query: "SECOND_SCOPE_ONLY" }), /^id names E1 and episode E2: search one episode at a time\.$/)
+  assert.equal(await h.controller.recall("s", {}), "Provide either id or query.")
   // The schema is open: closed, the host would delete a misspelled key without a word.
   assert.match(await h.controller.recall("s", { id: "E1", episod: "E1" }), /^Unknown episod; recall takes id, query, episode, layer, page\.$/)
   for (const episode of ["", "E", "E0", "E-1", "E1 layer tools", 1]) assert.match(await h.controller.recall("s", { query: "episcope", episode }), /exact episode label/)
