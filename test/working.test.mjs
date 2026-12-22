@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, QUEUED, refusedNote, renderWorking, RESEND, retryClause, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, QUEUED, readAsNote, refusedNote, renderWorking, RESEND, retryClause, sameLane, sectionAdvice, weightsLine, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
@@ -367,12 +367,50 @@ test("lanes are admitted one by one: a bare string is a pending lane, a status i
   assert.deepEqual(lanesOf(working()), [], "a record written before lanes existed has none")
   assert.throws(() => parseHandoff(raw({ working: working({ lanes: "Design" }) }), undefined, [], ids),
     /^Error: Handoff has an invalid handoff schema: lanes must be a list of lanes \{lane, status: pending\|active\|done, doneWhen\?, evidence\?\} or of lane names$/, "only a field that is no list fails the handoff")
-  // An edit is refused for an entry's stray key, by its place: what it meant is lost on admission.
-  // Under generation every entry is admitted on its own, as ever.
+  // A key near an entry's key is read as it under either author, the read reported by its place.
   const typoed = [lane("Design", "active"), { lane: "Build", status: "done", evidenc: "6bca214" }]
-  assert.deepEqual(laneEdit(typoed).working.lanes, [lane("Design", "active"), lane("Build", "done")], "generated: the entry is admitted without the key it misspelled")
-  assert.throws(() => laneEdit(typoed, working(), true),
-    /^Error: Handoff has an invalid handoff schema: working\.lanes\[1\]: unknown evidenc; expect lane, status, doneWhen, evidence$/)
+  assert.deepEqual(laneEdit(typoed).working.lanes, [lane("Design", "active"), lane("Build", "done", { evidence: "6bca214" })], "generated: the misspelled key is read")
+  assert.deepEqual(laneEdit(typoed, working(), true).readAs, [["lanes[1].evidenc", "evidence"]], "an edit stages it too")
+  // An edit is refused for an entry's true stray key, by its place: `done` and `name` sit near `lane`, and are never read into it.
+  for (const stray of ["receipt", "done", "name"]) {
+    assert.throws(() => laneEdit([{ lane: "Build", status: "done", [stray]: "6bca214" }], working(), true),
+      (error) => error.message === `Handoff has an invalid handoff schema: working.lanes[0]: unknown ${stray}; expect lane, status, doneWhen, evidence`, stray)
+  }
+})
+
+test("a key near a field's name is read as the field — itself past case and blank space, or the one key within two edits — and each read is reported; a value that is not the field's own shape stays for the refusal to name", () => {
+  const near = (w) => parseHandoff(raw({ working: w }), structured(working()), [], ids, [], true)
+  // Itself, past case and blank space.
+  assert.deepEqual(near({ Objective: "Ship it.", Lanes: ["Design"], " Replylanguage ": "fr" }).readAs, [["Objective", "objective"], ["Lanes", "lanes"], [" Replylanguage ", "replyLanguage"]])
+  assert.deepEqual([near({ Objective: "Ship it." }).working.objective, near({ Lanes: ["Design"] }).working.lanes, near({ Replylanguage: "fr" }).working.replyLanguage],
+    ["Ship it.", [lane("Design")], "fr"])
+  // The one key near it, in the order sent, each with its field; the rules under either of their names.
+  const within = near({ objctive: "Ship it.", constrints: [constraint], stte: ["A fact."], refrences: [{ id: "E1", why: "Earlier design decision" }], lananes: ["Design"] })
+  assert.deepEqual(within.readAs, [["objctive", "objective"], ["constrints", "constraints"], ["stte", "state"], ["refrences", "references"], ["lananes", "lanes"]])
+  assert.equal(readAsNote(within.readAs), "objctive as objective; constrints as constraints; stte as state; refrences as references; lananes as lanes")
+  assert.deepEqual([within.working.objective, within.working.state, within.working.references, within.working.lanes],
+    ["Ship it.", ["A fact."], [{ id: "E1", why: "Earlier design decision" }], [lane("Design")]])
+  assert.deepEqual(within.refused, [refusal("constraint", constraint, UNQUOTED)], "a rule under a misspelled key is judged as any other: unquoted, dropped and named")
+  assert.deepEqual(near({ addruls: [constraint] }).readAs, [["addruls", "addRules"]])
+  // Never read: the field itself is there, the value is blank, empty or not the field's shape, or the key is as near another field.
+  const stays = (w, key) => assert.throws(() => near(w), (error) => error.message.endsWith(`unknown field ${key}; working takes objective, replyLanguage, addRules (alias constraints), lanes, state, next, references`), key)
+  stays({ objective: "Ship it.", objctive: "Also this." }, "objctive")
+  stays({ State: ["A fact."], state: ["Another."] }, "State")
+  for (const value of ["", [], "text"]) stays({ stte: value }, "stte")
+  stays({ refrences: [{ id: "E9" }] }, "refrences")
+  stays({ constrints: [{ rul: "A rule." }] }, "constrints")
+  stays({ lane: "Design" }, "lane")
+  stays({ stxt: ["A fact."] }, "stxt")
+  stays({ objctv: "Ship it." }, "objctv")
+  stays({ stte: ["A fact."], stats: ["Another."] }, "stats")
+  assert.deepEqual(near({ stxt: ["A fact."], next: ["Another."] }).readAs, [["stxt", "state"]], "with next sent, the tie is broken")
+  // A compactor's shell, at each level that names strays: the root, the working object, a lane entry.
+  const shell = (value) => parseHandoff(JSON.stringify(value), undefined, [], ids)
+  const read = shell({ archiv: "Title: Working-memory redesign\nsrc/working.ts details.", workng: { objctive: "Ship it.", lanes: [{ Lane: "Build", Status: "done", Evidenc: "6bca214" }] } })
+  assert.deepEqual(read.readAs, [["archiv", "archive"], ["workng", "working"], ["objctive", "objective"], ["lanes[0].Lane", "lane"], ["lanes[0].Status", "status"], ["lanes[0].Evidenc", "evidence"]])
+  assert.deepEqual([read.archive, read.working.objective, read.working.lanes], ["Title: Working-memory redesign\nsrc/working.ts details.", "Ship it.", [lane("Build", "done", { evidence: "6bca214" })]])
+  assert.throws(() => shell({ ...JSON.parse(raw()), retiredConstraint: [] }), /^Error: Handoff has an invalid handoff schema: unknown top-level retiredConstraint$/, "the shell's own stray, as ever")
+  assert.equal(shell(JSON.parse(raw())).readAs, undefined, "nothing read, nothing reported")
 })
 
 test("a lane keeps its doneWhen until done and its evidence once done through a trimmed resend; each leaves with its status", () => {

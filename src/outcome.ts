@@ -41,6 +41,8 @@ export const TEXT = {
   editStaged: "Validated working-state edit staged —",
   editNotStaged: "Edit not staged: ",
   next: " Continue with your next tool call:",
+  /** Keys near their fields' names, read as them: each as sent, then the field. */
+  readAs: " Keys read as their fields: ",
   dropped: " Dropped from the edit: ",
   archiveLong: " Archive note: ",
   /** Printed by builds before 0.43.0: a result no longer advises on size, the cut's note does. */
@@ -93,8 +95,8 @@ export type Class = "cut" | "native" | "superseded" | "open" | "size" | "refused
 export const CLASSES: readonly Class[] = ["cut", "native", "superseded", "open", "size", "refused", "pending", "failed", "unknown"]
 
 /** What a staged result reports of the state it carries or left out; a call has each at most once. */
-export type Note = "resent" | "editNotStaged" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver" | "composed" | "asideSpent" | "asideGone" | "kept"
-export const NOTES: readonly Note[] = ["resent", "editNotStaged", "dropped", "overTarget", "archiveLong", "restaged", "builtOver", "composed", "asideSpent", "asideGone", "kept"]
+export type Note = "resent" | "editNotStaged" | "readAs" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver" | "composed" | "asideSpent" | "asideGone" | "kept"
+export const NOTES: readonly Note[] = ["resent", "editNotStaged", "readAs", "dropped", "overTarget", "archiveLong", "restaged", "builtOver", "composed", "asideSpent", "asideGone", "kept"]
 
 /** What one stored result says, before the rows after it are read. */
 export type Reading = {
@@ -165,6 +167,7 @@ export const NOTE_LABELS = {
   restaged: "note: re-staged over the earlier call of the round",
   builtOver: "note: built over the refused edit of the round",
   composed: "note: composed with the kept working",
+  readAs: "note: a near-miss key read as its field",
   asideSpent: "note: composed, the kept working lost",
   asideGone: "note: kept working gone",
   kept: "note: edit kept for the round, nothing staged",

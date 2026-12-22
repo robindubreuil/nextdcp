@@ -34,10 +34,19 @@ checkpoint_now({
   blank objective counts as an omitted one — carried from the prior state — and at
   a first state its refusal ends `: send {"working":{"objective":"…"}} or {} for
   compactor generation`.
+- **A key near its field's name is read as that field, and the read is reported**
+  (since 0.52.0): itself past case and blank space (`Objective`, ` Replylanguage `),
+  or the one key within two edits of a field the handoff does not also send — `stte`
+  as `state`, `objctive` as `objective`, a compactor's `archiv` as `archive` — at the
+  root, under `working` and in a lane entry. The result and the cut's note say so
+  (`Keys read as their fields: stte as state; objctive as objective.`), so a
+  misspelling costs no round trip. A value that is not the field's own shape, a key
+  as near two fields, or a field sent under both spellings is left for the refusal
+  below to name.
 - **A key the edit does not take refuses the whole edit, named with its repair**: a
   working field sent at the root (`state is a working field: send it under working`), a
   root key sent under `working` (`archive is a root key: send it beside working, not
-  under it`), a misspelled field (`unknown field stte; working takes objective,
+  under it`), a stray field (`unknown field objctv; working takes objective,
   replyLanguage, addRules (alias constraints), lanes, state, next, references`), and a lane's, a
   rule's or a reference's key by its place (`working.lanes[2]: unknown staus; expect lane,
   status, doneWhen, evidence`). Nothing of a refused edit is kept — its result ends

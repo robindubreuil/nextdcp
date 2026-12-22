@@ -110,6 +110,9 @@ export type Handoff = {
    *  retirement without its proof, an unknown reference or an unreadable lane is
    *  dropped and named here; it never fails the handoff. */
   readonly refused: readonly Refused[]
+  /** Keys read as their fields: what was sent, and the field it is — a lane entry's by its
+   *  place. Absent when nothing was. */
+  readonly readAs?: readonly ReadAs[]
   /** The archive note is not in English. The rest of the handoff stands: a
    *  main-authored edit is refused for it, a generated one loses only its note. */
   readonly noteDrift?: true
@@ -117,6 +120,7 @@ export type Handoff = {
    *  as sent and named at the cut; a main-authored edit is refused for them. */
   readonly proseDrift?: readonly string[]
 }
+export type ReadAs = readonly [sent: string, field: string]
 export type Refused = { readonly kind: DroppedKind; readonly value: string; readonly reason: string
   /** The entry quotes the prompt whose admission this cut precedes: the user's own
    *  words, but no row of this cut, so no proof yet. Dropped like any refusal, with
@@ -129,6 +133,8 @@ export type Refused = { readonly kind: DroppedKind; readonly value: string; read
 /** The report as one sentence fragment: each dropped entry, and why. */
 export const refusedNote = (refused: readonly Refused[]): string =>
   refused.map((item) => droppedEntry(item.kind, item.value, item.reason)).join("; ")
+/** The reads as one note's body: each key as the field it was read as. */
+export const readAsNote = (readAs: readonly ReadAs[]): string => readAs.map(([sent, field]) => `${sent} as ${field}`).join("; ")
 /** The handoff that stands, told what the cut's other attempts dropped: a rule flagged
  *  lost, or a retirement without proof, stays refused unless the standing handoff settled
  *  that entry — admits a rule of its wording, or retired the rule. Nothing else an earlier
@@ -286,6 +292,61 @@ export const isAuthorField = (key: string): boolean => key === RULES_FIELD_ALIAS
 const STATUSES: Readonly<Record<string, Lane["status"]>> = { pending: "pending", todo: "pending", planned: "pending", queued: "pending",
   active: "active", current: "active", inprogress: "active", done: "done", complete: "done", completed: "done", finished: "done" }
 const statusOf = (value: unknown): Lane["status"] => STATUSES[String(value ?? "").toLowerCase().replace(/[\s_-]+/g, "")] ?? "pending"
+
+/** What a near miss is read against: the keys one level takes, and whether a value is the key's
+ *  own shape. A list is read only whole and said: an empty one is an omitted field. */
+type Checks = Readonly<Record<string, (value: unknown) => boolean>>
+const says = (value: unknown): boolean => value != null && !(typeof value === "string" && !value.trim()) && !(Array.isArray(value) && !value.length)
+const filled = (value: unknown): value is unknown[] => Array.isArray(value) && value.length > 0
+const rulesOf = (value: unknown): boolean => filled(value) && value.every((item) => ruleProblem(item) === undefined)
+/** An edit's root, a compactor's shell, the working object, a lane entry. */
+export const ROOT_CHECKS: Checks = { archive: text, working: object, retire: filled }
+const SHELL_CHECKS: Checks = { archive: text, working: object, retiredConstraints: filled }
+const WORKING_CHECKS: Checks = { objective: text, replyLanguage: (value) => typeof value === "string", lanes: filled, addRules: rulesOf, constraints: rulesOf,
+  state: (value) => list(value) && value.length > 0, next: (value) => list(value) && value.length > 0,
+  references: (value) => filled(value) && value.every((ref) => refProblem(ref) === undefined) }
+const LANE_CHECKS: Checks = { lane: text, status: (value) => text(value) && STATUSES[value.trim().toLowerCase().replace(/[\s_-]+/g, "")] !== undefined, doneWhen: text, evidence: text }
+
+/** The edit distance between two short keys, when `max` covers it. */
+const edits = (one: string, other: string, max: number): number | undefined => {
+  if (Math.abs(one.length - other.length) > max) return undefined
+  let row: number[] = Array.from({ length: other.length + 1 }, (_, at) => at)
+  for (let a = 1; a <= one.length; a++) {
+    const next = [a]
+    for (let b = 1; b <= other.length; b++) next[b] = Math.min(row[b]! + 1, next[b - 1]! + 1, row[b - 1]! + (one[a - 1] === other[b - 1] ? 0 : 1))
+    row = next
+  }
+  return row[other.length]! <= max ? row[other.length]! : undefined
+}
+
+/** The keys of one level as their fields. A key no table knows is read as the key it names,
+ *  the same past case and blank space; or as the one near it, two edits at most with the next
+ *  strictly farther. Only when that key is absent — one read to a field — and the value says
+ *  something in the key's own shape: a read never moves a blank, an empty list or a shape the
+ *  refusal would name. A near miss is never read into a key `caseOnly` names (`lane`, which
+ *  `done` and `name` sit near), nor as a key the sent one names with an `s` added (`lane` is
+ *  not `lanes`). What stays unread is the refusal's to name. The same object when nothing read. */
+export const readNear = (fields: Record<string, unknown>, checks: Checks, place = "", caseOnly: readonly string[] = []):
+  { readonly fields: Record<string, unknown>; readonly readAs?: readonly ReadAs[] } => {
+  const fold = (key: string): string => key.trim().toLowerCase(), known = Object.keys(checks)
+  const read: Record<string, unknown> = {}, readAs: ReadAs[] = []
+  for (const [key, value] of Object.entries(fields)) {
+    // The keys still free: not sent as themselves, not read into already.
+    const free = known.filter((one) => !(one in fields) && !(one in read)), name = fold(key)
+    const same = free.find((one) => fold(one) === name)
+    const near = same ? [] : free.filter((one) => !caseOnly.includes(one) && `${name}s` !== fold(one))
+      .flatMap((one) => { const at = edits(name, fold(one), 2); return at === undefined ? [] : [{ one, at }] })
+      .sort((x, y) => x.at - y.at)
+    const first = same ?? (near[1]?.at === near[0]?.at ? undefined : near[0]?.one)
+    if (known.includes(key) || first === undefined || !says(value) || !checks[first](value)) { read[key] = value; continue }
+    read[first] = value
+    readAs.push([place + key, first])
+  }
+  return readAs.length ? { fields: read, readAs } : { fields }
+}
+
+/** A key near a lane entry's key, read as it; a bare name is a lane already. */
+const laneNear = (item: unknown, at: number) => object(item) ? readNear(item, LANE_CHECKS, `lanes[${at}].`, ["lane"]) : undefined
 
 /** One lane as its author sent it, admitted on its own: a bare string is a lane
  *  merely listed; anything without a readable name is refused and named, never
@@ -658,21 +719,25 @@ const shellProblem = (value: unknown): string => {
 }
 
 /** Parse a model response shell (fence-stripped): archive note, working object, retirements.
- *  The rules field comes back under the record's name whatever the author called it. */
-function parseShell(raw: string): { archive: string; working: Record<string, unknown>; retiredConstraints: unknown[]; rulesName: (at?: number) => string } {
+ *  The rules field comes back under the record's name whatever the author called it, and a
+ *  key near a known one is read as it, at each level that names strays — the reads reported. */
+function parseShell(raw: string): { archive: string; working: Record<string, unknown>; retiredConstraints: unknown[]; rulesName: (at?: number) => string; readAs?: readonly ReadAs[] } {
   const stripped = raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1")
   let value: unknown
   try { value = JSON.parse(stripped) } catch { value = extractObject(stripped) }
   if (value === undefined) throw new HandoffError("Handoff did not contain valid JSON")
   if (!object(value)) throw new HandoffError(shellProblem(value))
-  const archive = value.archive, working = value.working, retiredConstraints = value.retiredConstraints
-  if (!text(archive) || !keys(value, ["archive", "working", "retiredConstraints"])) throw new HandoffError(shellProblem(value))
-  if (working !== undefined && !object(working)) throw new HandoffError(shellProblem(value))
-  if (retiredConstraints !== undefined && !Array.isArray(retiredConstraints)) throw new HandoffError(shellProblem(value))
+  const root = readNear(value, SHELL_CHECKS), sent = readNear(object(root.fields.working) ? root.fields.working : {}, WORKING_CHECKS)
+  const { archive, working, retiredConstraints } = root.fields
+  if (!text(archive) || !keys(root.fields, ["archive", "working", "retiredConstraints"])) throw new HandoffError(shellProblem(root.fields))
+  if (working !== undefined && !object(working)) throw new HandoffError(shellProblem(root.fields))
+  if (retiredConstraints !== undefined && !Array.isArray(retiredConstraints)) throw new HandoffError(shellProblem(root.fields))
   // An omitted working object or retirement list is an empty one: a model that
   // sent nothing to change meant exactly that, not a malformed handoff.
-  const read = readRules(working ?? {})
-  return { archive, working: read.fields, retiredConstraints: retiredConstraints ?? [], rulesName: read.rulesName }
+  const lanes: readonly unknown[] = Array.isArray(sent.fields.lanes) ? sent.fields.lanes : [], entries = lanes.map(laneNear)
+  const readAs = [...(root.readAs ?? []), ...(sent.readAs ?? []), ...entries.flatMap((entry) => entry?.readAs ?? [])]
+  const read = readRules(entries.some((entry) => entry?.readAs) ? { ...sent.fields, lanes: entries.map((entry, at) => entry?.fields ?? lanes[at]) } : sent.fields)
+  return { archive, working: read.fields, retiredConstraints: retiredConstraints ?? [], rulesName: read.rulesName, ...(readAs.length ? { readAs } : {}) }
 }
 
 /** The new episode's note: titled, and flagged when it is not English prose.
@@ -1065,7 +1130,8 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   const proposed = Object.keys(proposal).length ? proposal : undefined
   const proseDrift = proseDriftOf(working, fields.objective, prior, priorRules, replace)
   const handoff: Handoff = { archive, working, retiredConstraints, replaced, refused, ...(resent.length ? { resent } : {}), ...(restored.length ? { restored } : {}),
-    ...(proposed ? { proposed } : {}), ...(merged.length ? { merged } : {}), ...(proseDrift.length ? { proseDrift } : {}) }
+    ...(proposed ? { proposed } : {}), ...(merged.length ? { merged } : {}), ...(proseDrift.length ? { proseDrift } : {}),
+    ...(value.readAs ? { readAs: value.readAs } : {}) }
   return noteDrift ? { ...handoff, noteDrift } : handoff
 }
 

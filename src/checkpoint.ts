@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, HANDOFF_SCHEMA, isAuthorField, OBJECTIVE_REQUIRED, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
+import { HandoffError, HANDOFF_SCHEMA, isAuthorField, OBJECTIVE_REQUIRED, parseHandoff, readNear, ROOT_CHECKS, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
@@ -47,8 +47,10 @@ export const noteWords = (archive: string): number => (conclusions(archive).matc
  *  (CHECKPOINT_INPUT): the host deletes an unlisted key of a closed object without a
  *  word whenever the object's required list is met, which here is always, so a
  *  misspelled or misplaced key would vanish before this function saw it. */
-export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, archived: Archived = []): Handoff {
-  if (!object(input)) throw new HandoffError(`${EDIT_SCHEMA}input must be an object`)
+export function parseCheckpoint(sent: CheckpointInput, base: HandoffBase | undefined, users: Users, ids: ReadonlySet<string>, archived: Archived = []): Handoff {
+  if (!object(sent)) throw new HandoffError(`${EDIT_SCHEMA}input must be an object`)
+  // A key near a root key is read as it first, when its value is the key's own shape; the read is the handoff's to report.
+  const read = readNear(sent, ROOT_CHECKS), input = read.fields as CheckpointInput
   // A working field sent at the root is the edit misplaced, said with its repair; anything else is unknown.
   const root = Object.keys(input).filter((key) => !ROOT_KEYS.includes(key))
   const misplaced = root.filter(isAuthorField), unknown = root.filter((key) => !isAuthorField(key))
@@ -72,7 +74,8 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   // once. The compactor's own feedback stays bare: it retries itself.
   const working = input.working && typeof input.working.objective === "string" && !input.working.objective.trim() ? { ...input.working, objective: undefined } : input.working
   try {
-    return parseHandoff(JSON.stringify({ archive: note, working: working ?? {}, retiredConstraints: input.retire ?? [] }), base, users, ids, archived, true)
+    const handoff = parseHandoff(JSON.stringify({ archive: note, working: working ?? {}, retiredConstraints: input.retire ?? [] }), base, users, ids, archived, true)
+    return read.readAs ? { ...handoff, readAs: [...read.readAs, ...(handoff.readAs ?? [])] } : handoff
   } catch (error) {
     if (!(error instanceof HandoffError)) throw error
     const message = error.message.startsWith(HANDOFF_SCHEMA) ? EDIT_SCHEMA + error.message.slice(HANDOFF_SCHEMA.length) : error.message

@@ -5,7 +5,7 @@ import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts"
-import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
+import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
@@ -998,7 +998,8 @@ export function createController(context: Plugin.Context) {
           // main model's: a drifting note or an oversized state refuses it outright.
           // Bare, without the sections: the text reaches the next context beside a
           // state generated in its place, where its advice would be stale.
-          const settled = settle(anchored(handoff))
+          // Re-read from canonical keys, it reads nothing itself: the reads its author was told of ride with it.
+          const settled = settle(proposal.handoff.readAs ? { ...anchored(handoff), readAs: proposal.handoff.readAs } : anchored(handoff))
           if (settled.size > memoryBudget) throw new HandoffError(budgetFailure(settled.size, memoryBudget))
           if (handoff.refused.length) await warnCycle(`The staged checkpoint edit lost entries at the cut: ${refusedNote(handoff.refused)}.`)
           chosen = settled
@@ -1114,6 +1115,7 @@ export function createController(context: Plugin.Context) {
       const note = [
         sizeFinding(size, memoryBudget, sections),
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
+        handoff.readAs?.length ? `${TEXT.readAs.trim()} ${readAsNote(handoff.readAs)}.` : "",
         ...laneFindings(prior.working, handoff.working),
         atCut ? `State at the cut: ${atCut}.` : "",
         resentNote(handoff.resent ?? []) ? `Re-sent as standing: ${resentNote(handoff.resent ?? [])}.` : "",
@@ -2041,6 +2043,7 @@ export function createController(context: Plugin.Context) {
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carried ? existing : undefined
       notes = ` ${digest(handoff, size, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working, sentRules(composed))}`
+      if (handoff.readAs?.length) notes += `${TEXT.readAs}${readAsNote(handoff.readAs)}.`
       if (handoff.refused.length) notes += `${TEXT.dropped}${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)
       if (length >= NOTE_LONG) notes += `${TEXT.archiveLong}${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`

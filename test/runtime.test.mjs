@@ -3433,9 +3433,9 @@ test("malformed edits are refused before admission, and a first seed needs the o
   // A withdrawal the edit cannot prove is one dropped entry, never a failed edit.
   const other = harness({ idle: false, budget: false })
   other.state.rows = [user("u1", "work")]
-  const loose = { ...edit(other.state.handoff.working), retire: [{ constraint: "Never standing.", quote: "some user words" }, { constraint: "Also never standing.", quote: "some user words" }] }
+  const loose = { ...edit(other.state.handoff.working), retir: [{ constraint: "Never standing.", quote: "some user words" }, { constraint: "Also never standing.", quote: "some user words" }] }
   assert.match((await publishCheckpoint(other, loose)).output,
-    /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Dropped from the edit: retirement "Never standing\." \(not a current standing rule\); retirement "Also never standing\." \(not a current standing rule\)\./)
+    /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Keys read as their fields: retir as retire\. Dropped from the edit: retirement "Never standing\." \(not a current standing rule\); retirement "Also never standing\." \(not a current standing rule\)\./)
 })
 
 test("a first seed may carry only the objective; an untitled note is named and an unknown reference dropped; a note-less edit is refused by name", async () => {
@@ -4558,6 +4558,19 @@ test("generated host-derived constraints are dropped and reported, never silentl
   assert.match(result.summary, /\n\nLast cut: Dropped at the cut: constraint "Use the elevation helper for administrator tasks\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\.$/,
     "the drop is named where the next context reads it, never silently")
   assert.match(await h.store.getRow("host"), /elevation helper/, "the original evidence is still archived")
+})
+
+test("a generated cut reads a key near its field's name and says so in its note, after what it dropped", async () => {
+  const h = harness()
+  const { constraints, objective, ...rest } = h.state.handoff.working
+  h.state.queue = [{ archiv: h.state.handoff.archive, workng: { ...rest, objctive: "Ship it." }, retiredConstraints: [{ constraint: "Never standing.", quote: "some user words" }] }]
+  const result = await compactRows(h, [user("u1", "Review this plugin."), running("c1")])
+  assert.equal(h.state.prompts.length, 1, "nothing was refused a repair")
+  const checkpoint = await h.store.getCheckpoint("c1")
+  assert.deepEqual([checkpoint.working.objective, checkpoint.working.next], ["Ship it.", ["Continue the task"]], "the cut lands on the handoff as read")
+  assert.match(result.summary, /Conclusions of the last cut \(E1\):\nWork: preserve the exact request\./, "its archive too")
+  assert.match(result.summary, /\n\nLast cut: Dropped at the cut: retirement "Never standing\." \([^)]*\)\. Keys read as their fields: archiv as archive; workng as working; objctive as objective\.$/,
+    "after what it dropped, the reads where the next context reads them")
 })
 
 test("the first checkpoint recognizes a real question reply without repair or native fallback", async () => {

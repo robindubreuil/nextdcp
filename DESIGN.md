@@ -454,7 +454,15 @@ malformed shell or field, a missing objective when no prior state can supply
 it, and — for a main-authored edit — an archive that is missing or holds a
 title alone. Everything else is judged per item: what cannot be admitted is dropped and
 named, never fatal to the rest. An omitted `working` or `retiredConstraints` is
-an empty one: a model that sent nothing to change meant exactly that.
+an empty one: a model that sent nothing to change meant exactly that. A key near
+a field's name is not a malformed field but that field (since 0.52.0): itself past
+case and blank space, or the one key within two edits of a field the handoff does
+not also send, at the root, under `working` and in a lane entry. Such a key names
+nothing else, so refusing it bought no safety and cost the whole edit a round
+trip; each read is reported instead (`Keys read as their fields: stte as state`)
+in the staged result and in the cut's note. A value that is not the field's own
+shape, a key as near two fields, or a field sent under both spellings is still
+refused by name.
 
 - **Archive note.** The cut's written conclusions: an explicit `Title:` line —
   `标题` and either colon read the same, in any casing — is canonicalized to

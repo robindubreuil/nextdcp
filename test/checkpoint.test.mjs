@@ -87,6 +87,22 @@ test("a stray key refuses the whole edit by name: its place, and where or how it
   assert.deepEqual(parseCheckpoint({ ...edit(), retire: [] }, base, [], ids).working, { ...working, constraints: standing })
 })
 
+test("a root key near its name is read as it, and under working too, each read reported; a value that is not the key's own shape, a misplaced field or an unknown key still refuses by name", () => {
+  const note = edit().archive
+  const read = parseCheckpoint({ archiv: note, workin: { stte: ["Sealed"] } }, base, [], ids)
+  assert.deepEqual(read.readAs, [["archiv", "archive"], ["workin", "working"], ["stte", "state"]], "the root first, then the working object, each in the order sent")
+  assert.equal(read.archive, note)
+  assert.deepEqual(read.working.state, ["Sealed"])
+  assert.deepEqual(parseCheckpoint({ archive: note, retir: [{ constraint: "Preserve local changes.", quote: "Preserve local changes." }] }, base, [], ids).readAs, [["retir", "retire"]])
+  assert.equal(parseCheckpoint(edit(), base, [], ids).readAs, undefined, "nothing read, nothing reported")
+  const refuses = (input, problem) => assert.throws(() => parseCheckpoint(input, base, [], ids),
+    (error) => error.message === `Invalid checkpoint edit schema: ${problem}`, problem)
+  refuses({ archive: note, retir: "x" }, "unknown retir; expect archive, working, retire")
+  refuses({ archive: note, retiredConstraints: [] }, "unknown retiredConstraints; expect archive, working, retire")
+  refuses({ archive: note, state: ["Misplaced"] }, "state is a working field: send it under working")
+  refuses({ archive: note, summary: "x" }, "unknown summary; expect archive, working, retire")
+})
+
 test("conclusions are required of a main author: no note or a bare title is refused by name, a one-line note is not", () => {
   const required = /an authored edit needs archive conclusions: 'Title: <name>' first line.*re-send with archive, or send \{\} for compactor generation/
   for (const [input, label] of [

@@ -165,9 +165,9 @@ test("dropReason: the fixed part of a reason, or the head of one this reader doe
 })
 
 test("reasons: each reason once, the notes a table names included", () => {
-  assert.deepEqual(reasons({ class: "staged", notes: ["dropped", "resent", "editNotStaged"],
+  assert.deepEqual(reasons({ class: "staged", notes: ["dropped", "resent", "readAs", "editNotStaged"],
     why: ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "dropped: lane: no lane name"] }),
-  ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "note: standing rules re-sent, already kept"])
+  ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "note: standing rules re-sent, already kept", "note: a near-miss key read as its field"])
   assert.deepEqual(reasons({ class: "size", notes: [], why: [] }), [])
 })
 
