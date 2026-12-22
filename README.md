@@ -218,8 +218,10 @@ type stripping); nothing is built first. `npm run typecheck` checks `src/`
 under `strict` mode. A green `npm test` prints no `[nextdcp]` line: its script
 loads `test/support/quiet.mjs`, which holds the plugin's warnings back in each
 process and prints them at exit, in one block, only when that process failed —
-so on a red run the warnings of the passing files are not shown. Run one file
-directly (`node --test test/runtime.test.mjs`) to see its warnings.
+so on a red run the warnings of the passing files are not shown. Its script
+also passes `--disable-warning=ExperimentalWarning`, because the memory view
+imports `@opentui/core`, which loads FFI. Run one file directly
+(`node --test test/runtime.test.mjs`) to see its warnings.
 
 ## Reference
 

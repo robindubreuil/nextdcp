@@ -1,6 +1,8 @@
 // `npm test` loads this with --import, and so does every per-file process the test runner spawns.
 // Passing tests exercise the plugin's fallbacks and print dozens of [nextdcp] warnings. A process
 // holds those back and prints them at exit, as one block, only when it failed: a green run stays quiet.
+// The script also passes --disable-warning=ExperimentalWarning: a process that imports the memory view
+// loads @opentui/core, which loads FFI, and Node would otherwise announce that in the middle of the run.
 import { format } from "node:util"
 
 const held = []

@@ -18,7 +18,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./test/support/quiet.mjs --test \"test/*.test.mjs\"",
+    "test": "node --disable-warning=ExperimentalWarning --import ./test/support/quiet.mjs --test \"test/*.test.mjs\"",
     "prerelease:local": "npm run typecheck && npm test",
     "release:local": "node scripts/release.mjs",
     "release:gh": "node scripts/publish.mjs",
