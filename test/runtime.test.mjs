@@ -794,6 +794,71 @@ test("a dropped write journal costs one full scan", async () => {
   assert.equal(scans, cold * 2, "a corpus read under a journal that is gone rebuilds in full")
 })
 
+test("a full build streams the archive: no row is read back by key", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "streamneedle wording"), { id: "a1", type: "assistant", content: [
+    { type: "tool", id: "call-stream", name: "read", state: { status: "completed", input: {}, content: [{ type: "text", text: "streamtoolneedle" }] } },
+  ] }, running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  assert.match(await h.controller.recall("s", { query: "streamneedle" }), /recall id=E1 page 1/)
+  dropWriteJournal("s")
+  h.storage.reads.length = 0
+  assert.match(await h.controller.recall("s", { query: "streamtoolneedle", layer: "tools" }), /recall id=call-stream page 1/)
+  assert.match(await h.controller.recall("s", { query: "streamneedle" }), /recall id=E1 page 1/)
+  assert.deepEqual(h.storage.reads.filter((key) => key.startsWith("sessions/s/rows/")), [], "a row is rendered from the page that scanned it")
+})
+
+test("a row the archive lost still renders its gap in a streamed build", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "lostrownedle wording"), { id: "a1", type: "assistant", content: [
+    { type: "tool", id: "call-lost", name: "read", state: { status: "completed", input: {}, content: [{ type: "text", text: "losttoolneedle" }] } },
+  ] }, running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  await h.storage.remove("sessions/s/rows/u1")
+  assert.match(await h.controller.recall("s", { query: "losttoolneedle", layer: "tools" }), /recall id=call-lost page 1/, "the build survives a row the archive no longer holds")
+  const episode = await h.controller.recall("s", { query: "lostrownedle", id: undefined })
+  assert.match(episode, /No matching snippets/, "the lost row's text is in no document")
+  assert.match(await h.controller.recall("s", { id: "E1" }), /\[Unavailable archived row; recall gap\]/)
+})
+
+test("a listed row the archive holds unreadable shows as a gap with a report; a read that fails otherwise still fails the build", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {})
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "unreadablerownedle wording"), running("c1")])
+  h.state.rows = [completed("c1", first), user("live", "x")]
+  h.storage.values.set("sessions/s/rows/u1", { not: "serialized" })
+  dropWriteJournal("s")
+  assert.match(await h.controller.recall("s", { id: "E1" }), /\[Unavailable archived row; recall gap\]/)
+  assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("read archived row u1; its transcript shows a gap: Invalid archived row: ")), "the unreadable row is reported")
+  dropWriteJournal("s")
+  const get = h.storage.get.bind(h.storage)
+  h.storage.get = async (key) => { if (key === "sessions/s/rows/u1") throw new Error("storage is down"); return get(key) }
+  assert.match(await h.controller.recall("s", { id: "E1" }), /Recall unavailable: storage is down/, "only an unreadable row is a gap")
+})
+
+test("an episode renders from the rows it lists whatever key order and page size the archive scans in", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("z1", "zebraneedle wording"), running("c1")])
+  const second = await compactRows(h, [completed("c1", first), user("a1", "alpacaneedle wording"), running("c2")])
+  h.state.rows = [completed("c1", first), user("a1", "alpacaneedle wording"), completed("c2", second)]
+  // One row per page, in key order: a1, c1, z1, so the first episode's last row arrives on the last page.
+  const scan = h.storage.scan.bind(h.storage)
+  const pages = []
+  h.storage.scan = async ({ prefix, ...options }) => {
+    if (prefix !== "sessions/s/rows/") return scan({ prefix, ...options })
+    const page = await scan({ prefix, ...options, limit: 1 })
+    pages.push(...page.entries.map(({ key }) => key.slice("sessions/s/rows/".length)))
+    return page
+  }
+  h.storage.reads.length = 0
+  assert.match(await h.controller.recall("s", { query: "alpacaneedle" }), /recall id=E2 page 1/, "the episode whose rows scan first")
+  assert.deepEqual(pages, ["a1", "c1", "z1"], "every archived row arrived on a page of its own")
+  assert.match(await h.controller.recall("s", { query: "zebraneedle" }), /recall id=E1 page 1/, "the episode whose rows scan last")
+  assert.deepEqual(h.storage.reads.filter((key) => key.startsWith("sessions/s/rows/")), [], "neither episode reads a row back")
+  assert.match(await h.controller.recall("s", { id: "E1" }), /zebraneedle/)
+  assert.match(await h.controller.recall("s", { id: "E2" }), /alpacaneedle/)
+})
+
 test("a strip re-renders nothing: its journal mark changes no document", async () => {
   const h = harness()
   const whole = { id: "a1", type: "assistant", content: [{ type: "tool", id: "call-strip", name: "read", state: { status: "completed", input: {}, content: [{ type: "text", text: "stripoutputneedle" }] } }] }

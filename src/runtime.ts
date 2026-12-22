@@ -1439,19 +1439,29 @@ export function createController(context: Plugin.Context) {
     const held = new Set(kept)
     return [...kept, ...rowIDs.filter((id) => !held.has(id))]
   }
-  // Episode transcripts are reused while no write can have changed them. A caller that has
-  // read the whole archive passes its rows by id and saves a read per row; `since` is then
-  // the write position those rows were read at or after, and the render is stamped there —
-  // the earliest read it rests on — so a write that lands later outdates it whatever fed it.
-  const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", calls?: ReadonlyMap<string, ArchivedCall>, rows?: ReadonlyMap<string, string>, since?: Rendered) => {
+  // Episode transcripts are reused while no write can have changed them. A caller holding the
+  // rows passes them by id and saves a read per row; `since` is then the write position those
+  // rows were read at or after, and the render is stamped there — the earliest read it rests
+  // on — so a write that lands later outdates it whatever fed it.
+  const transcript = async (sessionID: string, store: Store, id: string, catalog: ReadonlyMap<string, Episode>, layer: Layer = "full", rows?: ReadonlyMap<string, string>, since?: Rendered) => {
     const journal = since?.journal ?? writeJournal(sessionID), stamp: Rendered = since ?? { journal, at: journal.base + journal.ids.length }
     const episode = episodeRows(id, catalog), own = layer === "conversation" || layer === "thinking" ? new Set(episode.rowIDs) : undefined
     const key = `${keyFor(sessionID, id)}\0${layer}`, cached = transcripts.use(key)
     if (cached !== undefined && currentRender(sessionID, cached.rendered, own)) return cached
-    const read = (rowID: string) => rows?.get(rowID) ?? store.getRow(rowID)
+    // A row the archive holds unreadable is this transcript's gap, as a lost row is; a read
+    // that fails otherwise (its storage) fails the render.
+    const read = async (rowID: string) => {
+      try { return rows?.get(rowID) ?? await store.getRow(rowID) }
+      catch (error) {
+        if (!(error instanceof Error) || !error.message.startsWith("Invalid archived row: ")) throw error
+        warn(`read archived row ${rowID}; its transcript shows a gap`, error)
+        return undefined
+      }
+    }
     const texts = await Promise.all(episode.rowIDs.map(read)), rendered = texts.map((text, at) => ({ id: episode.rowIDs[at], text }))
-    // Thinking is reasoning alone: no call original is needed to render it.
-    const originals = calls ?? (layer === "conversation" || layer === "thinking" ? new Map<string, ArchivedCall>() : await callsForRows(store, rendered))
+    // Dialogue and thinking never resolve a call original: the conversation layer renders a
+    // call as a tag, the thinking layer reasoning alone.
+    const originals = layer === "conversation" || layer === "thinking" ? new Map<string, ArchivedCall>() : await callsForRows(store, rendered)
     const files: RecallFile[] = [], echoes: [number, number][] = []
     const text = formatTranscript(id, rendered, { layer, gap: episode.gap, title: episodeNote(catalog.get(id)?.summary ?? "").title, files, echoes, call: (callID) => originals.get(callID) })
     const result = { text, files, echoes, size: text.length + files.reduce((sum, item) => sum + item.file.uri.length, 0), rendered: stamp }
@@ -1479,12 +1489,6 @@ export function createController(context: Plugin.Context) {
       const store = storeFor(sessionID)
       const target = id ? parseTarget(id) : undefined
       if (target?.kind === "error") return target.message
-      // Call and row originals live in the store alone: an elided original must not
-      // hide behind an unreadable episode chain, unrelated record or owner lookup.
-      const readFacts = async () => {
-        const calls = await store.getCalls(), rows = await store.getRows()
-        return { byID: new Map(calls.map((call) => [call.id, call])), calls, rows }
-      }
       let projectRead: Promise<GraduatedNote[]> | undefined
       const projectNotes = () => projectRead ??= ownerFor(sessionID).then(({ projectID }) => readGraduated(projectID))
       const renderOriginal = async (handle: string, wanted: number | undefined): Promise<RecallContent | undefined> => {
@@ -1577,19 +1581,18 @@ export function createController(context: Plugin.Context) {
         const byID = new Map<string, ArchivedCall>(), rowsByID = new Map<string, string>()
         // What membership needs of one row: the calls it names, and whether it is an original's
         // home (shell output or injected content). A user row with neither joins no corpus.
-        const remember = (id: string, text: string) => {
-          rowsByID.set(id, text)
+        const memoize = (id: string, text: string): Memo | undefined => {
           try {
             const value = JSON.parse(text) as Row, named = rowCalls(value).map((call) => call.id)
             const original = value.type === "shell" || value.type === "user" || value.type === "skill"
-            if (named.length || original) memo.set(id, { calls: named, original }); else memo.delete(id)
-          } catch { memo.delete(id) /* unreadable row */ }
+            if (!named.length && !original) { memo.delete(id); return undefined }
+            const entry: Memo = { calls: named, original }
+            memo.set(id, entry)
+            return entry
+          } catch { memo.delete(id); return undefined /* unreadable row */ }
         }
-        if (!carry) {
-          const facts = await readFacts()
-          for (const call of facts.calls) { byID.set(call.id, call); calls.push(call.id); listed.add(call.id) }
-          for (const row of facts.rows) remember(row.id, row.text)
-        } else {
+        const remember = (id: string, text: string) => { rowsByID.set(id, text); memoize(id, text) }
+        if (carry) {
           const unique = [...new Set(delta.filter((mark) => mark[0] !== "s"))], facts = new Map<string, string | ArchivedCall | undefined>()
           for (let at = 0; at < unique.length; at += 500) await Promise.all(unique.slice(at, at + 500).map(async (mark) => {
             const id = mark.slice(2)
@@ -1607,72 +1610,123 @@ export function createController(context: Plugin.Context) {
             }
           }
         }
-        const built: BuiltDocument[] = []
+        let built: BuiltDocument[] = []
         // An outdated entry's documents are final for their ids wherever no write has reached
         // them since: reuse one there, and render only the rest.
         const prior = new Map<string, BuiltDocument>()
         for (const document of carry?.documents ?? []) prior.set(`${document.id}\0${document.thinking ? "thinking" : "text"}`, document)
         const rowEpisodes = new Map<string, string[]>(), callEpisodes = new Map<string, string[]>(), keptCalls = new Set<string>()
-        for (const episode of memory.catalog.values()) for (const id of episode.rowIDs) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
-        // From here a row is read as an episode's, one episode at a time below, or as an
-        // original's home at the end: a row no episode lists is let go now unless it is one.
-        for (const [id] of rowsByID) if (!rowEpisodes.has(id) && !memo.get(id)?.original) rowsByID.delete(id)
+        for (const episode of memory.catalog.values()) for (const id of new Set(episode.rowIDs)) rowEpisodes.set(id, [...(rowEpisodes.get(id) ?? []), episode.id])
         // A staged cut archives its kept tail at the cut, but the tail opens the next
         // episode, which does not exist until that cut: it is no reverted branch meanwhile.
         const kept = new Set(checkpoint ? (await keptIDs(store, checkpoint).catch(() => ({ ids: [] as readonly string[] }))).ids : [])
-        for (const [id, entry] of memo) {
-          const episodes = rowEpisodes.get(id)
-          for (const call of entry.calls) {
-            if (episodes) callEpisodes.set(call, [...new Set([...(callEpisodes.get(call) ?? []), ...episodes])])
-            if (kept.has(id)) keptCalls.add(call)
-          }
-        }
-        for (const episode of memory.catalog.values()) {
-          const rowSet = new Set(episode.rowIDs), old = prior.get(`${episode.id}\0text`)
-          if (old?.layer === "conversation" && currentRender(sessionID, old.rendered, rowSet)) built.push(old)
+        const renderEpisode = async (episode: Episode): Promise<BuiltDocument[]> => {
+          const documents: BuiltDocument[] = [], rowSet = new Set(episode.rowIDs), old = prior.get(`${episode.id}\0text`)
+          if (old?.layer === "conversation" && currentRender(sessionID, old.rendered, rowSet)) documents.push(old)
           else {
-            const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", byID, rowsByID, since)
-            built.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id], rendered: full.rendered })
+            const full = await transcript(sessionID, store, episode.id, memory.catalog, "conversation", rowsByID, since)
+            documents.push({ id: episode.id, text: full.text, echoes: full.echoes, layer: "conversation", episodes: [episode.id], rendered: full.rendered })
           }
           // Thinking is its own home, ranked by each step's settled tail: the same bytes the
           // thinking layer fetches, so a hit's page is the page the fetch returns.
           const oldThinking = prior.get(`${episode.id}\0thinking`)
-          if (oldThinking && currentRender(sessionID, oldThinking.rendered, rowSet)) built.push(oldThinking)
+          if (oldThinking && currentRender(sessionID, oldThinking.rendered, rowSet)) documents.push(oldThinking)
           else {
-            const thought = await transcript(sessionID, store, episode.id, memory.catalog, "thinking", byID, rowsByID, since)
+            const thought = await transcript(sessionID, store, episode.id, memory.catalog, "thinking", rowsByID, since)
             const thinking = thinkingDocument(episode.id, thought, [episode.id])
-            if (thinking) built.push({ ...thinking, rendered: thought.rendered })
+            if (thinking) documents.push({ ...thinking, rendered: thought.rendered })
           }
-          // The last episode to list a row has now read it: only an original's text is
-          // rendered elsewhere, so the rest is let go as the build goes instead of at its end.
-          for (const rowID of episode.rowIDs) if (!memo.get(rowID)?.original && rowEpisodes.get(rowID)?.at(-1) === episode.id) rowsByID.delete(rowID)
           const { title, body } = episodeNote(episode.summary)
           // The latest note already rides with the summary: a hit on it would only point back at context in view.
-          if ((title || body) && episode.id !== memory.through) built.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
+          if ((title || body) && episode.id !== memory.through) documents.push({ id: `${episode.id}#note`, note: true, episodes: [episode.id],
             text: formatCatalogEntry({ id: episode.id, ...(title ? { title } : {}), note: body,
               ...(episode.start === undefined ? {} : { start: episode.start }), ...(episode.end === undefined ? {} : { end: episode.end }) }) })
+          return documents
         }
-        // A call is write-once and a row original's text does not depend on its labels, so a
-        // document read again nowhere is carried over with the labels recomputed above.
-        for (const id of calls) {
-          if (!listed.has(id)) continue
-          const outsideChain = !callEpisodes.has(id) && !keptCalls.has(id), episodes = callEpisodes.get(id), old = prior.get(`${id}\0text`), call = byID.get(id)
-          if (call) {
-            const callEchoes: [number, number][] = []
-            built.push({ id, text: formatCall(call, [], callEchoes), layer: "tools", outsideChain, episodes, ...(callEchoes.length ? { echoes: callEchoes } : {}) })
-          } else if (old) built.push({ ...old, outsideChain, episodes })
+        // A call's labels need every row's membership, so they follow the rows.
+        const labelCalls = () => {
+          for (const [id, entry] of memo) {
+            const episodes = rowEpisodes.get(id)
+            for (const call of entry.calls) {
+              if (episodes) callEpisodes.set(call, [...new Set([...(callEpisodes.get(call) ?? []), ...episodes])])
+              if (kept.has(id)) keptCalls.add(call)
+            }
+          }
         }
-        for (const [id, entry] of memo) {
-          if (!entry.original) continue
-          const outsideChain = !rowEpisodes.has(id) && !kept.has(id), episodes = rowEpisodes.get(id), old = prior.get(`${id}\0text`), text = rowsByID.get(id)
-          // Without a document and without the row at hand this is a user row that renders
-          // empty: it joins no corpus.
-          // An original's home is a user, shell or skill row: no assistant row, so no tool
-          // part of it needs a call, and none is resolved here.
-          if (text !== undefined) {
-            const body = formatRow(text)
-            if (body) built.push({ id, text: body, layer: "tools", outsideChain, episodes })
-          } else if (old) built.push({ ...old, outsideChain, episodes })
+        // An original's home is a user, shell or skill row: no assistant row, so no tool part
+        // of it needs a call, and none is resolved here.
+        const originalDocument = (id: string, text: string): BuiltDocument | undefined => {
+          const body = formatRow(text)
+          return body ? { id, text: body, layer: "tools", outsideChain: !rowEpisodes.has(id) && !kept.has(id), episodes: rowEpisodes.get(id) } : undefined
+        }
+        if (!carry) {
+          // A full scan streams: an episode renders once every row it lists has been scanned,
+          // from the rows at hand — none is read back by key — and a row is let go when no
+          // episode still waits for it. An original renders as its row is scanned.
+          const waiting = new Map([...memory.catalog].map(([id, episode]) => [id, { episode, left: new Set(episode.rowIDs).size }]))
+          const listers = new Map<string, number>(), slots = new Map<string, BuiltDocument[]>()
+          const originals: BuiltDocument[] = [], callDocuments: BuiltDocument[] = []
+          const render = async (episode: Episode) => {
+            slots.set(episode.id, await renderEpisode(episode))
+            for (const rowID of new Set(episode.rowIDs)) {
+              const left = (listers.get(rowID) ?? 1) - 1
+              if (left) listers.set(rowID, left)
+              else { listers.delete(rowID); rowsByID.delete(rowID) }
+            }
+          }
+          for await (const page of store.rowPages()) {
+            const ready: Episode[] = []
+            for (const { id, text } of page) {
+              if (memoize(id, text)?.original) { const document = originalDocument(id, text); if (document) originals.push(document) }
+              const episodes = rowEpisodes.get(id)
+              if (!episodes) continue
+              rowsByID.set(id, text); listers.set(id, episodes.length)
+              for (const episodeID of episodes) {
+                const wait = waiting.get(episodeID)!
+                if (--wait.left === 0) { waiting.delete(episodeID); ready.push(wait.episode) }
+              }
+            }
+            for (const episode of ready) await render(episode)
+          }
+          // An episode still waiting lists a row the archive lost or holds unreadable: its
+          // transcript shows the gap.
+          for (const { episode } of waiting.values()) await render(episode)
+          labelCalls()
+          for await (const page of store.callPages()) for (const call of page) {
+            calls.push(call.id); listed.add(call.id)
+            const echoes: [number, number][] = []
+            callDocuments.push({ id: call.id, text: formatCall(call, [], echoes), layer: "tools", outsideChain: !callEpisodes.has(call.id) && !keptCalls.has(call.id), episodes: callEpisodes.get(call.id), ...(echoes.length ? { echoes } : {}) })
+          }
+          built = [...[...memory.catalog.keys()].flatMap((id) => slots.get(id)!), ...callDocuments, ...originals]
+        } else {
+          // From here a row is read as an episode's, one episode at a time below, or as an
+          // original's home at the end: a row no episode lists is let go now unless it is one.
+          for (const [id] of rowsByID) if (!rowEpisodes.has(id) && !memo.get(id)?.original) rowsByID.delete(id)
+          labelCalls()
+          for (const episode of memory.catalog.values()) {
+            built.push(...await renderEpisode(episode))
+            // The last episode to list a row has now read it: only an original's text is
+            // rendered elsewhere, so the rest is let go as the build goes instead of at its end.
+            for (const rowID of episode.rowIDs) if (!memo.get(rowID)?.original && rowEpisodes.get(rowID)?.at(-1) === episode.id) rowsByID.delete(rowID)
+          }
+          // A call is write-once and a row original's text does not depend on its labels, so a
+          // document read again nowhere is carried over with the labels recomputed above.
+          for (const id of calls) {
+            if (!listed.has(id)) continue
+            const outsideChain = !callEpisodes.has(id) && !keptCalls.has(id), episodes = callEpisodes.get(id), old = prior.get(`${id}\0text`), call = byID.get(id)
+            if (call) {
+              const callEchoes: [number, number][] = []
+              built.push({ id, text: formatCall(call, [], callEchoes), layer: "tools", outsideChain, episodes, ...(callEchoes.length ? { echoes: callEchoes } : {}) })
+            } else if (old) built.push({ ...old, outsideChain, episodes })
+          }
+          for (const [id, entry] of memo) {
+            if (!entry.original) continue
+            // Without a document and without the row at hand this is a user row that renders
+            // empty: it joins no corpus.
+            const old = prior.get(`${id}\0text`), text = rowsByID.get(id)
+            if (text !== undefined) { const document = originalDocument(id, text); if (document) built.push(document) }
+            else if (old) built.push({ ...old, outsideChain: !rowEpisodes.has(id) && !kept.has(id), episodes: rowEpisodes.get(id) })
+          }
         }
         return { documents: built, memo, calls }
       }

@@ -23,6 +23,12 @@ class MemoryStorage {
     return { entries: selected.map((key) => ({ key, value: this.values.get(key) })), ...(keys.length > limit ? { next: selected.at(-1) } : {}) }
   }
 }
+/** Every record of a paged read, in the order the pages came. */
+const collect = async (pages) => {
+  const all = []
+  for await (const page of pages) all.push(...page)
+  return all
+}
 
 const rows = () => [
   { id: "old/checkpoint", type: "compaction", status: "completed", summary: "previous" },
@@ -64,7 +70,7 @@ test("archive-first preparation saves the cut and completed parent and indexes c
   assert.equal(await store.getCall("running"), undefined)
   assert.equal((await store.getRows()).length, input.length - 1)
   assert.equal(await store.getRow("new/checkpoint"), undefined, "the running checkpoint is archived only once completed")
-  assert.equal((await store.getCalls()).length, 3)
+  assert.equal((await collect(store.callPages())).length, 3)
   const pendingWrites = kv.writes.filter(({ key }) => key.includes("/pending/"))
   assert.deepEqual(pendingWrites.map(({ value }) => JSON.parse(value).archived), [false, true])
   assert.equal(kv.writes.at(-1).key, pendingWrites[1].key)
@@ -242,7 +248,7 @@ test("the first complete original wins; conflicting rewrites are logged and reje
   await Promise.all([a.saveCall(original), b.saveCall(original)])
   assert.equal(await a.saveCall(original), true, "an identical rewrite is idempotent")
   assert.deepEqual(await a.getCall("call/1"), original)
-  assert.deepEqual(await b.getCalls(), [original])
+  assert.deepEqual(await collect(b.callPages()), [original])
   assert.equal(await a.saveCall({ ...original, name: "write" }), false)
   assert.equal(await a.saveCall({ ...original, input: { path: "other" } }), false)
   assert.equal(await a.saveCall({ ...original, result: { type: "text", value: "different original" } }), false)
@@ -581,19 +587,45 @@ test("search scans all storage pages without crossing session boundaries", async
   assert.deepEqual(JSON.parse(archived.at(-1).text), bulk.at(-1))
 })
 
+test("row and call pages stream a page at a time, in key order, skipping what is unreadable", async () => {
+  const kv = new MemoryStorage(), reports = [], store = createStore(kv, "s", (message) => reports.push(message))
+  const scan = kv.scan.bind(kv)
+  kv.scan = (options) => scan({ ...options, limit: 2 })
+  await store.archiveRows(Array.from({ length: 5 }, (_, i) => ({ id: `row-${i}`, type: "user", text: `content ${i}` })))
+  for (const n of [1, 2, 3]) await store.saveCall({ id: `call/${n}`, name: "read", input: {}, result: { type: "text", value: `output ${n}` } })
+  kv.values.set("sessions/s/rows/bad", { not: "serialized" })
+  kv.values.set("sessions/s/calls/bad", "not json")
+  kv.scans = 0
+  const written = kv.writes.length, rowPages = store.rowPages(), rows = []
+  const page = async (pages) => { const next = await pages.next(); return next.done ? undefined : next.value }
+  rows.push(...await page(rowPages))
+  assert.equal(kv.scans, 1, "a page is scanned when it is asked for, not before")
+  assert.deepEqual(rows.map(({ id }) => id), ["row-0"], "a page holds what one scan returned, less what is unreadable")
+  rows.push(...await page(rowPages), ...await page(rowPages))
+  assert.equal(await page(rowPages), undefined, "the last page ends the stream")
+  assert.equal(kv.scans, 3, "no scan past the last page")
+  assert.deepEqual(rows.map(({ id }) => id), ["row-0", "row-1", "row-2", "row-3", "row-4"], "key order, whatever the page size")
+  assert.deepEqual(rows[3], { id: "row-3", text: JSON.stringify({ id: "row-3", type: "user", text: "content 3" }) })
+  assert.deepEqual((await collect(store.callPages())).map(({ id }) => id), ["call/1", "call/2", "call/3"])
+  assert.equal(reports.filter((message) => message.includes("unreadable archived row bad")).length, 1)
+  assert.equal(reports.filter((message) => message.includes("unreadable archived call bad")).length, 1)
+  assert.equal(kv.writes.length, written, "reading writes nothing")
+})
+
 test("exact corrupt records fail, while scans report and isolate unreadable originals", async () => {
   const kv = new MemoryStorage(), reports = [], store = createStore(kv, "s", (message) => reports.push(message))
   const good = { id: "good", name: "read", input: {}, result: { type: "text", value: "intact original" } }
   kv.values.set("sessions/s/calls/good", JSON.stringify(good))
   kv.values.set("sessions/s/calls/x", "not json")
   await assert.rejects(store.getCall("x"), /Invalid stored JSON/)
-  assert.deepEqual(await store.getCalls(), [good])
+  assert.deepEqual(await collect(store.callPages()), [good])
   kv.values.set("sessions/s/calls/x", JSON.stringify({ id: "x", name: "read" }))
   await assert.rejects(store.getCall("x"), /Invalid archived call/)
-  assert.deepEqual(await store.getCalls(), [good])
+  assert.deepEqual(await collect(store.callPages()), [good])
   kv.values.set("sessions/s/rows/bad", { not: "serialized" })
   kv.values.set("sessions/s/rows/good", JSON.stringify({ id: "good", type: "shell", command: "test" }))
-  await assert.rejects(store.getRow("bad"), /Invalid archived row/)
+  // The transcript render matches this prefix to show a gap instead of failing the build.
+  await assert.rejects(store.getRow("bad"), /^Error: Invalid archived row: sessions\/s\/rows\/bad$/)
   assert.deepEqual((await store.getRows()).map(({ id }) => id), ["good"])
   assert.equal(reports.filter((message) => message.includes("unreadable archived call x")).length, 2)
   assert.ok(reports.some((message) => message.includes("unreadable archived row bad")))

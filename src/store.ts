@@ -580,18 +580,30 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     const stored = await getPending(id)
     if (stored && stored.episode !== episode) await put(key("pending", id), { ...stored, episode })
   }
-  const all = async (kind: string, handle = ""): Promise<{ id: string; value: unknown }[]> => {
-    const base = `${root}${kind}/`, prefix = `${base}${encodeURIComponent(handle)}`, result: { id: string; value: unknown }[] = []
-    let after: string | undefined
+  type Entry = { id: string; value: unknown }
+  /** Every record of a kind, a page at a time in key order, for a caller that consumes a
+   *  page before asking for the next. A scan that stalls, runs back or returns a key twice
+   *  is refused before its page is handed over, as a collected read refuses it whole: a
+   *  build that renders as it reads never renders from such a page. */
+  async function* pages(kind: string, handle = ""): AsyncGenerator<Entry[]> {
+    const base = `${root}${kind}/`, prefix = `${base}${encodeURIComponent(handle)}`
+    let after: string | undefined, top = ""
     do {
       const page = await storage.scan({ prefix, after, limit: 500 })
+      if (page.next !== undefined && page.next <= (after ?? "")) throw new Error("Storage scan did not advance")
+      const entries: Entry[] = []
       for (const entry of page.entries) {
-        if (!entry.key.startsWith(prefix)) throw new Error("Invalid storage scan entry")
-        result.push({ id: decodeURIComponent(entry.key.slice(base.length)), value: entry.value })
+        if (!entry.key.startsWith(prefix) || entry.key <= top) throw new Error("Invalid storage scan entry")
+        top = entry.key
+        entries.push({ id: decodeURIComponent(entry.key.slice(base.length)), value: entry.value })
       }
-      if (page.next !== undefined && page.next === after) throw new Error("Storage scan did not advance")
+      yield entries
       after = page.next
     } while (after !== undefined)
+  }
+  const all = async (kind: string, handle = ""): Promise<Entry[]> => {
+    const result: Entry[] = []
+    for await (const page of pages(kind, handle)) result.push(...page)
     return result
   }
   /** Reconstruct only the checkpoint and tail at a historical fork boundary.
@@ -708,14 +720,25 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     // Last write is the commit marker; partial imports are safe to retry.
     await put(`${root}fork`, sourceSessionID)
   })
-  const getRows = async (): Promise<{ id: string; text: string }[]> => (await all("rows")).flatMap(({ id, value }) => {
-    if (typeof value !== "string") { report(`Skipping unreadable archived row ${id}`); return [] }
-    return [{ id, text: value }]
-  })
-  const getCalls = async (): Promise<ArchivedCall[]> => (await all("calls")).flatMap(({ id, value }) => {
-    try { return [archivedCall(decode<unknown>(value, key("calls", id)), id)] }
-    catch (error) { report(`Skipping unreadable archived call ${id}`, error); return [] }
-  })
+  /** The archived rows a page at a time; one the archive holds unreadable is reported and left out. */
+  async function* rowPages(): AsyncGenerator<{ id: string; text: string }[]> {
+    for await (const page of pages("rows")) yield page.flatMap(({ id, value }) => {
+      if (typeof value !== "string") { report(`Skipping unreadable archived row ${id}`); return [] }
+      return [{ id, text: value }]
+    })
+  }
+  /** The archived calls a page at a time, on the same terms. */
+  async function* callPages(): AsyncGenerator<ArchivedCall[]> {
+    for await (const page of pages("calls")) yield page.flatMap(({ id, value }) => {
+      try { return [archivedCall(decode<unknown>(value, key("calls", id)), id)] }
+      catch (error) { report(`Skipping unreadable archived call ${id}`, error); return [] }
+    })
+  }
+  const getRows = async (): Promise<{ id: string; text: string }[]> => {
+    const rows: { id: string; text: string }[] = []
+    for await (const page of rowPages()) rows.push(...page)
+    return rows
+  }
   /** Prefix resolution needs keys, not decoded payloads. An unreadable original
    *  still participates in ambiguity checks; only fetching it validates its bytes. */
   const matchingIDs = async (handle: string): Promise<string[]> => (await Promise.all([all("calls", handle), all("rows", handle)])).flatMap((entries) => entries.map(({ id }) => id))
@@ -737,5 +760,5 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     for (const key of keys) await storage.remove(key)
     dropWriteJournal(sessionID)
   }
-  return { getRow, getRows, getCall, getCalls, matchingIDs, saveCall, archiveRows, compactRow, sweepRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getUsersBackfill, saveUsersBackfill, getDeferredCompaction, saveDeferredCompaction, countGate, getGateStats, clear }
+  return { getRow, getRows, rowPages, getCall, callPages, matchingIDs, saveCall, archiveRows, compactRow, sweepRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getUsersBackfill, saveUsersBackfill, getDeferredCompaction, saveDeferredCompaction, countGate, getGateStats, clear }
 }
