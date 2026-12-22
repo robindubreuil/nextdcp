@@ -72,15 +72,19 @@ default). Repair the entry or the source and reload. A `file:` entry also logs
 update checks cover registry and Git packages only.
 **Releasing.** `npm run ship -- <version> --notes-file <path>` is the whole
 routine, run from a clean checkout with the notes file outside it. The file is
-the version commit's message and the annotated tag's, so its first line starts
-with `<version>: `. `ship` bumps `package.json`, commits, tags `v<version>`,
-runs `install:local` — its typecheck and tests gate the switch — and only then
-pushes the branch and the tag: nothing leaves the machine until the release is
-tested and this host runs it. It refuses a wrong subject, a dirty tree, a
-detached HEAD and an existing tag before changing anything, and a failure after
-the commit names the one command that finishes or undoes it.
-To publish a version on GitHub, run `npm run release:gh -- --commit <sha>` (default
-`HEAD`). The version comes from that commit's `package.json`. The title is the
+the version commit's message, the annotated tag's and the GitHub release's, so
+its first line starts with `<version>: ` over a blank line and a body: the line
+is the commit's subject and the release's title, the body its notes. `ship`
+bumps `package.json`, commits, tags `v<version>`, runs `install:local` — its
+typecheck and tests gate the switch — and only then pushes the branch and the
+tag and releases the version on GitHub, marked Latest: nothing leaves the
+machine until the release is tested and this host runs it. It refuses a wrong
+subject, a notes file without its blank line and body, a dirty tree, a detached
+HEAD and an existing tag before changing anything, and a failure after the
+commit names the one command that finishes or undoes it.
+`npm run release:gh -- --commit <sha>` (default `HEAD`) is that last step by
+hand, for a version shipped before the step joined `ship` or whose release
+failed. The version comes from that commit's `package.json`. The title is the
 commit subject, which must start with `<version>: `, and the notes are `# nextdcp
 <version>` over `## What's changed` and the commit body; `--title` and
 `--notes-file` replace either. It refuses an existing release or a tag pointing

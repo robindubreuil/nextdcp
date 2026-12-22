@@ -3,10 +3,11 @@
 //   node scripts/ship.mjs <version> --notes-file <path>
 //
 // The notes file is the version commit's message and the annotated tag's, so its
-// first line must start with "<version>: ". In order: bump package.json, commit,
-// tag, run install:local — its typecheck and tests gate the switch — then push
-// the branch and the tag. Nothing leaves the machine until the release is tested
-// and this host runs it. Exported helpers are unit-tested.
+// first line must start with "<version>: " over a blank line and a body — the
+// GitHub release's title and notes. In order: bump package.json, commit, tag, run
+// install:local — its typecheck and tests gate the switch — then push the branch
+// and the tag and release the version on GitHub. Nothing leaves the machine until
+// the release is tested and this host runs it. Exported helpers are unit-tested.
 
 import { execFileSync } from "node:child_process"
 import { readFile, writeFile } from "node:fs/promises"
@@ -14,11 +15,13 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { configDir, findConfig } from "./install.mjs"
+import { publishRelease } from "./publish.mjs"
 
 const USAGE = `Usage: node scripts/ship.mjs <version> --notes-file <path>
 
 Cuts <version> from a clean, committed checkout: bumps package.json, commits and
-tags it with the notes file, runs install:local, then pushes the branch and tag.`
+tags it with the notes file, runs install:local, then pushes the branch and tag
+and releases the version on GitHub.`
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/
 
@@ -56,9 +59,13 @@ export async function ship({ version, notesFile, cwd = process.cwd(), env = proc
   const git = (...args) => call("git", args)
   const message = resolve(cwd, notesFile)
   const notes = await readFile(message, "utf8")
-  const summary = notes.split("\n")[0].trimEnd()
-  if (!summary.startsWith(`${version}: `) || !summary.slice(version.length + 2).trim()) {
-    throw new Error(`the notes file's first line must start with "${version}: " and say what the version brings; it reads "${summary}"`)
+  const [summary, blank, ...body] = notes.split("\n")
+  const first = summary.trimEnd()
+  if (!first.startsWith(`${version}: `) || !first.slice(version.length + 2).trim()) {
+    throw new Error(`the notes file's first line must start with "${version}: " and say what the version brings; it reads "${first}"`)
+  }
+  if (blank?.trim() || !body.join("\n").trim()) {
+    throw new Error(`the notes file needs a blank line then a body under its first line — the commit's subject and the GitHub release's notes; it reads "${first} / ${(blank ?? "").trim()}"`)
   }
   const tree = git("status", "--porcelain")
   if (tree.trim()) throw new Error(`the working tree has uncommitted changes; commit them first:\n${tree.trimEnd()}`)
@@ -97,7 +104,13 @@ export async function ship({ version, notesFile, cwd = process.cwd(), env = proc
   } catch (error) {
     throw new Error(`${version} is committed, tagged and running here but not pushed: ${reason(error)}. Run ${push}.`, { cause: error })
   }
-  return { branch, tag }
+  let url
+  try {
+    url = await publishRelease({ commit: "HEAD", latest: true }, (command, args) => call(command, args).trim())
+  } catch (error) {
+    throw new Error(`${version} is committed, tagged, running here and pushed but not released on GitHub: ${reason(error)}. Run npm run release:gh.`, { cause: error })
+  }
+  return { branch, tag, url }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -105,8 +118,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const options = parseArgs(process.argv.slice(2))
     if (options.help) console.log(USAGE)
     else {
-      const { branch, tag } = await ship(options)
-      console.log(`Shipped ${tag} on ${branch}; this host runs it.`)
+      const { branch, tag, url } = await ship(options)
+      console.log(`Shipped ${tag} on ${branch}; this host runs it.\nReleased on GitHub: ${url}`)
     }
   } catch (error) {
     console.error(`ship: ${error.message}`)

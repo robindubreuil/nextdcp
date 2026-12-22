@@ -1671,10 +1671,12 @@ a service restart. Rollback is by reference: an install keeps the two newest
 install backups and the releases they name, and prunes the rest by that rule —
 never by count or age alone, since a run must not remove the target it has just
 printed. `ship` chains the cut —
-bump, commit, annotated tag — with `install:local` and the push, so a release
-is on the host before it is published and no step waits on being remembered.
-`release:gh` publishes a
-version commit on GitHub: it refuses an existing release or a misplaced tag,
+bump, commit, annotated tag — with `install:local`, the push and the GitHub
+release, so a release is on the host before it is published and no step waits
+on being remembered; the notes file's first line, blank line and body are the
+commit's subject and body, so the release's title and notes come from the
+commit. `release:gh` is that last step by hand:
+it refuses an existing release or a misplaced tag,
 pushes a missing lightweight tag first, and takes the title and notes from the
 commit unless overridden. A GitHub install follows those tags:
 `opencode plugin add 'github:robindubreuil/nextdcp#semver:>=0.27.0'` stores the

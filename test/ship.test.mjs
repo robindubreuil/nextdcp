@@ -28,7 +28,7 @@ async function fixture(t) {
   const remote = join(root, "remote.git")
   execFileSync("git", ["init", "--quiet", "--bare", remote], { stdio: "ignore" })
   git("remote", "add", "origin", remote)
-  const state = { fail: "" }
+  const state = { fail: "", title: "", notes: "" }
   const log = []
   const run = (command, args) => {
     const line = [command, ...args].join(" ")
@@ -38,6 +38,12 @@ async function fixture(t) {
       const { version } = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"))
       return installConfig(config, `file:///x/opencode/nextdcp/releases/${version}-bbbb`)
     }
+    if (command === "gh") {
+      if (args[1] === "list") return "[]"
+      state.title = args[args.indexOf("--title") + 1]
+      state.notes = readFileSync(args[args.indexOf("--notes-file") + 1], "utf8")
+      return `https://github.com/ship/test/releases/tag/${args[2]}`
+    }
     return git(...args)
   }
   const notes = join(root, "notes.md")
@@ -45,27 +51,30 @@ async function fixture(t) {
     cut: (version) => ship({ version, notesFile: notes, cwd, env: { XDG_CONFIG_HOME: join(root, "config") }, run }) }
 }
 
-const order = (log) => ["git commit", "git tag -a", "npm run install:local", "git push"].map((step) => log.findIndex((line) => line.startsWith(step)))
+const order = (log) => ["git commit", "git tag -a", "npm run install:local", "git push origin master", "gh release create"].map((step) => log.findIndex((line) => line.startsWith(step)))
 
-test("ship bumps, commits, tags, installs and only then pushes", async (t) => {
+test("ship bumps, commits, tags, installs and only then pushes and releases", async (t) => {
   const f = await fixture(t)
   await writeFile(f.notes, NOTES)
-  assert.deepEqual(await f.cut("0.2.0"), { branch: "master", tag: "v0.2.0" })
+  const url = "https://github.com/ship/test/releases/tag/v0.2.0"
+  assert.deepEqual(await f.cut("0.2.0"), { branch: "master", tag: "v0.2.0", url })
   assert.equal(JSON.parse(await readFile(join(f.cwd, "package.json"), "utf8")).version, "0.2.0")
   assert.equal(f.git("log", "-1", "--format=%B").trimEnd(), NOTES.trimEnd(), "the notes file is the commit message")
   assert.equal(f.git("tag", "-l", "--format=%(contents)", "v0.2.0").trimEnd(), NOTES.trimEnd(), "and the annotated tag's")
   assert.equal(f.git("status", "--porcelain"), "")
   assert.match(await readFile(f.config, "utf8"), /releases\/0\.2\.0-bbbb/)
   const steps = order(f.log)
-  assert.ok(steps.every((index) => index >= 0) && steps[0] < steps[1] && steps[1] < steps[2] && steps[2] < steps[3], f.log.join("\n"))
-  assert.equal(f.log.at(-1), "git push origin master v0.2.0")
+  assert.ok(steps.every((index) => index >= 0) && steps.every((index, at) => at === 0 || index > steps[at - 1]), f.log.join("\n"))
+  assert.ok(f.log.at(-1).startsWith("gh release create v0.2.0") && f.log.at(-1).endsWith("--verify-tag --latest=true"), f.log.at(-1))
+  assert.equal(f.state.title, "0.2.0: census by build", "the release's title is the commit's subject")
+  assert.equal(f.state.notes, "# nextdcp 0.2.0\n\n## What's changed\n\nThe health read already split by build; the census did not, so an old\nbuild's note read as a current defect.\n", "and its notes the body under the version's heading")
   const published = (...args) => execFileSync("git", ["--git-dir", f.remote, ...args], { encoding: "utf8" }).trim()
   assert.equal(published("rev-parse", "master"), f.git("rev-parse", "HEAD").trim(), "the branch on origin is the version commit")
   assert.equal(published("rev-parse", "v0.2.0^{}"), f.git("rev-parse", "HEAD").trim(), "and so is the tag's target")
   assert.equal(published("cat-file", "-t", "v0.2.0"), "tag", "annotated, not lightweight")
 })
 
-test("ship refuses a wrong subject, a dirty tree, a detached HEAD, an existing tag and the current version before touching anything", async (t) => {
+test("ship refuses a wrong subject, a notes file without a blank line and a body, a dirty tree, a detached HEAD, an existing tag and the current version before touching anything", async (t) => {
   const f = await fixture(t), notes = f.notes, head = f.git("rev-parse", "HEAD")
   const notesAre = (text) => writeFile(notes, text)
   const refuse = (version, pattern) => assert.rejects(() => f.cut(version), pattern)
@@ -73,6 +82,10 @@ test("ship refuses a wrong subject, a dirty tree, a detached HEAD, an existing t
   await refuse("0.2.0", /must start with "0\.2\.0: "/)
   await notesAre("0.2.0: \n\nbody\n")
   await refuse("0.2.0", /say what the version brings/)
+  await notesAre("0.2.0: census by build\nThe notes begin at once.\n")
+  await refuse("0.2.0", /blank line then a body.*it reads "0\.2\.0: census by build \/ The notes begin at once\."/)
+  await notesAre("0.2.0: census by build\n\n \n")
+  await refuse("0.2.0", /blank line then a body/)
   await notesAre(NOTES)
   await writeFile(join(f.cwd, "scratch.txt"), "uncommitted\n")
   await refuse("0.2.0", /uncommitted changes; commit them first:\n\?\? scratch\.txt/)
@@ -83,7 +96,7 @@ test("ship refuses a wrong subject, a dirty tree, a detached HEAD, an existing t
   f.git("tag", "v0.2.0")
   await refuse("0.2.0", /tag v0\.2\.0 already exists/)
   f.git("tag", "-d", "v0.2.0")
-  await notesAre("0.1.0: again\n")
+  await notesAre("0.1.0: again\n\nbody\n")
   await refuse("0.1.0", /already is 0\.1\.0/)
   assert.equal(f.git("rev-parse", "HEAD"), head)
   assert.equal(f.git("status", "--porcelain"), "")
@@ -105,6 +118,16 @@ test("a failed push keeps the host on the release and names the push", async (t)
   await writeFile(f.notes, NOTES)
   f.state.fail = "git push"
   await assert.rejects(() => f.cut("0.2.0"), /committed, tagged and running here but not pushed: its output is above\. Run git push origin master v0\.2\.0\./)
+  assert.match(await readFile(f.config, "utf8"), /releases\/0\.2\.0-bbbb/)
+})
+
+test("a failed GitHub release keeps the version pushed and names the release by hand", async (t) => {
+  const f = await fixture(t)
+  await writeFile(f.notes, NOTES)
+  f.state.fail = "gh release create"
+  await assert.rejects(() => f.cut("0.2.0"), /committed, tagged, running here and pushed but not released on GitHub: its output is above\. Run npm run release:gh\./)
+  const published = (...args) => execFileSync("git", ["--git-dir", f.remote, ...args], { encoding: "utf8" }).trim()
+  assert.equal(published("rev-parse", "v0.2.0^{}"), f.git("rev-parse", "HEAD").trim(), "the tag is on origin, where a GitHub install reads the version")
   assert.match(await readFile(f.config, "utf8"), /releases\/0\.2\.0-bbbb/)
 })
 
