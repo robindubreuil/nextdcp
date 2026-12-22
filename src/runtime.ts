@@ -3,7 +3,7 @@ import type { SessionCompaction, SessionContext, SessionIdle, SessionPrompt } fr
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
-import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
+import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RECALL_INPUT, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts"
 import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
@@ -29,11 +29,6 @@ type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>
 type Store = ReturnType<typeof createStore>
 type RecallInput = { readonly id?: string; readonly query?: string; readonly episode?: string; readonly layer?: Layer; readonly page?: number }
 const EPISODE_LABEL = /^E[1-9]\d*$/
-/** What recall takes. Open, like the checkpoint's: the host deletes an unlisted key of a closed
- *  object without a word, so a stray key is checked at execution and refused by name. */
-const RECALL_INPUT = {
-  type: "object", properties: { id: { type: "string" }, query: { type: "string" }, episode: { type: "string", pattern: "^E[1-9][0-9]*$", description: "One exact episode label, e.g. E57: with a query, the scope searched; with neither id nor query, the episode read." }, layer: { type: "string", enum: [...LAYERS] }, page: { type: "integer", minimum: 1 } },
-} as const
 /** When a render was taken: under which of the session's write journals (the store drops
  *  one with its session) and at what absolute write position. */
 type Rendered = { readonly journal: WriteJournal; readonly at: number }
@@ -1537,7 +1532,7 @@ export function createController(context: Plugin.Context) {
       // Callers say an episode's search as {id: E57, query} and its read as {episode: E57}; both are
       // taken as meant. Only a query is scoped: beside a read, `episode` narrows nothing.
       const idLabel = EPISODE_LABEL.test(id) ? id : undefined
-      if (query && id && !idLabel) return "Provide either id or query, not both — to search inside an episode, pass its label as episode with the query."
+      if (query && id && !idLabel) return "Provide either id or query, not both — to search inside an episode, pass its label as episode with the query; a search returns hits with their own addresses, so a page range in the id would narrow nothing."
       if (query && label && idLabel && label !== idLabel) return `id names ${idLabel} and episode ${label}: search one episode at a time.`
       const read = query ? "" : id || label || ""
       if (!read && !query) return "Provide either id or query."
@@ -1608,7 +1603,7 @@ export function createController(context: Plugin.Context) {
         }
         if (target.objective !== undefined) {
           const era = eraAt(entries, target.objective)
-          if (!era) return `No episode "${target.objective}" in the archive; recall the catalog for current labels.`
+          if (!era) return `No episode "${target.objective.slice(0, 120)}" in the archive; recall the catalog for current labels.`
           return recallPage(`catalog objective ${target.objective}`, formatObjective(era), target.page ?? page)
         }
         // Listings page like search hits: one page per call unless a range asks for more (five at most), never a whole dump.

@@ -911,7 +911,9 @@ the state alone — and 1,240 with 0.45.1, the cap unchanged: eight for *since
 the last cut*, since a cut that lands mid-round ends the base — and 1,240 with
 0.46.0, the cap itself: the spill is not said in the description, since the
 author need do nothing about it up front — the result sentence and the state's
-pointer say it — and an advertised spill invites long items.
+pointer say it — and an advertised spill invites long items. With 0.53.0 the
+measure takes in the recall input schema, always-on like the rest: 1,415, the
+cap 1,420.
 Every policy sentence that can wait
 lives where it costs
 nothing until used (the compactor prompt, the digest, the validator's messages,
@@ -1285,7 +1287,9 @@ catalog E7
 Rendered opaque IDs are full, never a fixed-length prefix that might collide.
 An exact input ID wins; a unique prefix resolves; ambiguity lists distinct full
 candidates. A page is a positive safe integer — alone in the structured `page`
-field, whose refusal names the address as where a range goes — a range's first
+field, whose description points a range at the address and whose refusal names
+it as where a range goes; of a search, the page of its hits, so an id beside a
+query is refused with why a range there could scope nothing — a range's first
 page comes first
 (`page 5-3` is refused by name, and a range is never refused for its width — the
 fetch cuts it), and unreasonable catalog ID ranges are rejected before

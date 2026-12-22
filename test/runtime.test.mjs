@@ -339,7 +339,8 @@ test("episode-scoped queries include only that episode's dialogue, notes, call a
   assert.match(await h.controller.recall("s", { id: "E2", query: "SECOND_SCOPE_ONLY" }), /recall id=E2 page 1/, "the search is scoped to the label under id")
   assert.match(await h.controller.recall("s", { id: "E2", query: "SECOND_SCOPE_ONLY", episode: "E2" }), /recall id=E2 page 1/, "the same label under id and episode is one scope")
   assert.match(await h.controller.recall("s", { id: "call-first", episode: "E1" }), /^recall id=call-first /, "episode beside another kind of read narrows nothing")
-  assert.match(await h.controller.recall("s", { id: "call-first", query: "first" }), /^Provide either id or query, not both — to search inside an episode, pass its label as episode with the query\.$/)
+  assert.match(await h.controller.recall("s", { id: "call-first", query: "first" }), /^Provide either id or query, not both — to search inside an episode, pass its label as episode with the query; a search returns hits with their own addresses, so a page range in the id would narrow nothing\.$/)
+  assert.match(await h.controller.recall("s", { id: "E1 layer tools page 2-6", query: "first" }), /page range in the id would narrow nothing/, "a range written beside a query is refused with why it cannot scope a search")
   assert.match(await h.controller.recall("s", { id: "E1", episode: "E2", query: "SECOND_SCOPE_ONLY" }), /^id names E1 and episode E2: search one episode at a time\.$/)
   assert.equal(await h.controller.recall("s", {}), "Provide either id or query.")
   // The schema is open: closed, the host would delete a misspelled key without a word.

@@ -1,4 +1,5 @@
 import type { Rule } from "./working.ts"
+import { LAYERS } from "./recall.ts"
 
 export const WORKING_PROMPT = `Write the smallest reliable CURRENT continuation state, not a recap. JSON only; no tools. Use the current checkpoint plus ALL new conversation, including the final assistant reply. Data.previous supplies the prior state only when it is not already in the session context.
 
@@ -23,6 +24,11 @@ id: E57 (episode), call_… (tool call), msg_… (row/injected content), P12 (gr
 query: keywords, quoted phrases or exact identifiers in the conversation's language; returns focused passages and runnable addresses. Unscoped full also searches project graduated notes.
 episode: "E57" scopes a query; alone, reads that episode.
 layer: conversation (default: dialogue and tool tags), tools (complete tool/shell/injected evidence), full (all), thinking (past model reasoning alone, ranked by each step's settled tail). page is 1-based; a fetch returns the whole original up to 30000 characters and how to continue; a longer episode answers with its archive note and a page map.`
+/** What recall takes. Open, like the checkpoint's: the host deletes an unlisted key of a closed
+ *  object without a word, so a stray key is checked at execution and refused by name. */
+export const RECALL_INPUT = {
+  type: "object", properties: { id: { type: "string" }, query: { type: "string" }, episode: { type: "string", pattern: "^E[1-9][0-9]*$", description: "One exact episode label, e.g. E57: with a query, the scope searched; with neither id nor query, the episode read." }, layer: { type: "string", enum: [...LAYERS] }, page: { type: "integer", minimum: 1, description: 'One page of a read or of a search\'s hits; a range goes in the address, as id "E57 layer tools page 2-6".' } },
+} as const
 
 /** One evaluation step before the actual cut. Automatic overdue safeguards meter
  *  total retained conversation; explicit growth budgets retain their own label.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, WORKING_PROMPT, budgetGateNotice, checkpointReminder, workingPrompt } from "../src/prompts.ts"
+import { CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RECALL_INPUT, WORKING_PROMPT, budgetGateNotice, checkpointReminder, workingPrompt } from "../src/prompts.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
 import { tokens } from "../src/tokens.ts"
 
@@ -42,9 +42,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // rules field is named for what it takes, addRules, with its lead sentence; 32 more, 1,262 measured; the cap moves to 1,270.
   // 0.53.0: a longer episode answers with its archive note and a page map, not its head — 15 more, 1,277
   // measured; the cap moves to 1,280. A page range, `page 2-6`, is taught in the one example the
-  // description already carries — 12 more, 1,289 measured; the cap moves to 1,290.
-  const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1290, `always-on instructions: ${total} tokens`)
+  // description already carries — 12 more, 1,289 measured; the cap moves to 1,290. The recall
+  // input schema is always-on like the rest and joins the measure — 126 more, the page line that
+  // points a range at the address included; 1,415 measured; the cap moves to 1,420.
+  const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) + tokens(JSON.stringify(RECALL_INPUT))
+  assert.ok(total <= 1420, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000", "page map", "page 2-6"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -124,6 +126,11 @@ test("always-present tool instructions stay small without hiding recall addressi
     ...(schema.anyOf ?? []).flatMap((inner, at) => closed(inner, `${path}|${at}`)),
   ]
   assert.deepEqual(closed(CHECKPOINT_INPUT), [], "a stray key reaches the validator at every depth, which names it")
+  // 0.53.0: the structured page field says where a range goes, so a range beside a query is
+  // refused with why, not sent to be ignored; open like the checkpoint's, for the same reason.
+  assert.match(RECALL_INPUT.properties.page.description, /a range goes in the address, as id "E57 layer tools page 2-6"/)
+  assert.match(RECALL_INPUT.properties.page.description, /a read or of a search's hits/)
+  assert.deepEqual(closed(RECALL_INPUT), [], "a stray recall key reaches the validator, which names it")
 })
 
 test("the compactor is asked for continuation state and written conclusions, never a quota-filling recap", () => {
