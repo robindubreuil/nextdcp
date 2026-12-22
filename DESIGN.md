@@ -1380,13 +1380,13 @@ it rides live in the context instead.
 A default fetch returns up to 30,000 characters; larger originals disclose the
 remaining pages, each at most 6,000 characters. An episode longer than that is
 not answered with its head — the part a reader least needs, since its title
-and request sit in every catalog entry. It answers with an overview: its
+and request sit in every catalog entry. Since 0.53.0 it answers with an overview: its
 archive note (the catalog entry, cut at its first page), then a page map — one
 line per page naming each block that opens there, clipped, with its page range
 when it runs on, and the first line starting on a page inside a longer block,
 or what the page holds when none does — to pick a page or a narrower query
-from before spending calls on raw pages. An explicit page fetches one page, and a
-range (`page 3-7`) fetches its pages in one call — up to five, the cap of an
+from before spending calls on raw pages. An explicit page fetches one page, and,
+since 0.53.0, a range (`page 3-7`) fetches its pages in one call — up to five, the cap of an
 unpaged read, and never past the last page; the label names the pages it
 returned and says so only when the cap, not the last page, ended it. Catalog
 listings page the same way. The default catalog is a
