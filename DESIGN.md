@@ -1263,7 +1263,8 @@ The standing protocol lives in the `recall` tool description; there is no
 per-turn observer/retriever, embedding service, topic graph, or system-prefix
 rewrite. Apart from the optional gate notice, live history is left unchanged.
 
-Provide exactly one of `query` or `id`. Addresses accept optional `layer` and
+Provide `query`, `id`, or an episode label under `episode`; exactly one of a
+read and a search. Addresses accept optional `layer` and
 `page` pairs; direct parameters fill only what the address omits. A page in an
 address is one page (`page 2`) or a range (`page 2-6`; any dash a model may
 type for it — the page map's en dash, an em dash, a minus — reads the same).
@@ -1288,12 +1289,16 @@ Rendered opaque IDs are full, never a fixed-length prefix that might collide.
 An exact input ID wins; a unique prefix resolves; ambiguity lists distinct full
 candidates. A page is a positive safe integer — alone in the structured `page`
 field, whose description points a range at the address and whose refusal names
-it as where a range goes; of a search, the page of its hits, so an id beside a
-query is refused with why a range there could scope nothing — a range's first
-page comes first
-(`page 5-3` is refused by name, and a range is never refused for its width — the
-fetch cuts it), and unreasonable catalog ID ranges are rejected before
-allocating a missing-ID list.
+it as where a range goes; of a search, the page of its hits. The two shapes
+callers reach for are taken as meant: an episode label under `id` beside a
+`query` is that episode's search, and an `episode` with neither `id` nor
+`query` is that episode's read, `layer` and `page` applying — 117 archived
+refusals were answers about the input's shape, not the evidence. Still refused,
+each saying what to do: a call or row id beside a query, and `id` and
+`episode` naming different episodes beside a query. A range's first page comes
+first (`page 5-3` is refused by name, and a range is never refused for its
+width — the fetch cuts it), and unreasonable catalog ID ranges are rejected
+before allocating a missing-ID list.
 
 | Layer | Fetch an episode | Search |
 |---|---|---|
