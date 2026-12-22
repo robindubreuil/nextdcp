@@ -66,11 +66,34 @@ export async function installConfig(config, uri, now = new Date()) {
 }
 
 /**
+ * What sits at a path the installer does not own, in words: the file or
+ * directory, or the link and every target of its chain, resolved — a link to
+ * a link names both — and whether the last target is missing.
+ */
+async function occupant(link) {
+  const targets = []
+  for (let at = link; targets.length <= 40;) {
+    const status = await lstat(at).catch((error) => { if (error.code !== "ENOENT") throw error; });
+    if (status !== undefined && status.isSymbolicLink()) {
+      at = resolve(dirname(at), await readlink(at));
+      targets.push(at);
+      continue;
+    }
+    const last = targets.at(-1), hops = targets.length > 1 ? ` through ${targets.slice(0, -1).join(", ")}` : "";
+    if (!targets.length) return status.isDirectory() ? "a directory" : "a file";
+    if (status === undefined) return `a dangling link${hops} to ${last}`;
+    return `a link${hops} to ${status.isDirectory() ? "the directory " : ""}${last}`;
+  }
+  return "a link in a loop";
+}
+
+/**
  * Keep the ocq launcher in the user's bin directory in step with the release
  * being installed: symlink it when the release ships a CLI, remove the link
  * when a rollback target predates it. Only symlinks that resolve inside the
  * releases directory are ever touched — anything else at the path (a regular
- * file, a foreign or dangling link) is left strictly alone and said so.
+ * file, a foreign or dangling link) is left strictly alone and said so, by
+ * what it is (`what`).
  * Returns the action taken — `linked`, `removed` or `kept` — or null when
  * there is nothing to do (Windows, non-file URIs, no link to remove).
  */
@@ -92,7 +115,7 @@ export async function linkBin(uri, env = process.env, platform = process.platfor
     return null;
   }
   if (status === null) await mkdir(dirname(link), { recursive: true });
-  else if (!managed) return { action: "kept", path: link };
+  else if (!managed) return { action: "kept", path: link, what: await occupant(link) };
   else await rm(link);
   await symlink(launcher, link);
   return { action: "linked", path: link };
@@ -113,7 +136,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const linked = await linkBin(uri, process.env);
     if (linked) {
       console.log(linked.action === "linked" ? `ocq CLI: ${linked.path}`
-        : linked.action === "kept" ? `ocq CLI: not linked — ${linked.path} is not this install's own and was left alone; remove it and install again to link this release's`
+        : linked.action === "kept" ? `ocq CLI: not linked — ${linked.path} is ${linked.what} and was left alone; remove it and install again to link this release's`
         : "ocq CLI: link removed (this release has no CLI)");
       if (linked.action === "linked" && !(process.env.PATH ?? "").split(delimiter).includes(dirname(linked.path))) {
         console.log(`note: ${dirname(linked.path)} is not on PATH yet`);

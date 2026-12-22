@@ -32,8 +32,8 @@ not run nextdcp alongside another context-management plugin (such as
 `ocq` command-line inspector; `install:local` symlinks it into
 `$XDG_BIN_HOME` (or `~/.local/bin`) and removes the link again when rolling
 back to a release without it. It never touches an `ocq` that is not its own
-symlink, and names the path when it finds one — a link into a checkout, say,
-is left pointing there. **Do not point a live installation at a development checkout**: the
+symlink, and says what sits there when it finds one — a link into a checkout,
+say, is left pointing there, and the line names that checkout. **Do not point a live installation at a development checkout**: the
 host loads these sources directly, so an edit goes live at the next reload.
 Release, deliberately change the configured package, and verify it in the
 target session. The release script never overwrites an existing release or
