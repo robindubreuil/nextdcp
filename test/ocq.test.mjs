@@ -37,7 +37,7 @@ const READ_B1 = tool("call_r3", "read", { status: "completed", input: { path: "b
 const EDIT_B1 = tool("call_e1", "edit", { status: "completed", input: { path: "b.ts", oldString: "x", newString: "y" }, metadata: {}, content: [] })
 const READ_B2 = tool("call_r4", "read", { status: "completed", input: { path: "c.ts" }, metadata: {}, content: [{ type: "text", text: "c body" }] })
 /** A staged checkpoint call's result, as the runtime writes it. */
-const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
+const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
 
 // Two sessions share an id prefix (ses_alpha0…) so ambiguity is reachable; one
 // session has no messages; token and cost orders intentionally disagree.

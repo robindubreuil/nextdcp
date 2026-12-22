@@ -14,6 +14,7 @@ import { durableTokens, latestProviderUsage, requestTokens, retainedTokens, usag
 import { THERMOSTAT_VERSION } from "../src/thermostat.ts"
 import { memoryRpc } from "../src/memory-rpc.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
+import { LANGUAGE_FAILURE } from "../src/working.ts"
 import { createController, install } from "../src/runtime.ts"
 import { BUILD, carriedNote } from "../src/memory.ts"
 import { createProjectStore, createStore, dropWriteJournal, rowCalls } from "../src/store.ts"
@@ -2419,7 +2420,7 @@ test("a rule quoted from the kept tail is provable while the tail rides beside t
     "a staged cut records the sources riding beside its summary: its window stays provable")
   h.state.rows = [completed("c1", first)]
   const { output } = await publishCheckpoint(h, edit({ constraints: ["keep code review short"] }))
-  assert.match(output, /edit staged — Merged state: 0 state, 1 next, 1 constraints \(admitted: "Please keep the code review short\."\), ~\d+ tokens\./,
+  assert.match(output, /edit staged — Merged state: 0 state, 1 next, 1 kept rules \(admitted: "Please keep the code review short\."\), ~\d+ tokens\./,
     "the tail's message still proves its rule")
   const second = await compactRows(h, [...h.state.rows, running("c2")])
   assert.equal(second.metadata.nextdcp.author, "main", "the staged edit is reused at the cut")
@@ -3346,7 +3347,7 @@ test("a large merged state under the ceiling commits unchanged without regenerat
   // 200 emoji beside 420 × 16 characters render to ~1.7k estimated tokens: past three quarters of the 2k ceiling, under it.
   const input = { archive: "Title: Large edit\nConclusions stay short.", working: { ...h.state.handoff.working, state: [`${"😀".repeat(200)}${"verified state ".repeat(420)}END`] } }
   const { output } = await publishCheckpoint(h, input)
-  assert.match(output, new RegExp(`Prepared:.*edit staged — Merged state: 1 state, 1 next, 0 constraints, ~1\\d{3} tokens, ~\\d+ under the 2000 ceiling\\. Continue with`), "in the zone the result names the distance, as a fact")
+  assert.match(output, new RegExp(`Prepared:.*edit staged — Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~1\\d{3} tokens, ~\\d+ under the 2000 ceiling\\. Continue with`), "in the zone the result names the distance, as a fact")
   assert.doesNotMatch(output, /target/, "a result states a size; what to shed is said where the next edit's author reads it")
   const result = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(result.metadata.nextdcp.author, "main")
@@ -3434,14 +3435,14 @@ test("malformed edits are refused before admission, and a first seed needs the o
   other.state.rows = [user("u1", "work")]
   const loose = { ...edit(other.state.handoff.working), retire: [{ constraint: "Never standing.", quote: "some user words" }, { constraint: "Also never standing.", quote: "some user words" }] }
   assert.match((await publishCheckpoint(other, loose)).output,
-    /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: retirement "Never standing\." \(not a current standing rule\); retirement "Also never standing\." \(not a current standing rule\)\./)
+    /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Dropped from the edit: retirement "Never standing\." \(not a current standing rule\); retirement "Also never standing\." \(not a current standing rule\)\./)
 })
 
 test("a first seed may carry only the objective; an untitled note is named and an unknown reference dropped; a note-less edit is refused by name", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
   const seeded = await publishCheckpoint(h, { archive: "Missing title", working: { objective: "Continue current work", references: [{ id: "E999", why: "not available" }] } })
-  assert.match(seeded.output, /Prepared:.*edit staged — Merged state: 0 state, 0 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: reference "E999" \(not an archived episode id\)\./, "only the unknown reference is dropped, and it is named")
+  assert.match(seeded.output, /Prepared:.*edit staged — Merged state: 0 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Dropped from the edit: reference "E999" \(not an archived episode id\)\./, "only the unknown reference is dropped, and it is named")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(cut.metadata.nextdcp.author, "main")
   const saved = await h.store.getCheckpoint("c1")
@@ -3451,14 +3452,147 @@ test("a first seed may carry only the objective; an untitled note is named and a
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c1", cut)]
   const noteless = await publishCheckpoint(h, { working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "second", id: "second-cut" })
-  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send \{\} for compactor generation\. Nothing of this edit was kept: send it whole again\.$/)
+  assert.match(noteless.output, /^Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; your working is kept for this round: send \{"archive":"…"\} alone; \{\} asks the compactor to generate instead\.$/)
   const resent = await publishCheckpoint(h, { archive: "Title: Release verified\nTests pass; the tag is not pushed yet.", working: { next: ["Verify the release"] } }, true, { ...toolContext, messageID: "third", id: "third-cut" })
-  assert.match(resent.output, /^Prepared:.*Validated working-state edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/, "the re-send stages over nothing: the refusal left no earlier staging")
+  assert.match(resent.output, /^Prepared:.*Validated working-state edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/, "the re-send stages over nothing: the refusal left no earlier staging")
   await compactRows(h, [...h.state.rows, running("c2")])
   const next = await h.store.getCheckpoint("c2")
   assert.equal(next.episode.summary, "Title: Release verified\nTests pass; the tag is not pushed yet.", "the cut carries the re-sent conclusions")
   assert.equal(next.author, "main")
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0)
+})
+
+/** A round over a committed state, for the calls a kept working run through: the kept sentence's
+ *  repair — the archive alone — needs a state to carry the objective from. Each call gets its own publication. */
+const asideHarness = async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [completed("c0", await compactRows(h, [user("u1", "seed work"), running("c0")])), user("u2", "work")]
+  return h
+}
+const NOTE = "Title: Design settled\nThe reviews settled the design, so the faster path was ruled out; the release date is still unsure."
+const NEEDS_CONCLUSIONS = "an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure"
+const KEPT = (fields = "working is") => new RegExp(`^Not admitted: ${NEEDS_CONCLUSIONS}; your ${fields} kept for this round: send \\{"archive":"…"\\} alone; \\{\\} asks the compactor to generate instead\\.$`)
+const STAGED_OVER = "Prepared: the compact state is staged at this step boundary."
+const VALIDATED = "Validated working-state edit staged — "
+const COMPOSED = `${STAGED_OVER} Composed with the working kept from the earlier call of this round. ${VALIDATED}`
+const CONTINUE = " Continue with your next tool call: the cut lands there and newer work stays live."
+const UNCOMMITTED = " Not yet committed; archived evidence becomes recallable after the cut."
+const GONE = (reason) => ` Nothing carries from the working kept at the refused call earlier: ${reason}; send the working again with your next edit.`
+
+test("a working kept at an archive-less refusal composes into the round's next archive-only call, and the cut carries it", async () => {
+  for (const [input, opening] of [
+    [{ archive: NOTE }, COMPOSED],
+    // A blank working is no working of the call's own.
+    [{ archive: NOTE, working: {} }, COMPOSED],
+  ]) {
+    const h = await asideHarness(), working = { lanes: [{ lane: "Design", status: "done", evidence: "reviews settled" }], state: ["Fact: the cut carries the kept edit."] }
+    assert.match((await publishCheckpoint(h, { working })).output, KEPT(), JSON.stringify(input))
+    const { output } = await publishCheckpoint(h, input, true, callAt(2))
+    assert.match(output, new RegExp(`^${opening}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.[^!]*? Lanes: 1 \\(1 done\\)\\.`), JSON.stringify(input))
+    assert.doesNotMatch(output, /The earlier staged edit stands|Re-staged/, "a kept working lends no archive, so nothing was staged before this call")
+    const cut = await compactRows(h, [...h.state.rows, running("c1")])
+    await h.controller.onCompactionFinished("s")
+    const saved = await h.store.getCheckpoint("c1")
+    assert.equal(saved.author, "main")
+    assert.deepEqual(saved.working.state, working.state, "the cut carries the working the refused call sent")
+    assert.deepEqual(saved.working.lanes, working.lanes, "a done lane keeps its evidence")
+  }
+})
+
+test("the kept working is kept again by a composed call refused for a title-only archive, and composes into the next", async () => {
+  const h = await asideHarness()
+  await publishCheckpoint(h, { working: { next: ["Verify the release"] } })
+  assert.match((await publishCheckpoint(h, { archive: "Title: x" }, true, callAt(2))).output, KEPT())
+  assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
+    new RegExp(`^${COMPOSED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`))
+})
+
+test("a call that sends its own working, or {} over nothing staged, drops the kept working without a word; no later call composes it", async () => {
+  for (const [input, answer] of [
+    [{ archive: NOTE, working: { next: ["Verify the release"] } }, `${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`],
+    [{}, "The compactor will generate the working state at the staged boundary\\."],
+  ]) {
+    const h = await asideHarness()
+    await publishCheckpoint(h, { working: { state: ["Fact: the kept edit."] } })
+    const { output } = await publishCheckpoint(h, input, true, callAt(2))
+    assert.match(output, new RegExp(`^${STAGED_OVER} ${answer}`), JSON.stringify(input))
+    const later = await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))
+    assert.match(later.output, new RegExp(`^${STAGED_OVER} Re-staged over the earlier call of this round: this call's boundary and edit replace it\\. ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`),
+      "the kept state's next step carries into the later call, as any omission does")
+    for (const text of [output, later.output]) assert.doesNotMatch(text, /Composed with|kept from the refused call|kept from the earlier call/, JSON.stringify(input))
+  }
+})
+
+test("a kept retire composes the same way; a call's own retire replaces the kept one, composing only when a working was kept", async () => {
+  const never = (rule) => ({ constraint: rule, quote: "some user words" })
+  const one = never("Never standing."), two = never("Also never standing.")
+  const dropNote = (rules) => ` Dropped from the edit: ${rules.map((rule) => `retirement "${rule.constraint}" \\(not a current standing rule\\)`).join("; ")}\\.`
+  const h = await asideHarness()
+  assert.match((await publishCheckpoint(h, { retire: [one] })).output, KEPT("retire is"))
+  assert.match((await publishCheckpoint(h, { retire: [one], working: { state: ["Fact: the kept edit."] } }, true, callAt(2))).output, KEPT("working and retire are"), "the later call replaces the kept set whole")
+  assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
+    new RegExp(`^${COMPOSED}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([one])}`))
+  const own = await asideHarness()
+  await publishCheckpoint(own, { working: { state: ["Fact: the kept edit."] }, retire: [one] })
+  assert.match((await publishCheckpoint(own, { archive: NOTE, retire: [two] }, true, callAt(2))).output,
+    new RegExp(`^${COMPOSED}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([two])}`), "the working kept composes; the retire is the call's own")
+  const silent = await asideHarness()
+  await publishCheckpoint(silent, { retire: [one] })
+  assert.match((await publishCheckpoint(silent, { archive: NOTE, retire: [two] }, true, callAt(2))).output,
+    new RegExp(`^${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([two])}`), "nothing of the kept set survives an own retire: composed nothing, said nothing")
+})
+
+test("a composed edit refused on its content says the kept working went with it, and nothing composes after", async () => {
+  const h = await asideHarness()
+  await publishCheckpoint(h, { working: { objective: "调查并修复对话层污染问题" } })
+  const refused = await publishCheckpoint(h, { archive: NOTE }, true, callAt(2))
+  assert.equal(refused.output,
+    `Not admitted: ${LANGUAGE_FAILURE} (not in English: objective). Nothing of this edit was kept: send it whole again. The working kept from the earlier call went with this edit: send it again with the archive.`)
+  assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
+    new RegExp(`^${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`), "the kept working went with the refused call: the next stages over nothing")
+})
+
+test("a kept working outlived by its round, or by a cut, is named where a call would have composed it — on both returns", async () => {
+  for (const [outlived, reason, input, said] of [
+    [async (h) => { await h.controller.onRoundEnded("s"); h.state.info = { model, time: { busy: 2 } } }, "its round ended", { archive: NOTE },
+      `${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${CONTINUE}`],
+    [async (h) => { const cut = await compactRows(h, [...h.state.rows, running("c1")]); await h.controller.onCompactionFinished("s"); h.state.rows = [completed("c1", cut)] },
+      "another checkpoint stands since a cut landed", { archive: "Title: x" },
+      `Not admitted: ${NEEDS_CONCLUSIONS}; re-send with archive, or send \\{\\} for compactor generation\\. Nothing of this edit was kept: send it whole again\\.`],
+  ]) {
+    const h = await asideHarness()
+    await publishCheckpoint(h, { working: { next: ["Verify the release"] } })
+    await outlived(h)
+    const { output } = await publishCheckpoint(h, input, true, callAt(2))
+    // Said where `dead` tells of a base: after the tail, before the closing sentence.
+    assert.match(output, new RegExp(`^${said}${GONE(reason)}${input.archive === NOTE ? UNCOMMITTED : ""}$`), reason)
+    assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
+      new RegExp(`^${STAGED_OVER} (?:Re-staged over the earlier call of this round: this call's boundary and edit replace it\\. )?${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`),
+      "named once: the outlived set is dropped, and the working was never staged")
+  }
+})
+
+test("a refusal for want of conclusions alone keeps nothing blank: the repair names the two ways on", async () => {
+  for (const input of [{ archive: "Title: x" }, { archive: "Title: x", working: {} }]) {
+    const h = await asideHarness()
+    assert.equal((await publishCheckpoint(h, input)).output,
+      `Not admitted: ${NEEDS_CONCLUSIONS}; re-send with archive, or send {} for compactor generation. Nothing of this edit was kept: send it whole again.`, JSON.stringify(input))
+  }
+})
+
+test("the digest names the rules an edit admitted, or that it sent none; rules sent and dropped say neither", async () => {
+  const rule = "Use go modules for every service."
+  for (const [working, rules] of [
+    [undefined, "0 kept rules (none new)"],
+    [{}, "0 kept rules (none new)"],
+    [{ constraints: [{ rule: "Make sure", quote: "not the user's words" }] }, "0 kept rules"],
+    [{ addRules: [{ rule, quote: rule }] }, `1 kept rules (admitted: "${rule}")`],
+  ]) {
+    const h = await asideHarness()
+    h.state.rows[1] = user("u1", rule)
+    const { output } = await publishCheckpoint(h, { archive: NOTE, ...(working ? { working } : {}) })
+    assert.match(output, new RegExp(`^${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, ${rules.replace(/[.()"]/g, "\\$&")}, ~\\d+ tokens\\.`), JSON.stringify(working))
+  }
 })
 
 test("direct edits preserve standing constraints and retire only quotes from the new user span", async () => {
@@ -3471,10 +3605,10 @@ test("direct edits preserve standing constraints and retire only quotes from the
   const input = { ...edit({ constraints: [] }), retire: [{ constraint: "Preserve the exact request.", quote }] }
   // A quote only an earlier cut archived proves no new withdrawal: the rule stands, and the dropped retirement is named.
   assert.match((await publishCheckpoint(h, input)).output,
-    /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 1 constraints, ~\d+ tokens\. Dropped from the edit: retirement "Preserve the exact request\." \(quote not found in a user message of this cut\)\./)
+    /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 1 kept rules \(none new\), ~\d+ tokens\. Dropped from the edit: retirement "Preserve the exact request\." \(quote not found in a user message of this cut\)\./)
   h.state.rows.push(user("new-user", quote))
   assert.match((await publishCheckpoint(h, input, true, { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" })).output,
-    /Re-staged over the earlier call.*edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/)
+    /Re-staged over the earlier call.*edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/)
   await compactRows(h, [...h.state.rows, running("c1")])
   const saved = await h.store.getCheckpoint("c1")
   assert.deepEqual(saved.working.constraints, [])
@@ -3494,7 +3628,7 @@ test("an authored note at twice the 150-word target is told its word count; noth
   assert.doesNotMatch((await publishCheckpoint(h, lean)).output, /Archive note:/, "one word under the line carries no count")
   const wide = { archive: `${title}\n${"word ".repeat(300).trim()}`, working: {} }
   const { output } = await publishCheckpoint(h, wide, true, { ...toolContext, messageID: "second", id: "second-cut" })
-  assert.match(output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 0 next, 0 constraints, ~\d+ tokens\. Archive note: 300 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step\. Continue with your next tool call/)
+  assert.match(output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Archive note: 300 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step\. Continue with your next tool call/)
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal((await h.store.getCheckpoint("c1")).episode.summary, wide.archive, "the note is kept whole — a count, never a cut")
   assert.equal(cut.metadata.nextdcp.author, "main")
@@ -4466,7 +4600,7 @@ test("an archived question answer authorizes a new protected constraint; a post-
   await direct.controller.onCompactionFinished("s")
   direct.state.rows = [reply, completed("c1", first), user("u2", "Continue the task.")]
   const kept = await publishCheckpoint(direct, edit({ constraints: [quote] }))
-  assert.match(kept.output, /edit staged — Merged state: 0 state, 1 next, 1 constraints \(admitted: "Always ask before publishing\."\), ~\d+ tokens\./)
+  assert.match(kept.output, /edit staged — Merged state: 0 state, 1 next, 1 kept rules \(admitted: "Always ask before publishing\."\), ~\d+ tokens\./)
   assert.equal((await compactRows(direct, [...direct.state.rows, running("c2")])).metadata.nextdcp.author, "main")
   assert.deepEqual((await direct.store.getCheckpoint("c2")).working.constraints, [stored(quote, "call_question")], "the cut keeps the rule where the edit pinned it")
 
@@ -4604,7 +4738,7 @@ test("a direct unsupported constraint is dropped from the edit and named, withou
   const h = harness()
   h.state.rows = [user("u1", "Review this plugin.")]
   const input = edit({ ...h.state.handoff.working, constraints: ["Only use immutable releases."] })
-  assert.match((await publishCheckpoint(h, input)).output, /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./)
+  assert.match((await publishCheckpoint(h, input)).output, /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 kept rules, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./)
   assert.equal(h.state.compact, 0)
   const result = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(result.metadata.nextdcp.author, "main", "the rest of the edit stages and commits")
@@ -4621,11 +4755,11 @@ test("a later checkpoint call of the same round re-stages over the earlier one: 
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c0", seed), user("u1", quote)]
   const first = { ...edit({ constraints: [] }), retire: [{ constraint, quote }] }
-  assert.match((await publishCheckpoint(h, first)).output, /Validated working-state edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/)
+  assert.match((await publishCheckpoint(h, first)).output, /Validated working-state edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/)
   assert.match(await h.controller.checkpointNow(first, toolContext), /^Already pending: a staged checkpoint is waiting for your next action\./, "a repeat of the same publication is a concurrent duplicate")
   const later = (step) => ({ ...toolContext, messageID: `assistant-${step}`, id: `checkpoint-${step}` })
   const second = await publishCheckpoint(h, { working: { next: ["Replace the plugin, then run its tests."] } }, true, later(2))
-  assert.match(second.output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/)
+  assert.match(second.output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/)
   const third = await publishCheckpoint(h, { working: { constraints: [constraint] } }, true, later(3))
   assert.match(third.output, /Re-staged over the earlier call.*Dropped from the edit: constraint "Do not disturb the active plugin\." \(retired in this handoff, so not kept\)\./, "a rule the earlier edit retired stays gone")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
@@ -4806,7 +4940,7 @@ test("an edit refused for its size stays the round's base: the refusal names the
     "the landing: the field's size, the overshoot and half of it again or 200 — whichever is larger — out, to tens")
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0, "a refusal generates nothing")
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
-  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~\d+ tokens\. Continue with/)
+  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/)
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(cut.metadata.nextdcp.author, "main", "the retry's publication owns the cut")
   const saved = await h.store.getCheckpoint("c1")
@@ -4835,13 +4969,13 @@ test("over a size-refused base the omissions carry — lanes, next, objective �
   h.state.rows = [user("u1", "Ship Issue 2.")]
   await publishCheckpoint(h, oversized({ lanes: [lane("Design", "active", { doneWhen: "reviews settle" })], next: ["Settle the reviews."] }))
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
-  assert.match(retry.output, /Built over the refused edit.*Merged state: 1 state, 1 next, 0 constraints, ~\d+ tokens\. Lanes: 1 \(1 active\)\./)
+  assert.match(retry.output, /Built over the refused edit.*Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Lanes: 1 \(1 active\)\./)
   assert.match((await compactRows(h, [...h.state.rows, running("c1")])).summary, /Objective: Ship Issue 2/, "the objective carries too")
   // Every list sent replaces its list: `next: []` empties what omitting `next` carries.
   const emptied = harness({ idle: false, budget: false })
   emptied.state.rows = [user("u1", "Ship Issue 2.")]
   await publishCheckpoint(emptied, oversized({ next: ["Settle the reviews."] }))
-  assert.match((await publishCheckpoint(emptied, shrunk({ next: [] }), true, callAt(2))).output, /Built over the refused edit.*Merged state: 1 state, 0 next, 0 constraints/)
+  assert.match((await publishCheckpoint(emptied, shrunk({ next: [] }), true, callAt(2))).output, /Built over the refused edit.*Merged state: 1 state, 0 next, 0 kept rules/)
 })
 
 test("a size-refused edit is a base of its round and checkpoint alone: a later round, a staged revert or another cut drops it, and the next edit is told", async () => {
@@ -4901,7 +5035,7 @@ test("a retry that sends its own archive borrows no note, and the result does no
   h.state.rows = [user("u1", "work")]
   await publishCheckpoint(h, oversized({ next: ["Settle the reviews."] }))
   const retry = await publishCheckpoint(h, { ...shrunk(), archive: "Title: Retry\nThe retry's own conclusions." }, true, callAt(2))
-  assert.match(retry.output, /^Prepared:.*Built over the refused edit of this round: the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 constraints/, "the note is the retry's; only the omitted fields carry")
+  assert.match(retry.output, /^Prepared:.*Built over the refused edit of this round: the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules/, "the note is the retry's; only the omitted fields carry")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal((await h.store.getCheckpoint("c1")).episode.summary, "Title: Retry\nThe retry's own conclusions.", "the cut keeps the retry's note")
 })
@@ -4942,14 +5076,14 @@ test("what a size-refused edit dropped is told by the first call built on it, un
   assert.doesNotMatch(first.output, /immutable/, "a size refusal returns no digest, so the drop went untold")
   assert.match((await publishCheckpoint(h, oversized(), true, callAt(2))).output, /^Not admitted: the merged state/)
   const third = await publishCheckpoint(h, shrunk(), true, callAt(3))
-  assert.match(third.output, /Built over the refused edit.*Merged state: 1 state, 0 next, 0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./,
+  assert.match(third.output, /Built over the refused edit.*Merged state: 1 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Dropped from the edit: constraint "Only use immutable releases\." \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./,
     "the second refusal stored the first edit's drop for the third call to tell")
   const settled = harness({ idle: false, budget: false })
   settled.state.rows = [user("u1", "work")]
   await publishCheckpoint(settled, oversized({ constraints: [rule] }))
   settled.state.rows.push(user("u2", rule))
   const proven = await publishCheckpoint(settled, shrunk({ constraints: [rule] }), true, callAt(2))
-  assert.match(proven.output, /Merged state: 1 state, 0 next, 1 constraints \(admitted: "Only use immutable releases\."\), ~\d+ tokens\. Continue with/, "a rule the retry proves is no loss to report")
+  assert.match(proven.output, /Merged state: 1 state, 0 next, 1 kept rules \(admitted: "Only use immutable releases\."\), ~\d+ tokens\. Continue with/, "a rule the retry proves is no loss to report")
 })
 
 test("over a size-refused base the digest compares against the committed state: the open lane the refused edit dropped and the rule it admitted are still reported", async () => {
@@ -4961,7 +5095,7 @@ test("over a size-refused base the digest compares against the committed state: 
   h.state.rows = [completed("c0", seed), user("u1", "Keep it simple, KISS.")]
   await publishCheckpoint(h, oversized({ lanes: [lane("Docs", "pending")], constraints: ["Keep it simple, KISS."] }))
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
-  assert.match(retry.output, /Built over the refused edit.*Merged state: 1 state, 1 next, 1 constraints \(admitted: "Keep it simple, KISS\."\), ~\d+ tokens\. Lanes: 1 \(1 pending\)\. Objective reworded — was: "Continue current work"\. Its 1 open lane was kept\. Open lanes that left the plan: Design\. State at the cut: no lane is active while 1 lane remains open\. Continue with/,
+  assert.match(retry.output, /Built over the refused edit.*Merged state: 1 state, 1 next, 1 kept rules \(admitted: "Keep it simple, KISS\."\), ~\d+ tokens\. Lanes: 1 \(1 pending\)\. Objective reworded — was: "Continue current work"\. Its 1 open lane was kept\. Open lanes that left the plan: Design\. State at the cut: no lane is active while 1 lane remains open\. Continue with/,
     "the refused edit's own digest was never returned, so the retry reports its findings against what it replaces")
 })
 
@@ -5004,7 +5138,7 @@ test("the edit's result reports the merged state's counts, size and admitted rul
   h.state.rows = [user("u1", "Keep it simple, KISS.")]
   const sized = (repeat) => edit({ ...h.state.handoff.working, constraints: ["kiss"], state: [`Fact ${"verified detail ".repeat(repeat)}`] })
   const { output } = await publishCheckpoint(h, sized(1))
-  assert.match(output, /edit staged — Merged state: 1 state, 1 next, 1 constraints \(admitted: "Keep it simple, KISS\."\), ~\d+ tokens\. Continue with/, "a small state carries no nudge")
+  assert.match(output, /edit staged — Merged state: 1 state, 1 next, 1 kept rules \(admitted: "Keep it simple, KISS\."\), ~\d+ tokens\. Continue with/, "a small state carries no nudge")
   const later = (step) => ({ ...toolContext, messageID: `assistant-${step}`, id: `checkpoint-${step}` })
   // 300 × 16 characters render to ~1.3k estimated tokens: under the zone and the 2k ceiling. 600 exceed the ceiling.
   // Re-staged over the first call, the same bare quote is a rule already staged: re-sent, already kept.
@@ -5064,7 +5198,7 @@ test("an edit over the ceiling moves its longest state items, verbatim, to the s
     const [, to, named] = first.output.match(/ Spilled 1 state item to (\S+): "([^"]+)"\./) ?? []
     assert.equal(to, file, `the result names the session's file: ${first.output}`)
     assert.equal(named, lead, "and, in a gist, the one item that moved: the longest")
-    assert.match(first.output, /^Prepared: .*Validated working-state edit staged — Merged state: 3 state, 1 next, 0 constraints, ~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling\. Spilled 1 state item to \S+: "[^"]+"\./)
+    assert.match(first.output, /^Prepared: .*Validated working-state edit staged — Merged state: 3 state, 1 next, 0 kept rules \(none new\), ~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling\. Spilled 1 state item to \S+: "[^"]+"\./)
     assert.equal((await stat(dir)).mode & 0o777, 0o700, "the directory is the user's alone")
     assert.equal((await stat(file)).mode & 0o777, 0o600, "and so is the file: it holds the state's items verbatim")
     assert.deepEqual(await readdir(dir), ["s.md"], "one file per session")
@@ -5193,7 +5327,7 @@ test("the edit's result counts its lanes by status and states the lane boundary 
   const lane = (name, status, extra = {}) => ({ lane: name, status, ...extra })
   const staged = (working) => edit({ ...h.state.handoff.working, ...working })
   const first = await publishCheckpoint(h, staged({ next: [], lanes: [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs", "pending")] }))
-  assert.match(first.output, /edit staged — Merged state: 0 state, 0 next, 0 constraints, ~\d+ tokens\. Lanes: 3 \(1 done, 1 active, 1 pending\)\. State at the cut: an active lane lists no next step\. Continue with/,
+  assert.match(first.output, /edit staged — Merged state: 0 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Lanes: 3 \(1 done, 1 active, 1 pending\)\. State at the cut: an active lane lists no next step\. Continue with/,
     "the boundary is a fact in the result, where a re-stage fixes it — never a refusal")
   const later = (step) => ({ ...toolContext, messageID: `assistant-${step}`, id: `checkpoint-${step}` })
   // Re-staged over the first call, as every list replaces: the author reworded the objective, dropped an
@@ -5241,7 +5375,7 @@ test("an edit's result names each standing rule a replacing rule gathered, in th
   const input = edit({ ...h.state.handoff.working, constraints: [
     { rule: merged, quote: merged, replaces: [a, b] }, { rule: asked, quote: "Ask me first anyway", replaces: [c] }] })
   const { output } = await publishCheckpoint(h, input)
-  assert.match(output, /2 constraints \(admitted: "Build each service simply, on go modules\."; "Ask before anything is published, however small\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."; "Always ask before publishing\." → "Ask before anything is published, however small\."\. Continue with/,
+  assert.match(output, /2 kept rules \(admitted: "Build each service simply, on go modules\."; "Ask before anything is published, however small\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."; "Always ask before publishing\." → "Ask before anything is published, however small\."\. Continue with/,
     "each replacing rule is followed by the rules it gathered, in the author's order")
 })
 
@@ -5253,12 +5387,12 @@ test("rule text alone past ~200 tokens is said once, in the edit's result, with 
   h.state.rows = [user("u1", rules.join(" "))]
   const asRules = (many) => many.map((rule) => ({ rule, quote: rule }))
   const light = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(rules.slice(0, 8)) }))
-  assert.match(light.output, /8 constraints \(admitted: .+\), ~\d+ tokens\. Continue with/, "under the target, the weight is not worth a word")
+  assert.match(light.output, /8 kept rules \(admitted: .+\), ~\d+ tokens\. Continue with/, "under the target, the weight is not worth a word")
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const heavy = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules(rules) }), true, later)
-  assert.match(heavy.output, new RegExp(`12 constraints \\(admitted: "Release step 9 .*"; "Release step 12 [^"]*"\\), ~\\d+ tokens\\. ` +
+  assert.match(heavy.output, new RegExp(`12 kept rules \\(admitted: "Release step 9 .*"; "Release step 12 [^"]*"\\), ~\\d+ tokens\\. ` +
     `8 standing rules re-sent — already kept; send only new rules\\. ` +
-    `Constraints alone are ~${weight(rules)} tokens: add only rules that outlive this task, and gather near-duplicates with replaces\\. Continue with`),
+    `The rules alone are ~${weight(rules)} tokens: add only rules that outlive this task, and gather near-duplicates with replaces\\. Continue with`),
     "only the new rules are admitted, the eight sent back are named re-sent, yet the weight named is that of all of them — no pair named, for each step adds its number")
   assert.equal(await h.storage.get("sessions/s/model/warning"), undefined, "weight is a fact in the result, never a warning")
 })
@@ -5277,8 +5411,8 @@ test("past the rule target, the result names the near-duplicate pairs to gather 
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules([...first, scoped]) }), true, later)
   const weight = tokens([...first, scoped].join("\n"))
-  assert.match(output, new RegExp(`12 constraints \\(admitted: "${scoped}"\\), ~\\d+ tokens\\. 11 standing rules re-sent — already kept; send only new rules\\. ` +
-    `Constraints alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces \\("${plain}" ≈ "${scoped}"\\)\\. Continue with`),
+  assert.match(output, new RegExp(`12 kept rules \\(admitted: "${scoped}"\\), ~\\d+ tokens\\. 11 standing rules re-sent — already kept; send only new rules\\. ` +
+    `The rules alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces \\("${plain}" ≈ "${scoped}"\\)\\. Continue with`),
     "the pair is named where the weight is; the numbered steps pair with nothing")
 })
 
@@ -5289,7 +5423,7 @@ test("re-sent rules are counted, not entries: two entries repeating one standing
   await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: [{ rule, quote: rule }] }))
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: ["always ask before publishing", { rule, quote: rule }] }), true, later)
-  assert.match(output, /1 constraints, ~\d+ tokens\. 1 standing rule re-sent — already kept; send only new rules\. Continue with/,
+  assert.match(output, /1 kept rules, ~\d+ tokens\. 1 standing rule re-sent — already kept; send only new rules\. Continue with/,
     "the count is of standing rules, and an entry that differs only in case or mark is the rule's own text, not named")
 })
 
@@ -5336,7 +5470,7 @@ test("a staged edit that gathers standing rules is re-judged at the cut to the v
   h.state.failGenerate = h.state.failStateless = true
   const merged = "Build each service simply, on go modules."
   const input = edit({ ...h.state.handoff.working, constraints: [{ rule: merged, quote: merged, replaces: [a, b] }] })
-  assert.match((await publishCheckpoint(h, input)).output, /edit staged — Merged state: 0 state, 1 next, 2 constraints \(admitted: "Build each service simply, on go modules\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."\. Continue with/)
+  assert.match((await publishCheckpoint(h, input)).output, /edit staged — Merged state: 0 state, 1 next, 2 kept rules \(admitted: "Build each service simply, on go modules\."\), ~\d+ tokens\. Replaced: "Use go modules for every service\.", "Keep it simple, KISS\." → "Build each service simply, on go modules\."\. Continue with/)
   const cut = await compactRows(h, [...h.state.rows, running("c2")])
   assert.equal(cut.metadata.nextdcp.author, "main", "the staged edit is used as authored; nothing is regenerated")
   // The rule the edit left alone comes back as it stands and restates itself; the merge gathers the same two again, and
@@ -5357,7 +5491,7 @@ test("a rule quoted from a message an earlier cut archived is located through th
   assert.deepEqual((await h.store.getCheckpoint("c1")).users, [{ id: "u1", text: source }], "each cut records its span's user sources")
   h.storage.reads.length = 0
   const { output } = await publishCheckpoint(h, edit({ constraints: ["keep code review short"] }))
-  assert.match(output, /edit staged — Merged state: 0 state, 1 next, 1 constraints \(admitted: "Please keep the code review short\."\), ~\d+ tokens\./)
+  assert.match(output, /edit staged — Merged state: 0 state, 1 next, 1 kept rules \(admitted: "Please keep the code review short\."\), ~\d+ tokens\./)
   assert.ok(!h.storage.reads.includes("sessions/s/users-backfill"), "a complete chain needs no archive read")
   const cut = await compactRows(h, [...h.state.rows, running("c2")])
   assert.deepEqual((await h.store.getCheckpoint("c2")).working.constraints, [stored(rule)], "the located sentence is the rule, pinned to its message")
@@ -5386,11 +5520,11 @@ test("a chain whose older records carry no user sources gets one archive read wh
   h.storage.scan = async (options) => { if (options.prefix.startsWith("sessions/s/rows")) scans++; return scan(options) }
   h.storage.reads.length = 0
   const clean = await publishCheckpoint(h, edit({ next: ["Ship it."] }))
-  assert.match(clean.output, /edit staged — Merged state: 0 state, 1 next, 0 constraints, ~\d+ tokens\. Continue with/)
+  assert.match(clean.output, /edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/)
   assert.ok(!h.storage.reads.includes("sessions/s/users-backfill") && scans === 0, "nothing is read while no rule is refused")
   const second = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   const located = await publishCheckpoint(h, edit({ constraints: ["8000rpm safer target"] }), true, second)
-  assert.match(located.output, /Re-staged over the earlier call.*1 constraints \(admitted: "8000rpm seems safer as a target to handle\."\), ~\d+ tokens\./,
+  assert.match(located.output, /Re-staged over the earlier call.*1 kept rules \(admitted: "8000rpm seems safer as a target to handle\."\), ~\d+ tokens\./,
     "the refused rule is judged again against everything the user said")
   assert.equal(scans, 1, "one read of the archived rows")
   assert.deepEqual(await h.store.getUsersBackfill(), [{ id: "old", text }])
@@ -5399,17 +5533,17 @@ test("a chain whose older records carry no user sources gets one archive read wh
   h.state.rows = [completed("c1", cut), user("u2", "Continue the task.")]
   h.storage.reads.length = 0
   const cached = await publishCheckpoint(h, edit({ constraints: ["use 5w30"] }))
-  assert.match(cached.output, /2 constraints \(admitted: "Use 5w30 oil\."\)/)
+  assert.match(cached.output, /2 kept rules \(admitted: "Use 5w30 oil\."\)/)
   assert.ok(h.storage.reads.includes("sessions/s/users-backfill") && scans === 1, "the next refusal reads the cache, not the archive again")
   const flaky = harness({ idle: false, budget: false })
   await legacy(flaky)
   flaky.storage.fail = (key) => key === "sessions/s/users-backfill"
   const failed = await publishCheckpoint(flaky, edit({ constraints: ["8000rpm safer target"] }))
-  assert.match(failed.output, /0 constraints, ~\d+ tokens\. Dropped from the edit: constraint "8000rpm safer target" \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./,
+  assert.match(failed.output, /0 kept rules, ~\d+ tokens\. Dropped from the edit: constraint "8000rpm safer target" \(not a quote from a user message, and no standing rule matches it: send a rule in your own words as \{rule, quote\}\)\./,
     "a failed read surfaces as the refused rule, never as a failure of the edit")
   flaky.storage.fail = () => false
   const retried = await publishCheckpoint(flaky, edit({ constraints: ["8000rpm safer target"] }), true, second)
-  assert.match(retried.output, /1 constraints \(admitted: "8000rpm seems safer as a target to handle\."\)/, "the next refused rule tries the archive again")
+  assert.match(retried.output, /1 kept rules \(admitted: "8000rpm seems safer as a target to handle\."\)/, "the next refused rule tries the archive again")
 })
 
 test("a native fallback records its span's user sources, so a rule from before the cut still locates", async () => {
@@ -5427,7 +5561,7 @@ test("a native fallback records its span's user sources, so a rule from before t
   await h.controller.onCompactionFinished("s")
   h.state.rows = [completed("c2", second), user("u3", "Continue.")]
   const { output } = await publishCheckpoint(h, edit({ constraints: ["kiss", "Use go modules in every service"] }))
-  assert.match(output, /2 constraints \(admitted: "Please Keep it simple, KISS\."; "Use go modules for every service\."\), ~\d+ tokens\./, "a lone word and a substituted word both locate the user's sentences")
+  assert.match(output, /2 kept rules \(admitted: "Please Keep it simple, KISS\."; "Use go modules for every service\."\), ~\d+ tokens\./, "a lone word and a substituted word both locate the user's sentences")
 })
 
 test("native fallback's carried stable half reaches inline generation without copying its summary", async (t) => {

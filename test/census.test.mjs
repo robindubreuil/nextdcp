@@ -82,7 +82,7 @@ test("percentile: the nearest value observed", () => {
 const HOUR = 3_600_000, DAY = 86_400_000, NOV = Date.UTC(2026, 10, 1), DEC = Date.UTC(2026, 11, 1)
 const NOW = Date.UTC(2026, 11, 22, 12)
 const MAIN = "ses_main0001", FORK = "ses_fork0002", OTHER = "ses_other0003"
-const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
+const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
 const REFUSED_CHECKPOINT = "Not admitted: checkpointing needs an active round without a staged revert. Nothing was truncated or requested."
 const PENDING = "Already pending: a compaction is running. No additional checkpoint was requested."
 

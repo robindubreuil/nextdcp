@@ -13,7 +13,7 @@ import { CLASSES, read } from "../src/outcome.ts"
 const CLI = fileURLToPath(new URL("../bin/ocq.mjs", import.meta.url))
 
 // Results as the runtime writes them, and one as a build before 0.35.0 did.
-const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 constraints, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
+const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
 const REQUESTED = "Requested: the cut lands at your next step."
 const SIZE = "Not admitted: the merged state is ~4100 tokens, above the 4000 ceiling by ~100: cut at least ~200, more rather than less; heaviest: state ~3000 (3 items). Nothing was truncated or requested."
 const REFUSED = "Not admitted: checkpointing needs an active round without a staged revert. Nothing was truncated or requested."

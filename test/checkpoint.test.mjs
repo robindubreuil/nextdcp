@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { anchored, LANGUAGE_FAILURE } from "../src/working.ts"
-import { CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, parseCheckpoint, stagedStep, stepFailure } from "../src/checkpoint.ts"
+import { CONCLUSIONS_REQUIRED, CONCLUSIONS_REPAIR, captureEvidence, changedEvidence, parseCheckpoint, stagedStep, stepFailure } from "../src/checkpoint.ts"
 import { questionRow } from "./support/question.ts"
 
 const working = { objective: "Ship canonical working-state edits", constraints: ["Preserve local changes."],
@@ -95,8 +95,8 @@ test("conclusions are required of a main author: no note or a bare title is refu
     [{ archive: "Title: 验证修复\n \n", working: { state: ["Sealed"] } }, "a title and blank lines"],
     [{ archive: "标题：验证修复", working: { state: ["Sealed"] } }, "a bare CJK title"],
   ]) {
-    assert.throws(() => parseCheckpoint(input, base, [], ids), (error) => error.message === CONCLUSIONS_REQUIRED, label)
-    assert.throws(() => parseCheckpoint(input, undefined, [], ids), (error) => error.message === CONCLUSIONS_REQUIRED, `${label}, without prior state`)
+    assert.throws(() => parseCheckpoint(input, base, [], ids), (error) => error.message === CONCLUSIONS_REQUIRED + CONCLUSIONS_REPAIR, label)
+    assert.throws(() => parseCheckpoint(input, undefined, [], ids), (error) => error.message === CONCLUSIONS_REQUIRED + CONCLUSIONS_REPAIR, `${label}, without prior state`)
   }
   // The conclusions are whatever follows the Title line; an untitled note is all conclusions.
   assert.equal(parseCheckpoint({ archive: "Race in cancel(): the flag is cleared before the await.", working: { state: ["Sealed"] } }, base, [], ids).archive,

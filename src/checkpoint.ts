@@ -24,7 +24,9 @@ const ROOT_KEYS: readonly string[] = ["archive", "working", "retire"]
  *  is neither replayed after the cut nor searched, so what it worked out must be
  *  written where the archive keeps it. `{}` is not an edit: it delegates to the
  *  compactor, whose handoff already requires a note. */
-export const CONCLUSIONS_REQUIRED = "an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation"
+export const CONCLUSIONS_REQUIRED = "an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure"
+/** Its repair, as the parse refuses: the runtime replaces it when the edit's working is kept for the round. */
+export const CONCLUSIONS_REPAIR = "; re-send with archive, or send {} for compactor generation"
 
 /** What a note says beyond its Title line: a title alone names the episode and
  *  concludes nothing. */
@@ -62,7 +64,7 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   if (atRoot) throw new HandoffError(`${EDIT_SCHEMA}${atRoot} is a root key: send it beside working, not under it`)
   if (under.includes("spilled")) throw new HandoffError(`${EDIT_SCHEMA}working.spilled is the tool's own, carried from the base: send the edit without it`)
   const note = (input.archive ?? "").trim()
-  if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED)
+  if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED + CONCLUSIONS_REPAIR)
   // A first seed needs only the objective: the other fields start empty, and models
   // habitually omit an empty list. A main model's edit may gather standing rules.
   // A blank objective is not sent: it carries from the prior state as an omitted one does, and

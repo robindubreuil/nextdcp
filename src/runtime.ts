@@ -21,7 +21,7 @@ import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
-import { AGAIN, captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
+import { AGAIN, CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, CHECKPOINT_INPUT, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
 import { freshEvidence, liveBudget, NEAR_SHARE, pause, reminderFor, type Reminder } from "./safeguard.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
@@ -39,6 +39,12 @@ const RECALL_INPUT = {
 type Rendered = { readonly journal: WriteJournal; readonly at: number }
 type Transcript = { readonly text: string; readonly files: readonly RecallFile[]; readonly echoes: readonly (readonly [number, number])[]; readonly size: number; readonly rendered: Rendered }
 type Round = { busy: number; idle?: number }
+type Aside = { readonly round: Round; readonly checkpoint: string | null; readonly working?: CheckpointInput["working"]; readonly retire?: CheckpointInput["retire"] }
+/** What an edit sent under `working` and `retire`, a blank field left out; nothing when both are blank. */
+const keptFields = (input: CheckpointInput): Omit<Aside, "round" | "checkpoint"> | undefined => {
+  const working = blank(input.working) ? undefined : input.working, retire = input.retire?.length ? input.retire : undefined
+  return working === undefined && retire === undefined ? undefined : { working, retire }
+}
 type Deferral = Round & { approved: boolean }
 type Gate = Round & { checkpoint: string | null; growth: number }
 type Admission = { readonly status: "requested" | "already-pending" | "not-admitted" | "failed"; readonly reason: string }
@@ -72,10 +78,15 @@ const mergedNote = (merged: NonNullable<Handoff["merged"]>): string => merged.ma
  *  what it did to the objective and the lanes — a reworded objective, open lanes
  *  that left, a lane marked done unproven — the lane boundary it left for the cut,
  *  each admitted rule with its proof pinned to the user's words, and the standing
- *  rules it re-sent and gathered. `was` is the state the edit replaces. The size
+ *  rules it re-sent and gathered. `was` is the state the edit replaces, `sent` the
+ *  rule entries the author sent: none, and the kept rules all carried over. The size
  *  stands as a fact: a result lives one or two requests, so what a large state
  *  should shed is said where the next edit's author reads it — the cut's note. */
-const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"]): string => {
+/** Absent, empty, or an object whose fields all are: a sent `working: {}` composes nothing. */
+const blank = (value: unknown): boolean => value == null || value === "" || (Array.isArray(value) ? value.length === 0 : typeof value === "object" && Object.values(value).every(blank))
+/** The rule entries an edit sent, by either name: none means its kept rules all carried over. */
+const sentRules = (input: CheckpointInput): number => [input.working?.addRules, input.working?.constraints].reduce((count, list) => count + (Array.isArray(list) ? list.length : 0), 0)
+const digest = (handoff: Handoff, size: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"], sent = 0): string => {
   const { state, next, constraints } = handoff.working
   const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule))
   const lanes = lanesOf(handoff.working)
@@ -85,7 +96,7 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
   const weight = tokens(ruleTexts(constraints).join("\n"))
   const resent = handoff.resent ?? [], resentCount = new Set(resent.map((item) => item.standing)).size
   const pairs = nearDuplicates(constraints).map(([one, other]) => `"${one}" ≈ "${other}"`)
-  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} constraints${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}.` +
+  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} kept rules${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : sent === 0 ? " (none new)" : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}.` +
     (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
     (findings.length ? ` ${findings.join(" ")}` : "") +
     (atCut ? ` State at the cut: ${atCut}.` : "") +
@@ -93,7 +104,7 @@ const digest = (handoff: Handoff, size: number, budget: number, previous: readon
     (handoff.merged?.length ? ` Lanes merged by name: ${mergedNote(handoff.merged)}.` : "") +
     (handoff.restored?.length ? ` Restored on the user's newer words: ${quoted(handoff.restored)}.` : "") +
     (gathered.length ? ` Replaced: ${gathered.join("; ")}.` : "") +
-    (weight > RULE_TARGET ? ` Constraints alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
+    (weight > RULE_TARGET ? ` The rules alone are ~${weight} tokens: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}.` : "")
 }
 /** The cut's zone line for the summary it leaves behind, for either author:
  *  the next edit's author reads the summary, never the result a staging digest
@@ -151,6 +162,12 @@ type SessionState = {
    *  step's record, and only a retry built over it carries the step into a proposal. A round's
    *  end clears it, like its observations. */
   refused?: { readonly round: Round; readonly checkpoint: string | null; readonly handoff: Handoff; readonly steps: readonly Step[] }
+  /** The `working` and `retire` an edit refused only for want of archive conclusions sent:
+   *  kept for its round and checkpoint, never validated, and composed into the round's
+   *  next edited call that sends no working of its own — validated and staged there, as
+   *  any edit. No event clears it: the next call judges whether it is still live, and
+   *  one that would have composed an outlived aside is told, as `dead` tells of a base. */
+  aside?: Aside
   /** Idle-backstop notices sent in the current execution; each execution starts afresh. */
   resumes?: number
   /** The queued message that triggered a deferred-marker compaction; evidence for the
@@ -1843,7 +1860,7 @@ export function createController(context: Plugin.Context) {
     if (running(rows)) return `${OPEN.pending} a compaction is running. No additional checkpoint was requested.`
     if (info.revert || info.time.busy === undefined) {
       // A staged revert is no round to carry an edit across.
-      if (info.revert) state(sessionID).refused = undefined
+      if (info.revert) Object.assign(state(sessionID), { refused: undefined, aside: undefined })
       return `${OPEN.refused} checkpointing needs an active round without a staged revert.`
     }
     const entry = state(sessionID), checkpoint = activeCheckpoint(rows)
@@ -1890,9 +1907,24 @@ export function createController(context: Plugin.Context) {
     // A base outlived by its round or its checkpoint carries nothing: the next edit stands whole, and is told why.
     const dead = edited && kept !== undefined && retry === undefined ? TEXT.dead : ""
     entry.refused = retry
+    // The working an archive-less call kept composes into an edited call that sends no
+    // working of its own, and its retire unless the call sends one — validated here, never
+    // before. Every call that reaches this block settles the kept fields: composed, replaced
+    // or dropped, and `{}` drops them without a word. No event clears them, so an outlived
+    // set is noticed here: a call that would have composed it is told, as `dead` tells of a base.
+    const aside = entry.aside
+    entry.aside = undefined
+    const round: Round = { busy: info.time.busy, idle: info.time.idle }
+    let composing = false, composed = input, gone = ""
+    if (edited && aside !== undefined && blank(input.working) && (aside.working !== undefined || !input.retire?.length)) {
+      if (aside.checkpoint === checkpoint && sameRound(aside.round, info)) {
+        composing = true
+        composed = { ...input, working: aside.working ?? input.working, retire: input.retire?.length ? input.retire : aside.retire ?? input.retire }
+      } else gone = `${TEXT.asideGone}${sameRound(aside.round, info) ? "another checkpoint stands since a cut landed" : "its round ended"}${TEXT.asideRepair}`
+    }
     const earlier = staged?.proposal?.handoff ?? carried
     const restaged = staged !== undefined
-    const incoming = earlier && input.archive === undefined ? { ...input, archive: earlier.archive } : input
+    const incoming = earlier && composed.archive === undefined ? { ...composed, archive: earlier.archive } : composed
     const base: HandoffBase | undefined = earlier ? { working: earlier.working, retired: earlier.retiredConstraints } : undefined
     // Hold the cut at this step boundary and let the model's next action decide: tool
     // work continues the round and applies the staged cut; a final reply's round end
@@ -1902,6 +1934,11 @@ export function createController(context: Plugin.Context) {
     // concurrent call cannot overwrite this staging's edit with its own.
     entry.hold = { boundary: context.messageID, round: { busy: info.time.busy, idle: info.time.idle }, at: Date.now() }
     let proposal: Proposal | undefined, regenerate: string | undefined, notes = ""
+    // A composed edit that staged nothing lost the kept working with it, unless a base this
+    // call kept holds the composed handoff: said where the author reads how to send it again.
+    // A composed edit never rides a carried base — a base lends its archive, and the aside's
+    // call had none — so a base kept is always one this call made.
+    const spent = () => composing && entry.refused === undefined ? TEXT.asideSpent : ""
     if (edited) try {
       // The record the proposal will hold: the steps the earlier staging or the refused base
       // recorded, then this step's — or why this step cannot carry a cut. A carried step is
@@ -1935,7 +1972,6 @@ export function createController(context: Plugin.Context) {
       // The author is the main model, so the heaviest sections come with the levers
       // it alone holds over the standing rules. It names the edit as sent, whatever
       // a spill has moved out of it since.
-      const round: Round = { busy: info.time.busy, idle: info.time.idle }
       const refuse = ({ size, sections }: { readonly size: number; readonly sections: readonly Section[] }): never => {
         const advice = sectionAdvice(size, memoryBudget, sections, true, nearDuplicates(whole.working.constraints))
         // Size is the one refusal that keeps a base, and only from a step that can carry a
@@ -1970,7 +2006,7 @@ export function createController(context: Plugin.Context) {
       // A refused edit is the parse base alone: the retry takes the committed state's
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carried ? existing : undefined
-      notes = ` ${digest(handoff, size, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working)}`
+      notes = ` ${digest(handoff, size, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working, sentRules(composed))}`
       if (handoff.refused.length) notes += `${TEXT.dropped}${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)
       if (length >= NOTE_LONG) notes += `${TEXT.archiveLong}${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
@@ -1994,11 +2030,22 @@ export function createController(context: Plugin.Context) {
     } catch (error) {
       entry.hold = staged
       log("checkpoint edit", error)
+      // Refused for want of archive conclusions alone: what the edit sent under working and
+      // retire is kept for the round, and the repair says how to send it. A composed call
+      // refused again for a title-only archive re-keeps the same fields, so no path asks for
+      // the archive and the working together twice. A staged edit or a live base lends its
+      // archive, so this refusal never meets one: nothing staged holds an edit here.
+      const sent = error instanceof EditRefused && error.message.startsWith(CONCLUSIONS_REQUIRED) ? keptFields(composed) : undefined
+      if (sent) {
+        entry.aside = { round, checkpoint, ...sent }
+        const name = sent.working === undefined ? "retire is" : sent.retire === undefined ? "working is" : "working and retire are"
+        return `${OPEN.refused} ${CONCLUSIONS_REQUIRED}; your ${name} kept for this round: send {"archive":"…"} alone; {} asks the compactor to generate instead.${dead}`
+      }
       // A refused validation kept nothing of the edit — no base, as the ceiling's refusal does —
       // so it is sent whole; over a staged edit that edit still lands its cut at the next step.
       const kept = error instanceof EditRefused ? `${TEXT.editRefused}${staged?.proposal ? TEXT.stands : ""}` : TEXT.untouched
-      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${kept}${dead}`
-        : "Failed: the working-state edit could not be validated, so no checkpoint was requested."
+      return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${kept}${dead}${spent()}${gone}`
+        : `Failed: the working-state edit could not be validated, so no checkpoint was requested.${spent()}${gone}`
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
@@ -2010,8 +2057,8 @@ export function createController(context: Plugin.Context) {
     // carries that repair; the tail replaces it, so no reason says it twice.
     const tail = regenerate ? ` Send the checkpoint again as the only call of your next step${carried ? ": the refused edit still carries its archive and omitted fields" : ", the edit whole"}; any other tool call lands the cut here, the compactor generating.`
       : `${TEXT.next} the cut lands there and newer work stays live.`
-    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.` : ""}${proposal && carried ? `${TEXT.builtOver}: ${input.archive === undefined ? "the archive and " : ""}the omitted fields carry from it.` : ""} ${proposal ? TEXT.editStaged
-      : regenerate ? `${TEXT.editNotStaged}${regenerate.replace(AGAIN, ".")} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${tail}${dead} Not yet committed; archived evidence becomes recallable after the cut.`
+    return `${OPEN.prepared}${restaged ? `${TEXT.restaged}: this call's boundary${proposal ? " and edit" : ""} replace${proposal ? "" : "s"} it.` : ""}${proposal && carried ? `${TEXT.builtOver}: ${composed.archive === undefined ? "the archive and " : ""}the omitted fields carry from it.` : ""}${proposal && composing ? TEXT.composed : ""} ${proposal ? TEXT.editStaged
+      : regenerate ? `${TEXT.editNotStaged}${regenerate.replace(AGAIN, ".")} The compactor will generate from the staged boundary.` : "The compactor will generate the working state at the staged boundary."}${proposal ? notes : ""}${tail}${dead}${proposal ? "" : spent()}${gone} Not yet committed; archived evidence becomes recallable after the cut.`
   }
 
   /** Observation only: do not inherit/adopt, save ownership, update the thermostat,
