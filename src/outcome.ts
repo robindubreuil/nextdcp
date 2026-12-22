@@ -171,6 +171,38 @@ export function reasons(reading: Reading): string[] {
   return [...new Set([...reading.why, ...reading.notes.flatMap((note) => note in NOTE_LABELS ? [NOTE_LABELS[note as keyof typeof NOTE_LABELS]] : [])])]
 }
 
+/** The classes a call refuses, fails or stages no edit under, in the order its reasons are
+ *  read: the first that matches counts the call once. `other` is no class of its own: what
+ *  no class names yet is shown by the head of its reason, `other: <head>`. */
+export const REFUSALS: readonly string[] = ["host schema", "host input", "not reached", "beside", "no archive", "edit schema", "staged stands", "guard", "other"]
+
+/** What opens the why of each class. The host's come first — its schema, an input it could
+ *  not read or a send the provider cut, then a send lost on the way, none of them reaching
+ *  the plugin —. A refusal and an edit that did not stage say the same words of a step, an
+ *  archive or a schema, so those three read either. */
+const REFUSAL_OPENINGS: readonly (readonly [string, RegExp])[] = [
+  ["host schema", /^failed: invalid arguments:/],
+  ["host input", /^failed: (?:tool\.input-|provider\.invalid-output)/],
+  ["not reached", /^failed: provider\./],
+  ["beside", /^(?:refused|edit not staged): (?:The checkpoint must be the only tool in its step|another checkpoint call shares this step|the .+? beside it |its step is (?:duplicated|not in the transcript)|its publication could not be isolated)/],
+  ["no archive", /^(?:refused|edit not staged): (?:an authored edit needs archive conclusions|Archive note (?:must begin with|is required))/],
+  ["edit schema", /^(?:refused|edit not staged): (?:Invalid checkpoint edit schema|Handoff has an invalid handoff schema|Handoff references an unavailable archive|Invalid constraint retirement|New standing constraints must be verbatim quotes|provide a working-state edit object)/],
+  ["staged stands", /^refused: (?:another checkpoint call of this step holds the staging|\{\} asks the compactor to generate)/],
+  ["guard", /^refused: (?:A failed cut is cooling down|A recent request covered|checkpointing needs an active round|session archive is closed)/],
+]
+/** The why of a call that refused, failed or staged no edit: its reason follows this opening. */
+const REFUSED_WHY = /^(?:failed|refused|edit not staged): /
+
+/** The class a call refused, failed or staged no edit under, or undefined for a call that
+ *  staged, waits its turn, was refused for size or cannot be read. */
+export function refusal(reading: Reading): string | undefined {
+  for (const why of reading.why) {
+    for (const [class_, opening] of REFUSAL_OPENINGS) if (opening.test(why)) return class_
+    if (REFUSED_WHY.test(why)) return `other: ${head(why.replace(REFUSED_WHY, ""))}`
+  }
+  return undefined
+}
+
 /** The drop note of a staged result: its entries, without the notes that may follow. */
 function dropNote(text: string): string {
   const start = text.indexOf(TEXT.dropped)

@@ -1557,7 +1557,21 @@ forked stands and, among copies of one, the lowest session id — so a count is
 the same whatever order the rows came in. The newest six builds are shown and
 the rest as `older`, unless `--all`. A reason counts once per call however many
 entries name it, and an invalid-argument failure by the fields it names, their
-indices folded. A result's text parts are joined in stored order — `ORDER BY`
+indices folded. `refusals`, the table above `why`, answers what refuses on a
+build in one look: every call that refused, failed or staged no edit counts
+once, under the first class its reason matches (`refusal()` in `outcome.ts`,
+on the `why` strings — no field added to a reading). The classes in the order
+they are read: `host schema`, `host input` and `not reached` — the host's,
+none of them reaching the plugin —; `beside`, `no archive` and `edit schema`,
+which a refusal and an edit that did not stage say with the same words, so
+those read either opening; `staged stands` and `guard`, the runtime's own;
+then what no class names yet, `other: <head>`, by the head of its reason. A
+call has one reason of that kind, so the order of its reasons cannot move it.
+Size and the pending openings count nothing: they have their columns. So a
+column sums to the build's refused, failed and edit-not-staged calls — the
+invariant, checked on the live store — and this table and `by build` agree by
+construction. The classes change nothing else: `census` and the reasons table
+keep their names. A result's text parts are joined in stored order — `ORDER BY`
 inside `group_concat`, which SQLite 3.44 takes and the floor Node 22.18
 (3.50.2) bundles — since an aggregate's order is arbitrary without it. Not
 taken: stamping each call with its build (it would change the result text

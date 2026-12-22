@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { CLASSES, dropped, dropReason, head, read, reasons } from "../src/outcome.ts"
+import { CLASSES, dropped, dropReason, head, read, reasons, refusal, REFUSALS } from "../src/outcome.ts"
 import { LANGUAGE_FAILURE } from "../src/working.ts"
 
 // A staged result as the runtime writes it: its opening, the edit's validation,
@@ -160,4 +160,44 @@ test("reasons: each reason once, the notes a table names included", () => {
     why: ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "dropped: lane: no lane name"] }),
   ["dropped: lane: no lane name", "edit not staged: The base checkpoint changed.", "note: standing rules re-sent, already kept"])
   assert.deepEqual(reasons({ class: "size", notes: [], why: [] }), [])
+})
+
+test("refusal: the class a call refused, failed or staged no edit under — once, by the first class its reasons match", () => {
+  const under = (...why) => refusal({ class: "refused", notes: [], why })
+  // One why from the store for every class, in the order the classes are read.
+  const live = [
+    ["host schema", "failed: invalid arguments: working.constraints[]: Expected object"],
+    ["host input", "failed: tool.input-json: The tool input could not be parsed as JSON"],
+    ["host input", "failed: provider.invalid-output: OpenAI Chat stream ended without finish_reason"],
+    ["not reached", "failed: provider.transport: Connection lost while reading the response"],
+    ["beside", "refused: The checkpoint must be the only tool in its step"],
+    ["beside", "edit not staged: the shell beside it is not a file edit or write"],
+    ["beside", "edit not staged: another checkpoint call shares this step"],
+    ["no archive", "refused: an authored edit needs archive conclusions"],
+    ["no archive", "refused: Archive note must begin with a 'Title"],
+    ["edit schema", "refused: Invalid checkpoint edit schema"],
+    ["edit schema", "refused: Handoff references an unavailable archive"],
+    ["edit schema", "refused: New standing constraints must be verbatim quotes from new user messages"],
+    ["staged stands", "refused: {} asks the compactor to generate"],
+    ["guard", "refused: A failed cut is cooling down"],
+    ["guard", "refused: session archive is closed"],
+  ]
+  assert.deepEqual(REFUSALS, ["host schema", "host input", "not reached", "beside", "no archive", "edit schema", "staged stands", "guard", "other"])
+  for (const [class_, why] of live) assert.equal(under(why), class_, why)
+  assert.deepEqual([...new Set(live.map(([class_]) => class_))], REFUSALS.slice(0, -1), "every class but other is met by a why")
+  // What no class names is shown by the head of its reason.
+  assert.equal(under("failed: aborted: Tool execution interrupted"), "other: aborted")
+  assert.equal(under("edit not staged: No current main-model evidence observation is available."), "other: No current main-model evidence observation is available")
+  assert.equal(under("refused: no reason given"), "other: no reason given")
+  // Once, by the first why that matches; a reason a note or a dropped entry names counts nothing.
+  assert.equal(under("dropped: lane: no lane name", "edit not staged: its step is duplicated in the transcript."), "beside")
+  assert.equal(under("dropped: lane: no lane name", "note: state above target"), undefined)
+  // Read from the stored result, as health reads a row.
+  const classOf = (text, status = "completed", type, message) => refusal(read(text, status, type, message))
+  assert.equal(classOf(`${STAGED} Edit not staged: the shell beside it is not a file edit or write. The compactor will generate from the staged boundary.${NEXT}`), "beside")
+  assert.equal(classOf("", "error", "tool.execution", 'Invalid arguments for tool "checkpoint_now":\n- working: Expected object'), "host schema")
+  assert.equal(classOf("", "error", "provider.transport", "Connection lost while reading the response"), "not reached")
+  // A call that staged, waits its turn, was refused for size or cannot be read is of no class.
+  for (const [text, status] of [[`${VALIDATED} Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens.${NEXT}`, "completed"], ["Already pending: a compaction is running.", "completed"],
+    ["Not admitted: the merged state is ~4100 tokens.", "completed"], ["Anything", "completed"]]) assert.equal(classOf(text, status), undefined, text)
 })

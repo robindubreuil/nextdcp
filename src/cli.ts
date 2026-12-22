@@ -149,12 +149,16 @@ builds are shown, older ones are folded into older, and
 --all shows every one. UPGRADES lists, oldest first, the
 stretch from each build's last cut to its successor's
 first with the calls made in it: laid to the older build
-above, though the newer may have made them. WHY lists
-what the calls staged nothing for and what a staged call
-dropped, each reason once per call; AUTHOR CUTS counts
-the completed compactions by who wrote them. A session
-forked from another repeats that session's rows: a
-repeated row is counted once.
+above, though the newer may have made them. REFUSALS
+counts, by class and build, every call that refused,
+failed or staged no edit — once, under the first class
+its reason matches; what no class names yet is other, by
+the head of its reason. WHY lists what the calls staged
+nothing for and what a staged call dropped, each reason
+once per call; AUTHOR CUTS counts the completed
+compactions by who wrote them. A session forked from
+another repeats that session's rows: a repeated row is
+counted once.
 
 'ocq census' counts the plugin's two tools day by day —
 checkpoint_now and recall, in every session, a fork's
@@ -1370,7 +1374,7 @@ function healthCommand(args: readonly string[], options: Options, database: Data
   const day = (time: number) => new Date(time).toISOString().slice(0, 10)
   // A build's last cut and its successor's first can lie within an hour: the day is too coarse here.
   const moment = (time: number) => new Date(time).toISOString().slice(0, 16).replace("T", " ")
-  const { calls: counted, cuts: written, builds, windows, reasons, authors } = report
+  const { calls: counted, cuts: written, builds, windows, refusals, reasons, authors } = report
   const folded = (repeats: number) => (repeats ? `, ${repeats} repeats folded` : "")
   console.log(`calls ${counted.rows} rows${folded(counted.folded)}, ${counted.sessions} sessions, ${day(counted.first!)} to ${day(counted.latest!)};  cuts ${written.rows} rows${folded(written.folded)}`)
   console.log("\nby build:")
@@ -1391,8 +1395,14 @@ function healthCommand(args: readonly string[], options: Options, database: Data
       [false, false, false, false, true],
     )
   }
-  console.log("\nwhy: calls naming each reason, by build — a call counts once per reason it reports")
   const window = builds.map((build) => build.build.toUpperCase())
+  console.log("\nrefusals by class and build — a call that refused, failed or staged no edit counts once")
+  printTable(
+    ["CLASS", ...window, "TOTAL"],
+    refusals.map((refusal) => [brief(oneline(refusal.class), 72), ...refusal.byBuild.map(String), String(refusal.total)]),
+    [false, ...window.map(() => true), true],
+  )
+  console.log("\nwhy: calls naming each reason, by build — a call counts once per reason it reports")
   printTable(
     ["WHY", ...window, "TOTAL"],
     reasons.map((reason) => [brief(oneline(reason.why), 72), ...reason.byBuild.map(String), String(reason.total)]),

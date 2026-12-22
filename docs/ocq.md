@@ -128,9 +128,10 @@ record.
 
 `ocq health` counts the plugin's own calls — `checkpoint_now`, in every
 session — instead of listing them: one row per build with each call's
-outcome as a share, then one line per upgrade from one build to the
-next, then every reason the calls name with its count per build, then
-the cuts by author. A staged call's outcome is read from the
+outcome as a share, one line per upgrade from one build to the next,
+the calls that refused, failed or staged no edit by class and build,
+every reason the calls name with its count per build, then the cuts by
+author. A staged call's outcome is read from the
 rows after it: `CUT` (a compaction landed before a later call staged
 again), `NATIVE` (the host compacted on its own, reading no staged state),
 `SUPERSEDED` (a later call staged first) or `OPEN` (nothing followed); a
@@ -145,8 +146,19 @@ stretch, laid to the older build above — though the newer may have made
 them, the upgrade having fallen somewhere inside it. The newest six
 builds are shown, the rest as `older`, unless `--all`. Rows a forked
 session repeats are folded, so a count is of the calls made, not the
-copies; `--limit` is refused, since every row is counted. The reasons table is the one to read
-first: `note: state above target` (builds before 0.43.0), a refusal's head, a
+copies; `--limit` is refused, since every row is counted. `refusals by
+class and build` is the table to read first: every call that refused,
+failed or staged no edit — a staged call carrying `Edit not staged:`
+included — counts once, under the first class its reason matches:
+`host schema` and `host input` (the host turned the call back before the
+plugin ran: invalid arguments, an input it could not parse or that was
+cut short), `not reached` (a send lost on the way), `beside` (the step
+could not carry a cut: another tool or a second checkpoint call in it, a
+step missing from or duplicated in the transcript), `no archive`,
+`edit schema`, `staged stands`, `guard`, or `other`, by the head of its
+reason. A column sums to that build's refused, failed and edit-not-staged
+calls; size and pending calls keep to their own columns. The reasons
+table then names each: `note: state above target` (builds before 0.43.0), a refusal's head, a
 failed call's error type and the fields an invalid-argument error names, or what
 a dropped entry was dropped for — each reason once per call.
 

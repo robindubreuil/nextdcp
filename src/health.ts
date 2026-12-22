@@ -1,10 +1,11 @@
 // What `ocq health` reports of the plugin's checkpoint calls, over rows the sweep has already
-// read: which build made each call, how each staged call ended, what the calls that staged
-// nothing blamed, and who wrote the cuts. A leaf: nothing here reads the host, and no row is
-// read from the database — the caller hands over every call and every compaction row. The rule
-// that lays a call to a build is `ocq calls --build`'s too.
+// read: which build made each call, how each staged call ended, under what class a call
+// refused, failed or staged no edit, what the calls that staged nothing blamed, and who wrote
+// the cuts. A leaf: nothing here reads the host, and no row is read from the database — the
+// caller hands over every call and every compaction row. The rule that lays a call to a build
+// is `ocq calls --build`'s too.
 
-import { CLASSES, reasons, type Class, type Reading } from "./outcome.ts"
+import { CLASSES, reasons, refusal, REFUSALS, type Class, type Reading } from "./outcome.ts"
 
 /** Where a row was written: its session, and the session it was first written in — the same,
  *  unless the session was forked from another, whose rows it repeats up to the fork. */
@@ -32,6 +33,8 @@ export type Build = { build: string; calls: number; classes: Record<Class, numbe
 export type Window = { from: string; to: string; lastCut: number; firstCut: number; calls: number }
 /** One reason, and how many calls of each build in the order named it. */
 export type Reason = { why: string; total: number; byBuild: number[] }
+/** One class of refusal, and how many calls of each build in the order named it. */
+export type Refusal = { class: string; total: number; byBuild: number[] }
 export type Author = { author: string; cuts: number; sub: number; unread: number }
 
 export type Health = {
@@ -41,6 +44,9 @@ export type Health = {
   builds: readonly Build[]
   /** Oldest first: one for each pair of neighbouring builds among the cuts. */
   windows: readonly Window[]
+  /** The classes a call refused, failed or staged no edit under: each class once, a call once,
+   *  the classes in the order they are read, then what no class names by total. */
+  refusals: readonly Refusal[]
   /** By total, the greatest first. */
   reasons: readonly Reason[]
   /** By cuts, the greatest first. */
@@ -194,6 +200,7 @@ export function health(calls: readonly Call[], cuts: readonly Cut[], every: bool
   const byBuild = new Map(window.map((build, index) => [build, index]))
   const builds: Build[] = window.map((build) => ({ build, calls: 0, classes: Object.fromEntries(CLASSES.map((class_) => [class_, 0])) as Record<Class, number>, latest: null }))
   const counted_ = new Map<string, Reason>()
+  const refused_ = new Map<string, Refusal>()
   const sessions = new Set<string>()
   let first: number | null = null, latest: number | null = null
   for (const call of keptCalls) {
@@ -204,6 +211,13 @@ export function health(calls: readonly Call[], cuts: readonly Cut[], every: bool
     sessions.add(call.session)
     first = first === null ? call.created : Math.min(first, call.created)
     latest = latest === null ? call.created : Math.max(latest, call.created)
+    const class_ = refusal(call.reading)
+    if (class_ !== undefined) {
+      const row = refused_.get(class_) ?? { class: class_, total: 0, byBuild: window.map(() => 0) }
+      row.total++
+      row.byBuild[index]!++
+      refused_.set(class_, row)
+    }
     for (const why of reasons(call.reading)) {
       const reason = counted_.get(why) ?? { why, total: 0, byBuild: window.map(() => 0) }
       reason.total++
@@ -234,11 +248,14 @@ export function health(calls: readonly Call[], cuts: readonly Cut[], every: bool
     authors.set(cut.author, author)
   }
   const after = (one: { why: string }, other: { why: string }) => (one.why < other.why ? -1 : 1)
+  // A class by its place in the order they are read; what no class names comes after them all.
+  const rank = (row: Refusal) => { const at = REFUSALS.indexOf(row.class); return at === -1 ? REFUSALS.length : at }
   return {
     calls: { rows: calls.length, folded: foldedCalls, sessions: sessions.size, first, latest },
     cuts: { rows: cuts.length, folded: foldedCuts },
     builds,
     windows,
+    refusals: [...refused_.values()].sort((one, other) => rank(one) - rank(other) || other.total - one.total || (one.class < other.class ? -1 : 1)),
     reasons: [...counted_.values()].sort((one, other) => other.total - one.total || after(one, other)),
     authors: [...authors.values()].sort((one, other) => other.cuts - one.cuts || (one.author < other.author ? -1 : 1)),
   }

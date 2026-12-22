@@ -105,6 +105,10 @@ test("health: each class a call falls into, and the build it is laid to", () => 
     { why: "failed: the conversation could not be read", total: 1, byBuild: [0, 0, 0, 0, 1] },
     { why: `unknown: ${OTHER}`, total: 1, byBuild: [0, 0, 0, 0, 1] },
   ], "by total, the greatest first, then by their words")
+  assert.deepEqual(report.refusals, [
+    { class: "guard", total: 2, byBuild: [1, 0, 0, 1, 0] },
+    { class: "other: the conversation could not be read", total: 1, byBuild: [0, 0, 0, 0, 1] },
+  ], "each class by its place in the order they are read, then what no class names")
   assert.deepEqual(report.authors, [
     { author: "main", cuts: 3, sub: 0, unread: 0 },
     { author: "native", cuts: 2, sub: 0, unread: 1 },
@@ -145,9 +149,29 @@ test("health: the notes a staged call carries are its reasons, each once, to the
   ], "two entries dropped for one reason count once")
 })
 
+test("health: refusals by class and build — a call that refused, failed or staged no edit counts once", () => {
+  const cuts = [cut("ses_a", 1, { build: "0.40.0" })]
+  const beside = call("ses_a", 2, `${STAGED.slice(0, STAGED.indexOf(" Continue with"))} Edit not staged: the shell beside it is not a file edit or write. The compactor will generate from the staged boundary.${STAGED.slice(STAGED.indexOf(" Continue with"))}`)
+  cuts.push(cut("ses_a", 3, { build: "0.40.0" }))
+  const calls = [beside,
+    call("ses_a", 4, "", { reading: read("", "error", "tool.input-json", "The tool input could not be parsed as JSON") }),
+    call("ses_a", 5, REFUSED)]
+  cuts.push(cut("ses_a", 6, { build: "0.41.0" }))
+  calls.push(call("ses_a", 7, PENDING), call("ses_a", 8, SIZE))
+  const report = health(calls, cuts, false)
+  assert.deepEqual(report.refusals, [
+    { class: "host input", total: 1, byBuild: [0, 1] },
+    { class: "beside", total: 1, byBuild: [0, 1] },
+    { class: "guard", total: 1, byBuild: [0, 1] },
+  ], "each class by its place in the order they are read, over the window newest first; a staged call whose edit staged nothing, by the build of the cut answering it")
+  assert.deepEqual(report.builds.map((build) => [build.build, build.calls, build.classes.refused, build.classes.failed, build.classes.pending, build.classes.size]),
+    [["0.41.0", 2, 0, 0, 1, 1], ["0.40.0", 3, 1, 1, 0, 0]],
+    "0.40.0's column of 3 is its refusal, its failure and its staged call that staged no edit; the pending and the size call count nowhere")
+})
+
 test("health: nothing to read", () => {
   assert.deepEqual(health([], [], false), {
-    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], windows: [], reasons: [], authors: [],
+    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], windows: [], refusals: [], reasons: [], authors: [],
   })
 })
 
@@ -195,6 +219,10 @@ const REPORT = {
   windows: [
     { from: PRE, to: "0.39.0", lastCut: NOV, firstCut: NOV + 20 * DAY, calls: 3 },
     { from: "0.39.0", to: "0.40.0", lastCut: NOV + 20 * DAY, firstCut: DEC + HOUR, calls: 1 },
+  ],
+  refusals: [
+    { class: "host schema", total: 1, byBuild: [0, 0, 1] },
+    { class: "guard", total: 1, byBuild: [0, 0, 1] },
   ],
   reasons: [
     { why: "failed: invalid arguments: state[]: Expected string", total: 1, byBuild: [0, 0, 1] },
@@ -285,7 +313,7 @@ test("ocq health: the calls of every session, by build, reason and author", asyn
   const { db } = await fixture(t)
   assert.deepEqual(JSON.parse(run(db, "health", "--json").out), REPORT, "eight call rows, two repeated, in three sessions; five compactions stand")
   assert.deepEqual(JSON.parse(run(db, "health", "--all", "--json").out), REPORT, "fewer builds than the window: --all shows the same")
-  const [counted, byBuild, upgrades, why, authors] = run(db, "health").out.split("\n\n")
+  const [counted, byBuild, upgrades, refusals, why, authors] = run(db, "health").out.split("\n\n")
   assert.equal(counted, "calls 8 rows, 2 repeats folded, 3 sessions, 2026-11-01 to 2026-12-10;  cuts 7 rows, 2 repeats folded")
   assert.deepEqual(cells(byBuild), [
     ["by build:"],
@@ -300,6 +328,12 @@ test("ocq health: the calls of every session, by build, reason and author", asyn
     ["pre-0.35", "0.39.0", "2026-11-01 00:00", "2026-11-21 00:00", "3"],
     ["0.39.0", "0.40.0", "2026-11-21 00:00", "2026-12-01 01:00", "1"],
   ], "oldest first, to the minute")
+  assert.deepEqual(cells(refusals), [
+    ["refusals by class and build — a call that refused, failed or staged no edit counts once"],
+    ["CLASS", "0.40.0", "0.39.0", "PRE-0.35", "TOTAL"],
+    ["host schema", "0", "0", "1", "1"],
+    ["guard", "0", "0", "1", "1"],
+  ], "a class by its place in the order they are read")
   assert.deepEqual(cells(why), [
     ["why: calls naming each reason, by build — a call counts once per reason it reports"],
     ["WHY", "0.40.0", "0.39.0", "PRE-0.35", "TOTAL"],
@@ -325,7 +359,7 @@ test("ocq health: a database without a checkpoint call", async (t) => {
   const json = run(db, "health", "--json")
   assert.equal(json.status, 0, "a report of nothing is still a report")
   assert.deepEqual(JSON.parse(json.out), {
-    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], windows: [], reasons: [], authors: [],
+    calls: { rows: 0, folded: 0, sessions: 0, first: null, latest: null }, cuts: { rows: 0, folded: 0 }, builds: [], windows: [], refusals: [], reasons: [], authors: [],
   })
 })
 
