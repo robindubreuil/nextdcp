@@ -8,7 +8,7 @@ import { CLASSES, reasons, type Class, type Reading } from "./outcome.ts"
 
 /** Where a row was written: its session, and the session it was first written in — the same,
  *  unless the session was forked from another, whose rows it repeats up to the fork. */
-type Place = { session: string; root: string }
+export type Place = { session: string; root: string }
 
 /** One checkpoint call as the sweep read it: what its result said, and where it was made. */
 export type Call = Place & { seq: number; ordinal: number; created: number; id: string | null; reading: Reading }
@@ -75,8 +75,9 @@ function groupBy<K, V>(rows: Iterable<V>, key: (row: V) => K): Map<K, V[]> {
 /** The copy of each row that stands, and how many repeats were folded away. A session forked
  *  from another repeats that session's rows up to the fork; the row in the session that was
  *  not forked stands and, among copies of one, the one in the lowest session id — so a read
- *  is the same whatever order the rows came in. A row without a key is never folded. */
-function fold<T extends Place>(rows: readonly T[], key: (row: T) => string | null): { kept: T[]; folded: number } {
+ *  is the same whatever order the rows came in. A row without a key is never folded. `census`
+ *  folds by it too. */
+export function fold<T extends Place>(rows: readonly T[], key: (row: T) => string | null): { kept: T[]; folded: number } {
   const groups = new Map<string, T[]>()
   for (const row of rows) {
     const id = key(row)
@@ -103,6 +104,10 @@ function label(cut: Cut): string | null {
 
 /** A row's place in its session, as both commands read it: session, seq and ordinal. */
 const rowKey = (row: { session: string; seq: number; ordinal: number }) => `${row.session}:${row.seq}:${row.ordinal}`
+
+/** A call's class once the rows after it are read: a staged call's is how it ended. */
+export const classOf = (call: Call, ended: ReadonlyMap<string, End>): Class =>
+  call.reading.class === "staged" ? ended.get(rowKey(call))!.class : call.reading.class
 
 /** The calls that stand — a fork's repeats folded away — and how each staged call ended, by the
  *  rows after it in its own session: a compaction landed before a later call staged again — the
@@ -177,7 +182,6 @@ export class Builds {
 export function health(calls: readonly Call[], cuts: readonly Cut[], every: boolean): Health {
   const { kept: keptCalls, folded: foldedCalls, ended } = endings(calls, cuts)
   const { kept: counted, folded: foldedCuts } = fold(cuts, (cut) => `${cut.root}:${cut.seq}:${cut.created}`)
-  const classOf = (call: Call): Class => (call.reading.class === "staged" ? ended.get(rowKey(call))!.class : call.reading.class)
   const store = new Builds(cuts, ended)
 
   const buildOf = (call: Call): string => store.of(call)
@@ -195,7 +199,7 @@ export function health(calls: readonly Call[], cuts: readonly Cut[], every: bool
   for (const call of keptCalls) {
     const index = byBuild.get(place(buildOf(call)))!
     builds[index]!.calls++
-    builds[index]!.classes[classOf(call)]++
+    builds[index]!.classes[classOf(call, ended)]++
     builds[index]!.latest = Math.max(builds[index]!.latest ?? 0, call.created)
     sessions.add(call.session)
     first = first === null ? call.created : Math.min(first, call.created)

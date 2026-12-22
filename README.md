@@ -128,7 +128,7 @@ publishing a release are in [docs/installation.md](docs/installation.md).
 | `checkpoint_now` | Tool. Stages a cut: a working state replaces the conversation, authored by the main model or written by the compactor. |
 | `/memory` (**Show memory status**) | Command. Read-only snapshot of the context, the threshold, the last provider usage and the last scheduling decision. |
 | `/compact-model` (**Select compaction model**) | Command. Per-session policy for the model that generates a cut. |
-| `ocq` | Command-line inspector. A strictly read-only view of the OpenCode session database: [docs/ocq.md](docs/ocq.md). |
+| `ocq` | Command-line inspector. A strictly read-only view of the OpenCode session database, with `ocq health` and `ocq census` counting the plugin's own calls by build and by day: [docs/ocq.md](docs/ocq.md). |
 | `nextdcp.memory` RPC | `get({ sessionID })` returns the same read-only status as `/memory` for a local API client. |
 
 ### Your first checkpoint

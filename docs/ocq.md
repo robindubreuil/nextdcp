@@ -30,6 +30,7 @@ ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
 ocq health    [--all] [--json]
+ocq census    [--limit N | --all] [--json]
 ocq --version
 ```
 
@@ -149,7 +150,25 @@ first: `note: state above target` (builds before 0.43.0), a refusal's head, a
 failed call's error type and the fields an invalid-argument error names, or what
 a dropped entry was dropped for — each reason once per call.
 
-`--limit` (default 30; 1 for a session's `state`) keeps the rows nearest the
+`ocq census` counts the same plugin's two tools — `checkpoint_now` and
+`recall` — day by day over the `--limit` days ending today (default 14;
+`--all`, from the first day with a call), each day the process's own (`TZ=UTC`
+gives UTC) and a silent day a zero row. A checkpoint call is counted as
+`health` counts it — a staged call by how it ended, one that staged nothing by
+its class — beside the day's completed cuts by author. A recall call is
+counted once it is over, by what its result is: `FETCH` or `SEARCH` for what
+fit, `TRUNC` for a read or a search cut for size, `MISS` for an answer that
+nothing matched, `REFUSED` for one about the input, `ERROR` for a failure —
+beside the tool's own time over the day's searches (`P50`/`P90 MS`, a cut
+search too) and the result characters (`OUT`). `WHY` lists what the calls of
+the days shown blamed: a checkpoint call's reasons as `health` reads them, a
+recall refusal or failure by the head of what it answered. Where `health`
+answers *which build*, `census` answers *which day*: it is the view for
+whether a change moved a number — fewer `SIZE` calls, faster searches, fewer
+refusals — read before the change and after it.
+
+`--limit` (default 30; 1 for a session's `state`; 14 days for `census`) keeps
+the rows nearest the
 present: the first N of a listing ranked newest or largest first (`sessions`,
 `calls all`, `cuts all`, `state all`), and the latest N of one read oldest
 first (`messages`, a session's `calls`, a session's cuts, a session's

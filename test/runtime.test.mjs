@@ -18,6 +18,7 @@ import { createController, install } from "../src/runtime.ts"
 import { BUILD, carriedNote } from "../src/memory.ts"
 import { createProjectStore, createStore, dropWriteJournal, rowCalls } from "../src/store.ts"
 import { ALSO_SHOWN } from "../src/recall.ts"
+import { classify } from "../src/census.ts"
 
 // Node's dependency-free tests replace only Plugin.define, whose v2.3.2 implementation
 // returns its argument. Live-service checks exercise the real installed SDK.
@@ -237,6 +238,23 @@ test("compaction archives every original before generation and recall retrieves 
   assert.match(await h.controller.recall("s", { id: "E1", query: "currentcontextneedle" }), /No matching/, "a label under id beside a query is that episode's search")
   assert.match(await h.controller.recall("s", { id: "tool-1", query: "x" }), /either id or query, not both/)
   assert.match(await h.controller.recall("s", { id: "E1", page: 0 }), /positive safe integer/)
+})
+
+// The drift test: what the runtime answers is classed by the census's reader as `ocq census`
+// counts it, so a wording change in recall.ts that would miscount shows here first.
+test("recall's answers read back as the census classes them", async () => {
+  const h = harness()
+  h.state.rows = [user("u1", "exact user wording with archiveneedle"), running("c1")]
+  const compact = event()
+  await h.controller.onCompaction(compact)
+  h.state.rows = [completed("c1", compact.result), user("live", "currentcontextneedle")]
+  const shape = async (input) => { const { class: class_, search } = classify("completed", await h.controller.recall("s", input)); return [class_, search] }
+  assert.deepEqual(await shape({ id: "E1" }), ["fetch", false], "a read")
+  assert.deepEqual(await shape({ id: "catalog" }), ["fetch", false], "the catalog is a read")
+  assert.deepEqual(await shape({ query: "archiveneedle" }), ["search", true], "a search")
+  assert.deepEqual(await shape({ query: "currentcontextneedle" }), ["miss", false], "a miss")
+  assert.deepEqual(await shape({ id: "tool-1", query: "x" }), ["refused", false], "an answer about the input")
+  assert.deepEqual(await shape({ id: "nope" }), ["miss", false], "an unknown id is a miss, not a failure")
 })
 
 test("episode-scoped queries include only that episode's dialogue, notes, call and row originals", async () => {

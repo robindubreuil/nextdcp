@@ -1501,6 +1501,35 @@ rather than being counted as one more class); a per-entry unreadable row for a
 drop entry (measured on the live database: 2,254 entries in 1,039 notes, all
 parsed — the note-level `dropped: unreadable` remains as the backstop).
 
+`ocq census` (`census.ts`) counts the same calls by day instead of by build:
+the two tools the plugin adds, `checkpoint_now` and `recall`, over the
+`--limit` days ending today (default 14) or from the first day with a call.
+It is a leaf like `health` — the caller reads every row in one snapshot and
+hands them over — and reuses its parts unchanged: `endings` for a staged
+call's outcome, `classOf` for one that staged nothing, `fold` for the rows a
+forked session repeats. A checkpoint call is classed exactly as `health`
+classes it, so the two views cannot disagree about one call; the nine
+classes and the cuts by author are summed per day. A recall call is counted
+once it is over — a call still going has no result to read, and is not a
+failure for the moment — by `classify`, which reads the first line of the
+joined text parts: the result shapes `recall.ts` writes (`recall …`,
+`Archive catalog`, `Historical evidence`, the `No …` and `Nothing is
+archived` openings and the `recall gap.` ending) sort into `fetch`, `search`,
+`trunc`, `miss` and `refused`, and anything else into `refused` with the
+head of the text as its reason. Because that reading rests on `recall.ts`'s
+wording, the drift test in `test/runtime.test.mjs` classes the harness's own
+answers through `classify`: a fetch, a search, a miss and a refusal, so a
+wording change that would miscount fails there first. A result that is not
+`completed`, is empty, or opens on `Recall unavailable` is `error`, named as
+`health` names a failure — the type first, then the head of the message.
+Days are the process's own zone, so `TZ=UTC` gives UTC; a day without a call
+prints a zero row, since an absent day is itself a finding. The tool's own
+time is taken over the searches only (a cut search too — its cost is the
+search's), at the half and the ninth decile, as the nearest value observed
+rather than an interpolated one. Not taken: a cap on the `why` table (it is
+sorted by count, and its length is the number of distinct reasons — the
+work is to shrink the reasons, not the list).
+
 A session's `state` opens the checkpoint chain behind the head: `--limit N`
 keeps the latest N records and `--all` the whole chain, oldest first, each
 block numbered `chain k of n` — the place a record has on the chain, not the
@@ -1572,6 +1601,7 @@ src/
   cli.ts         ocq, a read-only inspector for the local OpenCode session database
   outcome.ts     what a checkpoint result says — phrases, classes and reasons — as the runtime writes it and ocq reads it back
   health.ts      the build a call is laid to (Builds); ocq health: calls by build and outcome, upgrade windows, cuts by author
+  census.ts      ocq census: the plugin's two tools by day — checkpoint outcomes, recall result classes and search time, reasons
   guards.ts      shared tolerant-input guards
   recall.ts      readable originals, media, pagination, addresses and BM25
   tokens.ts      text/media estimates
