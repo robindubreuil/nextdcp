@@ -20,6 +20,10 @@ export const TEXT = {
   untouched: ". Nothing was truncated or requested.",
   /** A refusal for what the edit says — its schema, language or proof: no base is kept. */
   editRefused: ". Nothing of this edit was kept: send it whole again.",
+  /** The same refusal over a kept base: that base stands, so the re-send may come in part. */
+  editRefusedOver: ". Nothing of this edit was kept; the earlier edit still carries — send the checkpoint again, in part or whole.",
+  /** A regenerate keeps the validated edit as the round's base: the re-send may come in part. */
+  kept: " Your edit is kept for this round: send the checkpoint again as the only call of your next step, in part or whole — what you leave out carries from it; {} drops it, and any other tool call lands the cut here, the compactor generating.",
   /** Over a staged edit: its cut lands anyway. */
   stands: " The earlier staged edit stands and its cut lands at your next step.",
   /** The base a refusal kept is spent: its round ended or a cut landed. */
@@ -89,8 +93,8 @@ export type Class = "cut" | "native" | "superseded" | "open" | "size" | "refused
 export const CLASSES: readonly Class[] = ["cut", "native", "superseded", "open", "size", "refused", "pending", "failed", "unknown"]
 
 /** What a staged result reports of the state it carries or left out; a call has each at most once. */
-export type Note = "resent" | "editNotStaged" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver" | "composed" | "asideSpent" | "asideGone"
-export const NOTES: readonly Note[] = ["resent", "editNotStaged", "dropped", "overTarget", "archiveLong", "restaged", "builtOver", "composed", "asideSpent", "asideGone"]
+export type Note = "resent" | "editNotStaged" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver" | "composed" | "asideSpent" | "asideGone" | "kept"
+export const NOTES: readonly Note[] = ["resent", "editNotStaged", "dropped", "overTarget", "archiveLong", "restaged", "builtOver", "composed", "asideSpent", "asideGone", "kept"]
 
 /** What one stored result says, before the rows after it are read. */
 export type Reading = {
@@ -163,6 +167,7 @@ export const NOTE_LABELS = {
   composed: "note: composed with the kept working",
   asideSpent: "note: composed, the kept working lost",
   asideGone: "note: kept working gone",
+  kept: "note: edit kept for the round, nothing staged",
 } as const satisfies Partial<Record<Note, string>>
 
 /** Why a call is counted in the table of reasons, each reason once: what it
@@ -243,7 +248,7 @@ export function read(result: unknown, status: unknown, errorType: unknown = null
   const rest = (opening: string) => {
     const said = text.slice(opening.length), gone = said.indexOf(TEXT.asideGone)
     const body = gone === -1 ? said : said.slice(0, gone) + said.slice(said.indexOf(TEXT.asideRepair, gone) + TEXT.asideRepair.length)
-    return [TEXT.untouched, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent].reduce((left, tail) => left.replace(tail, ""), body)
+    return [TEXT.untouched, TEXT.editRefusedOver, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent].reduce((left, tail) => left.replace(tail, ""), body)
   }
   if (text.startsWith(OPEN.refused)) {
     return rest(OPEN.refused).includes(TEXT.size) ? { class: "size", notes, why: [] }

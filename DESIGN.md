@@ -254,7 +254,8 @@ tens, since the author's count runs under the tool's; never the rules, since the
 kept ones shrink nothing; under 100 it would not cover the cut, and the heavy
 ones are named to shorten together, with the call that sends them — or send
 `{}` for compactor generation. A refusal for size alone keeps the refused edit
-as the round's base (under staging, below): the retry's archive and omitted
+as the round's base (under staging, below), and since 0.52.0 so does a
+regenerate: the retry's archive and omitted
 fields carry from it, and a field it sends replaces its list, empty included.
 The old sentence — re-send the changed fields alone — was read as every field
 the author had changed: the retry wrote 955 tokens at the median over 284
@@ -298,7 +299,12 @@ checkpoint call, every other tool part must be a built-in file edit (`path`,
 still streaming holds its input as text and is refused, never hashed — and that
 has not failed. Anything else (a shell, a read, a second checkpoint, a failed
 edit) leaves the edit unstaged and the compactor generates: the answer names the
-call and asks for the checkpoint again as the only call of a step. Text, reasoning
+call, asks for the checkpoint again as the only call of a step, and says the
+edit is kept for the round — since 0.52.0 the regenerate keeps the validated
+edit as the round's base, as a size refusal does, so the re-send may come in
+part. Before, the author lost a note and a working state to a rule about the
+step, not the edit: 5 of the 99 calls on 0.47.0–0.50.0, four re-sending every
+key and one dropping the archive, refused again for it. Text, reasoning
 and other non-tool parts beside the call are ignored. Measured on one installation
 (2026-12-21): beside 5,107 `checkpoint_now` parts a message holds only `text`,
 `reasoning` and tool parts, and the file edits among them are 151 completed
@@ -325,30 +331,47 @@ being turned away: the boundary moves to that call, omitted fields carry forward
 from the state the earlier edit staged, its archive note stands when the later
 edit sends none of its own, and its retirements stand. An edit refused for its
 size alone is a base the same way, with nothing staged: its handoff passed every
-other check, so nothing it carries was refused. The next call of the round over
+other check, so nothing it carries was refused. Since 0.52.0 a regenerate keeps
+its edit as a base the same way — its step could not carry the cut, no evidence
+observation stood, the base checkpoint moved, or a row changed after authoring
+—: that handoff passed every check too. The next call of the round over
 the same checkpoint parses over it — its archive when the call sends none, its
 working state and its retirements — and is the edit that stages. That call's
-result says `Built over the refused edit of this round`, its digest compares
+result says `Built over the refused edit of this round`, naming each key the
+retry left out (`the archive, the objective and next carry from it`) and the
+archive's age in steps once two or more separate its row from the retry's
+(`the archive (written 2 steps ago)`), or `nothing of it carries`; its digest compares
 against the committed state, since the refused edit's own was never returned,
 and what the refused edit dropped is reported by the handoff that stands unless
 the retry settles it; a second size refusal stores the composed handoff, so a
 third call still reports the first edit's loss. The base is spent by a proposal
 alone — the first call built over it that stages an edit — and by `{}`; a call
-that stages none keeps it, the regenerate path and a retry whose own step
-cannot carry the cut included: its result says to send the checkpoint again,
-and that call, the state alone, still has the base's archive (before 0.45.0
+that stages none keeps it, a retry whose own step cannot carry the cut included:
+its result says the edit is kept for the round and to send the checkpoint again
+as the next step's only call, in part or whole, and a second regenerate stores
+the composed handoff, so that call, the state alone, still has the first edit's
+archive (before 0.45.0
 the base went with the first validating call, and the "again" was refused for
 want of conclusions). A retry refused for its schema, language or conclusions
-keeps it; the round's end, a staged revert, a later round or another checkpoint
+keeps it and says so (`Nothing of this edit was kept; the earlier edit still
+carries — send the checkpoint again, in part or whole`); the round's end, a
+staged revert, a later round or another checkpoint
 drops it. It is never a hold: no cut is staged at the refused call's boundary.
 
 Both carry paths carry the step record: a re-stage's proposal holds the earlier
 staging's steps and then its own, and a size-refused base keeps its step for the
 retry built over it — the base itself is never applied, so it is never judged
-alone. A carried step is judged again at staging, before anything is composed
+alone. A base a regenerate kept holds the steps whose content it carries that
+could still fail: none when its own step could not carry the cut, so the retry's
+proposal records its own step alone and the call beside the refused one is never
+judged against it — the retry is gated on its own fresh evidence observation,
+taken at its step, so what the first author never saw is seen; its own step
+too when the evidence moved after authoring, since that step can carry. A
+carried step is judged again at staging, before anything is composed
 over its edit: one that failed since refuses the call, restoring the earlier hold
 or dropping the base, and says so. A size refusal in a step that cannot carry a
-cut keeps no base either, and its refusal says both. A second checkpoint call of
+cut keeps no base either — the ceiling's refusal comes first — and its refusal
+says both. A second checkpoint call of
 the same step is told that the other holds the staging and that its edit was not
 staged, and still regenerates at the cut. `{}` over a staged edit is refused
 before the hold, a base or the gate is touched: the staged edit was validated

@@ -3552,6 +3552,20 @@ test("a composed edit refused on its content says the kept working went with it,
     new RegExp(`^${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`), "the kept working went with the refused call: the next stages over nothing")
 })
 
+test("a composed edit whose step cannot carry a cut is kept as the round's base, the kept working in it: a retry in part stages over it", async () => {
+  const h = await asideHarness()
+  await publishCheckpoint(h, { working: { objective: "Composed first." } })
+  const bash = [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }]
+  const kept = await publishCheckpoint(h, { archive: NOTE }, true, callAt(2), bash)
+  assert.match(kept.output, /^Prepared:.*Composed with the working kept from the earlier call of this round\. Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Your edit is kept for this round:.*compactor generating\./,
+    "the composed edit is the base: the kept working went nowhere, and nothing says it went")
+  const retry = await publishCheckpoint(h, { working: { state: ["Fact: kept through the base."] } }, true, callAt(3))
+  assert.match(retry.output, /^Prepared:.*Built over the refused edit of this round: the archive, the objective and next carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Objective reworded — was: "Continue current work"\. Continue with/,
+    "the archive, the kept objective and the committed next carry from the base to a state-only retry")
+  await compactRows(h, [...h.state.rows, running("c1")])
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working, { objective: "Composed first.", constraints: [], state: ["Fact: kept through the base."], next: ["Continue the task"], references: [] })
+})
+
 test("a kept working outlived by its round, or by a cut, is named where a call would have composed it — on both returns", async () => {
   for (const [outlived, reason, input, said] of [
     [async (h) => { await h.controller.onRoundEnded("s"); h.state.info = { model, time: { busy: 2 } } }, "its round ended", { archive: NOTE },
@@ -4816,7 +4830,7 @@ test("a step that cannot carry a cut leaves the edit to the compactor, naming th
   h.state.rows = [user("u1", "work")]
   const streaming = await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "NOT_STAGED" }), true, toolContext,
     [{ type: "tool", id: "edit-1", name: "edit", state: { status: "running", input: '{"path":"src/a.ts","oldStr' } }])
-  assert.match(streaming.output, /^Prepared:.*Edit not staged: the edit beside it is still streaming\. The compactor will generate from the staged boundary\. Send the checkpoint again as the only call of your next step, the edit whole; any other tool call lands the cut here, the compactor generating\./,
+  assert.match(streaming.output, /^Prepared:.*Edit not staged: the edit beside it is still streaming\. The compactor will generate from the staged boundary\. Your edit is kept for this round: send the checkpoint again as the only call of your next step, in part or whole — what you leave out carries from it; \{\} drops it, and any other tool call lands the cut here, the compactor generating\./,
     "a streaming part holds its input as text: refused, never hashed")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(cut.metadata.nextdcp.author, "compactor")
@@ -4827,7 +4841,94 @@ test("a step that cannot carry a cut leaves the edit to the compactor, naming th
   assert.match((await publishCheckpoint(over, edit({ ...over.state.handoff.working, objective: "EARLIER" }))).output, /edit staged/)
   const beside = await publishCheckpoint(over, edit({ ...over.state.handoff.working, objective: "LATER" }), true, callAt(2),
     [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" }, content: [{ type: "text", text: "a.ts" }] } }])
-  assert.match(beside.output, /^Prepared:.*Re-staged over the earlier call of this round: this call's boundary replaces it\. Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Send the checkpoint again as the only call of your next step, the edit whole; any other tool call lands the cut here, the compactor generating\./)
+  assert.match(beside.output, /^Prepared:.*Re-staged over the earlier call of this round: this call's boundary replaces it\. Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Your edit is kept for this round:.*compactor generating\./)
+  // The boundary is bare again, so a checkpoint call alone does not land its cut: the retry reaches the base.
+  const retry = await publishCheckpoint(over, shrunk(), true, callAt(3))
+  assert.match(retry.output, /^Prepared:.*Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive, the objective and next carry from it\. Validated working-state edit staged/,
+    "the base kept by the refusal holds the earlier staging's archive and the re-stage's objective and next")
+  assert.equal((await compactRows(over, [...over.state.rows, running("c1")])).metadata.nextdcp.author, "main")
+  assert.deepEqual((await over.store.getCheckpoint("c1")).working, { objective: "LATER", constraints: [], state: ["Fact: the detail lives in notes.md."], next: ["Continue the task"], references: [] })
+})
+
+test("an edit kept from a step that cannot carry a cut is the round's base: the retry in part stages over it, on its own step alone", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  const beside = [{ type: "tool", id: "edit-1", name: "edit", state: { status: "running", input: '{"path":"src/a.ts","oldStr' } }]
+  const kept = await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "KEPT" }), true, toolContext, beside)
+  assert.match(kept.output, /^Prepared:.*Edit not staged: the edit beside it is still streaming\. The compactor will generate from the staged boundary\. Your edit is kept for this round: send the checkpoint again as the only call of your next step, in part or whole — what you leave out carries from it; \{\} drops it, and any other tool call lands the cut here, the compactor generating\./,
+    "nothing of the edit was refused: it is kept for a retry, in part or whole")
+  const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
+  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive, the objective and next carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/,
+    "the state alone stages: the kept archive, objective and next carry, and the note names them")
+  // The base's step is not the proposal's record: its streaming edit is no recordable sibling, and
+  // the cut lands all the same — a recorded step holding it would fail as changed after staging.
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(cut.metadata.nextdcp.author, "main", "the proposal records the retry's step alone")
+  assert.equal((await h.store.getCheckpoint("c1")).episode.summary, "Title: Main-authored checkpoint\nCurrent work and exact next action.", "the kept edit's archive")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working, { objective: "KEPT", constraints: [], state: ["Fact: the detail lives in notes.md."], next: ["Continue the task"], references: [] })
+
+  // The retry is judged on what it saw: a result of the base's own step arriving after it was authored
+  // is evidence the author never saw, and the cut regenerates as for any staged edit.
+  const late = harness({ idle: false, budget: false })
+  late.state.rows = [user("u1", "work")]
+  const streaming = [{ type: "tool", id: "edit-1", name: "edit", state: { status: "running", input: '{"path":"src/a.ts","oldStr' } }]
+  await publishCheckpoint(late, edit({ ...late.state.handoff.working, objective: "KEPT" }), true, toolContext, streaming)
+  assert.match((await publishCheckpoint(late, shrunk(), true, callAt(2))).output, /edit staged/)
+  settle(streaming[0])
+  assert.equal((await compactRows(late, [...late.state.rows, running("c1")])).metadata.nextdcp.author, "compactor")
+  assert.match(await late.storage.get("sessions/s/model/warning"), /Conversation evidence changed after the model authored the edit/)
+})
+
+test("{} consumes an edit kept from a step that cannot carry a cut; a retry refused in validation leaves it standing, and each result says which", async () => {
+  const bash = () => [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }]
+  const spent = harness({ idle: false, budget: false })
+  spent.state.rows = [user("u1", "work")]
+  assert.match((await publishCheckpoint(spent, edit({ ...spent.state.handoff.working, objective: "KEPT" }), true, toolContext, bash())).output, /Your edit is kept for this round:.*\{\} drops it,/)
+  assert.match((await publishCheckpoint(spent, {}, true, callAt(2))).output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary replaces it\. The compactor will generate the working state at the staged boundary\. Continue with/,
+    "{} delegates to the compactor and consumes the base, as the kept text says it does")
+  assert.match((await publishCheckpoint(spent, shrunk(), true, callAt(3))).output, /^Not admitted: an authored edit needs archive conclusions: .*your working is kept for this round: send \{"archive":"…"\} alone; \{\} asks the compactor to generate instead\.$/,
+    "no base stands for a state-only edit, and none is spoken of: the working is kept as any archive-less call's")
+
+  const refused = harness({ idle: false, budget: false })
+  refused.state.rows = [user("u1", "work")]
+  await publishCheckpoint(refused, edit({ ...refused.state.handoff.working, objective: "KEPT" }), true, toolContext, bash())
+  const stray = await publishCheckpoint(refused, edit({ ...refused.state.handoff.working, objective: "STRAY_NEVER_LANDS", progres: "a typo" }), true, callAt(2))
+  assert.match(stray.output, /^Not admitted: Invalid checkpoint edit schema: unknown field progres; working takes objective, replyLanguage, addRules \(alias constraints\), lanes, state, next, references\. Nothing of this edit was kept; the earlier edit still carries — send the checkpoint again, in part or whole\.$/,
+    "a validation refusal keeps nothing of its own edit, and says the base stands: the re-send may come in part")
+  assert.match((await publishCheckpoint(refused, shrunk(), true, callAt(3))).output, /^Prepared:.*Built over the refused edit of this round: the archive \(written 2 steps ago\), the objective and next carry from it\. Validated working-state edit staged/,
+    "the base outlived the refusal, its archive two steps old at the retry")
+})
+
+test("a second refusal of the same kind refreshes the kept base with the composed edit: the next retry carries what each earlier call sent", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  const bash = [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }]
+  await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "FIRST" }), true, toolContext, bash)
+  const second = await publishCheckpoint(h, shrunk({ objective: "SECOND" }), true, callAt(2), bash)
+  assert.match(second.output, /^Prepared:.*Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Your edit is kept for this round:.*compactor generating\./,
+    "the retry validated over the base, and its own step cannot carry: the base is refreshed, never spent")
+  const third = await publishCheckpoint(h, { working: { objective: "THIRD" } }, true, callAt(3))
+  assert.match(third.output, /^Prepared:.*Built over the refused edit of this round: the archive \(written 2 steps ago\), the state and next carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Objective reworded — was: "SECOND"\. Continue with/,
+    "the first call's archive at its age, the second call's state and next: the refreshed base carries all three")
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(cut.metadata.nextdcp.author, "main")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working, { objective: "THIRD", constraints: [], state: ["Fact: the detail lives in notes.md."], next: ["Continue the task"], references: [] })
+})
+
+test("a base's retirements are named among what a retry carries; one that re-sends all the rest is told the base lends nothing else", async () => {
+  const own = { archive: "Title: Retry\nThe retry concluded the work.", working: { objective: "RESENT", state: [], next: [], references: [] } }
+  const plain = harness({ idle: false, budget: false })
+  plain.state.rows = [user("u1", "work")]
+  await publishCheckpoint(plain, oversized())
+  assert.match((await publishCheckpoint(plain, own, true, callAt(2))).output, /Built over the refused edit of this round: nothing of it carries\./)
+  const constraint = "Do not disturb the active plugin.", quote = "You may now replace the active plugin."
+  const retired = harness({ idle: false, budget: false })
+  retired.state.handoff.working.constraints = [constraint]
+  const seed = await compactRows(retired, [user("old", constraint), running("c0")])
+  await retired.controller.onCompactionFinished("s")
+  retired.state.rows = [completed("c0", seed), user("u1", quote)]
+  await publishCheckpoint(retired, { ...oversized(), retire: [{ constraint, quote }] })
+  assert.match((await publishCheckpoint(retired, own, true, callAt(2))).output, /Built over the refused edit of this round: the retirements carry from it\./)
 })
 
 test("a re-stage over a staged step whose edit failed since is refused: the earlier staging stands, and its cut regenerates", async () => {
@@ -4940,7 +5041,8 @@ test("an edit refused for its size stays the round's base: the refusal names the
     "the landing: the field's size, the overshoot and half of it again or 200 — whichever is larger — out, to tens")
   assert.equal(h.state.prompts.length + h.state.stateless.length, 0, "a refusal generates nothing")
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
-  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/)
+  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Built over the refused edit of this round: the archive and the objective carry from it\. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Continue with/,
+    "the note names what the retry left to the base")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(cut.metadata.nextdcp.author, "main", "the retry's publication owns the cut")
   const saved = await h.store.getCheckpoint("c1")
@@ -4954,7 +5056,7 @@ test("a retry over a size-refused edit whose own step cannot carry a cut keeps t
   h.state.rows = [user("u1", "Ship Issue 2.")]
   assert.match((await publishCheckpoint(h, oversized())).output, /^Not admitted: the merged state.*then send state alone at ~\d+ tokens or less/)
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2), [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }])
-  assert.match(retry.output, /^Prepared:.*Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Send the checkpoint again as the only call of your next step: the refused edit still carries its archive and omitted fields; any other tool call lands the cut here, the compactor generating\./,
+  assert.match(retry.output, /^Prepared:.*Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Your edit is kept for this round: send the checkpoint again as the only call of your next step, in part or whole — what you leave out carries from it; \{\} drops it, and any other tool call lands the cut here, the compactor generating\./,
     "the retry validated over the base and came under the ceiling; only its step cannot carry the cut, and the tail says the base still carries")
   const again = await publishCheckpoint(h, shrunk(), true, callAt(3))
   assert.match(again.output, /^Prepared:.*edit staged/, "a call that staged no edit consumed nothing: the state-only call still carries the refused edit's archive")
@@ -5016,7 +5118,7 @@ test("a size refusal over a bare boundary keeps the base, and its repair names t
   const over = await publishCheckpoint(h, oversized(), true, callAt(2))
   assert.match(over.output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling by ~\d+: .*keep its path, then send state alone at ~1[78]\d0 tokens or less \(now ~2\d{3}\), leaving the other fields out — they carry from this edit: \{"working":\{"state":\[…\]\}\} — or send \{\} for compactor generation, either as the only call of your next step: any other tool call lands the cut at the staged boundary, the compactor generating\. Nothing was truncated or requested\.$/,
     "the retry or {} as the next step's only call: anything else lands the boundary's cut")
-  assert.match((await publishCheckpoint(h, shrunk(), true, callAt(3))).output, /^Prepared:.*Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged/,
+  assert.match((await publishCheckpoint(h, shrunk(), true, callAt(3))).output, /^Prepared:.*Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive and the objective carry from it\. Validated working-state edit staged/,
     "the base outlived the refusal over the bare boundary: the retry carries from it")
 })
 
@@ -5035,7 +5137,7 @@ test("a retry that sends its own archive borrows no note, and the result does no
   h.state.rows = [user("u1", "work")]
   await publishCheckpoint(h, oversized({ next: ["Settle the reviews."] }))
   const retry = await publishCheckpoint(h, { ...shrunk(), archive: "Title: Retry\nThe retry's own conclusions." }, true, callAt(2))
-  assert.match(retry.output, /^Prepared:.*Built over the refused edit of this round: the omitted fields carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules/, "the note is the retry's; only the omitted fields carry")
+  assert.match(retry.output, /^Prepared:.*Built over the refused edit of this round: the objective and next carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules/, "the note is the retry's, naming the keys it left out: the archive is its own")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal((await h.store.getCheckpoint("c1")).episode.summary, "Title: Retry\nThe retry's own conclusions.", "the cut keeps the retry's note")
 })
@@ -5104,10 +5206,10 @@ test("the regenerate path over a size-refused base stages no edit and keeps the 
   h.state.rows = [user("u1", "work")]
   await publishCheckpoint(h, oversized(), false)
   const retry = await publishCheckpoint(h, shrunk(), false, callAt(2))
-  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Edit not staged: No current main-model evidence observation is available\. The compactor will generate from the staged boundary\. Send the checkpoint again as the only call of your next step: the refused edit still carries its archive and omitted fields; any other tool call lands the cut here, the compactor generating\./)
+  assert.match(retry.output, /^Prepared: the compact state is staged at this step boundary\. Edit not staged: No current main-model evidence observation is available\. The compactor will generate from the staged boundary\. Your edit is kept for this round: send the checkpoint again as the only call of your next step, in part or whole — what you leave out carries from it; \{\} drops it, and any other tool call lands the cut here, the compactor generating\./)
   const again = await publishCheckpoint(h, shrunk(), true, callAt(3))
-  assert.match(again.output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive and the omitted fields carry from it\. Validated working-state edit staged/,
-    "nothing was consumed by a call that staged no edit: the base is spent by a proposal alone")
+  assert.match(again.output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Built over the refused edit of this round: the archive \(written 2 steps ago\) and the objective carry from it\. Validated working-state edit staged/,
+    "nothing was consumed by a call that staged no edit: the base is spent by a proposal alone; the archive's age counts the assistant steps since it was written")
 })
 
 test("an explicit empty archive over a size-refused base is refused and carries nothing; the base stands for the next call", async () => {

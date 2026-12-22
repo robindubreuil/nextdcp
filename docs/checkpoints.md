@@ -41,8 +41,10 @@ checkpoint_now({
   replyLanguage, addRules (alias constraints), lanes, state, next, references`), and a lane's, a
   rule's or a reference's key by its place (`working.lanes[2]: unknown staus; expect lane,
   status, doneWhen, evidence`). Nothing of a refused edit is kept — its result ends
-  `Nothing of this edit was kept: send it whole again.` — where a refusal for size keeps
-  the edit as the round's base, and one for a missing archive keeps the `working` and
+  `Nothing of this edit was kept: send it whole again.`, or over a base the round keeps
+  `Nothing of this edit was kept; the earlier edit still carries — send the checkpoint
+  again, in part or whole.` A refusal for size, or a step that cannot carry the cut,
+  keeps the edit as the round's base, and one for a missing archive keeps the `working` and
   `retire` it sent, for the round (below). Before 0.47.0 the tool's schema was closed at its two
   objects and the host deleted a key they did not list without a word: a misspelled
   `state` or a field sent at the root vanished before anything could name it.
@@ -261,8 +263,10 @@ checkpoint_now({
   round over the same checkpoint sends only what it shortened — the archive and
   the fields it leaves out carry from the refused edit, and a field it does send
   replaces its list, empty included, which is how the state shrinks. That
-  call's result says `Built over the refused edit of this round: the archive and
-  the omitted fields carry from it.`, compares its digest against the committed
+  call's result names what it carries — `Built over the refused edit of this round:
+  the archive and the state carry from it.`, the archive's age in steps once two or
+  more separate the calls (`the archive (written 2 steps ago)`), or `nothing of it
+  carries` when the retry re-sent all —, compares its digest against the committed
   state and reports what the refused edit dropped. `{}`, a prompt, the round's
   end or a landed cut ends the base. A refused **re-stage** over a staged edit
   keeps the earlier staging instead: its cut lands at the next step and the
@@ -301,8 +305,16 @@ the hash of its input — and judged again at the cut, where each must have comp
 with the input it had, or the compactor regenerates, naming the step and the call; its
 result stays recallable by id after the cut. Any other call beside the checkpoint (a
 shell, a read, a still-streaming edit) or an edit that failed leaves the edit unstaged
-and the compactor generates: the answer names the call and asks for the checkpoint
-again as the only call of a step. Two checkpoint calls in one step stage one — the
+and the compactor generates: the answer names the call, asks for the checkpoint
+again as the only call of a step, and says `Your edit is kept for this round` — the
+edit is the round's base, as a refused-for-size edit is (above), so the re-send may
+come in part: `{"working":{"state":[…]}}` alone carries the kept archive and every
+field left out, and its result names what it carries (`Built over the refused edit
+of this round: the archive and the objective carry from it.`). Any other tool call
+before then lands the cut at the bare boundary, the compactor generating, and
+takes the base with it; `{}` drops it. An edit refused on its content leaves the
+base standing and says so; a second refusal of the same kind keeps the latest
+edit, composed over the first. Two checkpoint calls in one step stage one — the
 second is told that the other holds the staging and that its edit was not staged — and
 `{}` never replaces a staged edit. At the actual cut the staged
 edit is revalidated against its base and against the evidence inside its own span:
@@ -376,12 +388,15 @@ safeguards remain; there is **no once-per-round limit** after a successful cut m
 the boundary. A later call in the same round **re-stages** instead of being turned
 away: the boundary moves to that call, omitted fields carry forward from the state
 the earlier edit staged, its archive note stands when the later edit sends none,
-and its retirements stand. An edit refused for its size alone is a base the same
+and its retirements stand. An edit refused for its size alone, or kept by a
+regenerate (its step could not carry the cut, or the evidence moved after it
+was authored), is a base the same
 way, with nothing staged or over a bare boundary — a step calling
 `checkpoint_now` alone lands no bare boundary's cut, so the retry reaches the
-base as the next step's only call — until a later call stages an edit over it;
-one that stages none, a regenerate or a retry whose step cannot carry the cut,
-leaves it whole, and `{}`, a prompt, the round's end or a landed cut ends it.
+base as the next step's only call, in part or whole — until a later call stages
+an edit over it; one that stages none keeps it, a second regenerate refreshing
+it with the composed edit, and `{}`, a prompt, the round's end or a landed cut
+ends it.
 Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs

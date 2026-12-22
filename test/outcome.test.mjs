@@ -66,7 +66,7 @@ test("read: the notes a staged result carries, and what they blame", () => {
     ["note: state above target"])
   assert.deepEqual(reasons(read(`${STAGED} Re-staged over the earlier call of this round: this call's boundary and edit replace it. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens.${NEXT}`, "completed")),
     ["note: re-staged over the earlier call of the round"])
-  assert.deepEqual(reasons(read(`${STAGED} Built over the refused edit of this round: the archive and the omitted fields carry from it. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens.${NEXT}`, "completed")),
+  assert.deepEqual(reasons(read(`${STAGED} Built over the refused edit of this round: the archive and the objective carry from it. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens.${NEXT}`, "completed")),
     ["note: built over the refused edit of the round"])
   const archive = staged(" Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Archive note: 410 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.")
   assert.deepEqual(archive, { class: "staged", notes: ["archiveLong"], why: [] })
@@ -76,6 +76,11 @@ test("read: the notes a staged result carries, and what they blame", () => {
   const notStaged = read(`${STAGED} Edit not staged: The base checkpoint changed. The compactor will generate from the staged boundary.${NEXT}`, "completed")
   assert.deepEqual(notStaged, { class: "staged", notes: ["editNotStaged"], why: ["edit not staged: The base checkpoint changed"] })
   assert.deepEqual(reasons(notStaged), ["edit not staged: The base checkpoint changed"])
+  // A regenerate keeps the validated edit as the round's base: a note, so a retry in part can be counted.
+  const kept = read(`${STAGED} Edit not staged: the bash beside it is not a file edit or write. The compactor will generate from the staged boundary. Your edit is kept for this round: send the checkpoint again as the only call of your next step, in part or whole — what you leave out carries from it; {} drops it, and any other tool call lands the cut here, the compactor generating. Not yet committed; archived evidence becomes recallable after the cut.`, "completed")
+  assert.deepEqual(kept, { class: "staged", notes: ["editNotStaged", "kept"], why: ["edit not staged: the bash beside it is not a file edit or write"] })
+  assert.deepEqual(reasons(kept), ["edit not staged: the bash beside it is not a file edit or write", "note: edit kept for the round, nothing staged"])
+  assert.equal(refusal(kept), "beside", "the kept note changes no class")
   const dropped_ = staged(" Merged state: 1 state, 0 next, 2 kept rules, ~100 tokens. Dropped from the edit: constraint \"Make sure\" (not a quote from a user message); constraint \"Keep it simple.\" (retired on the user's words \"drop it\"; quote the user's newer words to restore it); retirement \"old rule\" (quote not found in a user message of this cut: the echo is not a user message); reference \"E9\" (not an archived episode id). Archive note: 410 words, at least twice the 150-word target.")
   assert.deepEqual(dropped_, {
     class: "staged", notes: ["dropped", "archiveLong"],
@@ -92,7 +97,8 @@ test("read: a kept working's three notes — composed, lost with an edit that st
   const composed = read(`${VALIDATED}${COMPOSED} Merged state: 1 state, 1 next, 0 kept rules (none new), ~100 tokens.${NEXT}`, "completed")
   assert.deepEqual(composed, { class: "staged", notes: ["composed"], why: [] })
   assert.deepEqual(reasons(composed), ["note: composed with the kept working"])
-  // A composed edit that staged nothing: its own reason first, then the two notes in the table's order.
+  // A composed edit that staged nothing (a result of 0.47.0–0.51.0; since 0.52.0 a regenerate keeps the
+  // composed edit as the base and says so instead): its own reason first, then the two notes in the table's order.
   const lost = read(`${STAGED}${COMPOSED} Edit not staged: its step is duplicated in the transcript. The compactor will generate from the staged boundary. Send the checkpoint again as the only call of your next step, the edit whole; any other tool call lands the cut here, the compactor generating.${LOST}${UNCOMMITTED}`, "completed")
   assert.deepEqual(lost, { class: "staged", notes: ["editNotStaged", "composed", "asideSpent"], why: ["edit not staged: its step is duplicated in the transcript"] })
   assert.deepEqual(reasons(lost), ["edit not staged: its step is duplicated in the transcript", "note: composed with the kept working", "note: composed, the kept working lost"])
@@ -106,6 +112,9 @@ test("read: a kept working's three notes — composed, lost with an edit that st
   const refusedOver = (tail) => read(`Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation. Nothing of this edit was kept: send it whole again.${tail}`, "completed")
   assert.deepEqual(refusedOver(gone("another checkpoint stands since a cut landed")),
     { class: "refused", notes: ["asideGone"], why: [NEEDS_CONCLUSIONS] }, "the gone notice's reason goes with it")
+  // Over a kept base the refusal says that base stands, so the re-send may come in part: never why either.
+  assert.deepEqual(read("Not admitted: an authored edit needs archive conclusions. Nothing of this edit was kept; the earlier edit still carries — send the checkpoint again, in part or whole.", "completed"),
+    { class: "refused", notes: [], why: ["refused: an authored edit needs archive conclusions"] })
   const spent = read(`Not admitted: ${LANGUAGE_FAILURE} (not in English: objective). Nothing of this edit was kept: send it whole again.${LOST}`, "completed")
   assert.deepEqual(spent, { class: "refused", notes: ["asideSpent"], why: ["refused: Write the note and the working state in English"] })
 })
