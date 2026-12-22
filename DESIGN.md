@@ -1667,7 +1667,10 @@ Local activation uses content-addressed, never-overwritten release directories
 it does not edit host configuration or publish to npm. Deliberately change the
 URI and verify the target session's explicit Location, since server defaults can
 differ from the terminal directory. Config watching applies the release without
-a service restart; retain the old URI for rollback. `ship` chains the cut —
+a service restart. Rollback is by reference: an install keeps the two newest
+install backups and the releases they name, and prunes the rest by that rule —
+never by count or age alone, since a run must not remove the target it has just
+printed. `ship` chains the cut —
 bump, commit, annotated tag — with `install:local` and the push, so a release
 is on the host before it is published and no step waits on being remembered.
 `release:gh` publishes a

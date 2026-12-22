@@ -12,7 +12,22 @@ on Linux. `npm run install:local` does the same and then switches OpenCode to
 that release: the configuration gets a dated `*.bak-nextdcp-install-*` copy
 beside it, only the nextdcp entry's package string changes — a GitHub spec is
 replaced the same way — and the previous one is printed as the rollback. With
-no nextdcp entry to replace it refuses and prints the one to add. To switch by
+no nextdcp entry to replace it refuses and prints the one to add.
+
+**Rollback and pruning.** The rollback is the URI on the `Previous (rollback):`
+line: put it back in place of the configured package and reload. So that it is
+still there when needed, an install prunes by reference, never by count or age
+alone. Kept: the release just configured, the two newest
+`*.bak-nextdcp-install-*` copies — the rollback steps — and every release they
+name, plus any release under 14 days old, which a server, another configuration
+or a launcher may still be using. Removed: the older install copies, every
+other release 14 days or older, and a `.staging-*` directory an hour old or
+more (an interrupted release leaves one); `Pruned:` reports the counts. A
+backup made by hand, such as `opencode.json.bak-nextdcp-<date>`, is never
+touched, but one that names a release just pruned no longer restores a working
+plugin, and a `note:` line says so — as it does for anything that could not be
+removed. Only release-shaped directories (`<version>-<16 hex digits>`) and
+staging directories are ever removed from the releases directory. To switch by
 hand, put the printed absolute file URI in place of the configured package,
 preserving the other settings:
 
