@@ -176,9 +176,15 @@ of a readable episode chain.
 `checkpoint_now` accepts `archive`, partial `working` fields, and optional
 `retire: [{ constraint, quote }]`. Its base is the **latest canonical working state**,
 including earlier main-authored edits, not a frozen compactor seed. Omitted fields
-carry forward; present lists replace their predecessors, `constraints` excepted —
-omission drops none of its rules, as the tool description, the field's
-description and the heading over the kept rules all say. Standing rules remain
+carry forward; present lists replace their predecessors, the rules excepted —
+omission drops none of them, as the tool description, the field's description and
+the heading over the kept rules all say. An edit sends new rules as `addRules`,
+since 0.51.0 — named for what it takes, as `retire` is, where `constraints` named
+it like the list the summary shows and so invited a copy of that list (the
+re-send measure below). `constraints` stays as its alias, read wherever the
+author's shape is parsed; the compactor's handoff and the stored record keep it.
+Both names in one call make one list, the alias's entries first, so a copied rule
+is judged a re-send and what follows still admits. Standing rules remain
 protected until explicitly retired with new-user evidence or gathered by a
 main-authored edit. Each rule the author sends is judged on its own (section 4):
 a formulation `{ rule, quote }` whose quote resolves to user text — the new cut's
@@ -198,6 +204,29 @@ not replayed after the cut, and only its settled tails are searchable —
 labeled, unverified, ranked below evidence — so what it worked out must be
 written where the archive keeps it. `{}` is not an edit: it delegates to the
 compactor, whose handoff already requires a note. There is no appended notes log.
+
+An edit that forgets the note keeps what it sent. That refusal used to discard
+the `working` beside the missing note: 12 of 312 calls on 0.46.0–0.47.0 (3.8%),
+eight sending `working` alone, and nine follow-ups rewrote working and archive
+together. Since 0.51.0 the runtime keeps the `working` and `retire` of such a
+call on the session entry for its round and answers that they are kept — `send
+{"archive":"…"} alone`. The next edited call of the same round and checkpoint
+that sends no working of its own is composed with it: merged into the input
+inside the synchronous block that claims the hold, before validation, so nothing
+is staged unvalidated. A sent non-blank field replaces the kept one and an absent
+or empty one carries; an own `retire` alone composes nothing. The kept working
+is spent by the first call that composes it, whatever that call's outcome — the
+one re-keep is the same refusal again over a title-only archive, set again from
+the composed input — a staged edit or a live base lends its archive, so the
+refusal never meets one. No event clears it; the next call judges whether its
+round and checkpoint still stand. A composed edit says so;
+refused on its content, or failed where no fresh base carries it, it says the
+kept working went with it; outlived and about to be composed, the call is told
+it is gone and why (`its round ended`, `another checkpoint stands since a cut
+landed`), as a spent size-refused base is. Only a reload loses it without a
+word, as a reload loses the staging. A silent loss of a state update is the
+worst outcome here; the outcome's why records `composed: kept working staged`
+and `aside gone: <reason>`, and `ocq health` shows both by build.
 
 Validate the merged edit before admission. Without structured prior state, only
 the objective is required; the other fields start empty, or `{}` requests
@@ -350,7 +379,8 @@ handoff may hold only the changed fields: present lists replace whole fields,
 omitted fields carry forward, and the merged whole receives the same validation
 as a full handoff. Kept rules are the one thing the handoff need not carry again:
 the heading over them, the field's description and the tool description say so,
-and omission drops no rule of `constraints`. A stateless compaction model receives the prior state with
+and omission drops no rule of the rules list — `constraints` in the handoff's
+shape, `addRules` in a main-authored edit, either name read. A stateless compaction model receives the prior state with
 rule texts alone, never their proofs; it proposes new rules and may neither
 restate nor gather standing ones — a gather is refused by name, every rule stands.
 It is asked to copy the objective unchanged from the previous state, one sentence
@@ -490,7 +520,26 @@ an empty one: a model that sent nothing to change meant exactly that.
   without spaces), then a loose location of the author's words in the user's
   sentence — every candidate word in order inside
   one window of at most `max(12, 3n)` source words, or else a window of `n ≥ 4`
-  source words sharing four fifths of its words with the candidate. The stored
+  source words sharing four fifths of its words with the candidate — and, since
+  0.51.0, last the quote's **gist**: `n` content stems of 3 to 40 (negations kept
+  as `not`, stop words dropped, endings reduced — `src/words.ts`), at least
+  `⌈4n/5⌉` of them lying in order inside the shortest run of the source's stems
+  that covers them, the run at most `2n` long and starting at a stem of the
+  quote; a negated quote needs a negated run, a run may be negated where the
+  quote is not; the run's own sentence is the proof. It is for the paraphrase:
+  the eight calls on 0.46.0–0.47.0 that dropped a rule as `not a quote from a
+  user message` were all subagent sessions whose sole user row is the brief,
+  each string a rule of it in other words (`Do not edit the repo; findings only`
+  for `do not edit any file in the repo`), and the child's whole rule set was
+  lost at its cut — a brief does not stay live across one. Of 17 such
+  paraphrases 7 locate. Against the six briefs, 35 invented rules: every one
+  that located inside the bound was a true paraphrase of a rule its brief
+  states; a false one needs a run of 49 or more stems (`Commit after every
+  change`) or fails coverage (`Never kill a process` — the brief's order is
+  process, kill). Twice the quote is the bound because `contained` already
+  tolerates `3n` raw words, about 1.9n content stems, and `1.5n` would drop
+  `Do not edit the repo; findings only` while changing nothing on the invented
+  side. The stored
   rule is `{ rule, quote, messageID, replaces? }`: the formulation the next
   context reads, and beside it the proof that is never rendered — the user's
   own text (the exact span, or on a loose hit the whole sentence around it, its
@@ -726,6 +775,28 @@ field's description says the same, and the tool description names
 `constraints` as the exception to `lists replace`. The measure is the share of
 first-after-cut checkpoints that still re-send, read with mine4.mjs on
 checkpoints authored after the install.
+
+The wording took the re-sends from 36–52% to about a tenth and no further: 32
+of 312 calls on 0.46.0–0.47.0, 116 of the 135 bare strings since 0.46.0 being
+kept rules copied back. The model's own recorded reason for one: "The
+constraints list replaces, so I must re-send all of them." Within a context the
+note teaches — 17 of 18 comply afterwards — and a cut wipes the lesson, so the
+residual is the first checkpoint after a cut. There the model writes the
+`working` field by field from what the summary shows it, and a field named like
+the summary's list of rules has a current value to copy. Every sentence that
+could say otherwise already said it; so, since 0.51.0, the name says it. An edit
+takes new rules as `addRules`, the verb-named sibling of `retire`; `constraints`
+stays as its alias, its entries read first when both are sent; the heading reads
+`Kept user rules (carry over unsent — addRules takes only rules not listed
+here)`; the tool description says `lists replace; for rules, omission drops
+none`; and the digest states `11 kept rules (none new)` when no rule entry was
+sent — a fact, never a reproach, since a reproach invites the very re-send.
+Content attraction is evidenced (arXiv 2611.30624 §5.4); delta-naming is not,
+so the field's description leads and the name is the second signal at the first
+call after a cut. An object-only schema was weighed and withdrawn: until 0.40.0
+it made the host refuse whole calls. The measure is the `note: standing rules
+re-sent, already kept` row of `ocq health` per 100 calls by build, 0.51.0
+against 0.46.0–0.47.0 — about 10, target under 5.
 
 The formulated rule's drops exposed the next loss across the whole local
 database: 3,374 checkpoint records, 25 cuts with drops, 60 dropped entries. Nine
@@ -1596,7 +1667,8 @@ src/
   working.ts      handoff shell and parser, constraint evidence, lanes, titles and rendered size
   checkpoint.ts   direct-edit input over the same parser, evidence hashes and the staged-span fence
   spill.ts        state items too heavy for the ceiling: the plan, the gist and the session's spill file
-  user-sources.ts user-row and question-answer spans; exact, folded and loose location of constraint quotes
+  user-sources.ts user-row and question-answer spans; exact, folded, loose and gist location of constraint quotes
+  words.ts        content stems — the stop list, the stemmer, a negation kept — for rewording and the gist lane
   estimate.ts    retained/growth/evidence/request meters and calibration
   thermostat.ts  versioned adaptive baseline bounds and +50%/−20% updates
   safeguard.ts   fresh-evidence allowance, pause detection and reminder spacing

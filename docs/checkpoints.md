@@ -38,11 +38,12 @@ checkpoint_now({
   working field sent at the root (`state is a working field: send it under working`), a
   root key sent under `working` (`archive is a root key: send it beside working, not
   under it`), a misspelled field (`unknown field stte; working takes objective,
-  replyLanguage, constraints, lanes, state, next, references`), and a lane's, a rule's
-  or a reference's key by its place (`working.lanes[2]: unknown staus; expect lane,
+  replyLanguage, addRules (alias constraints), lanes, state, next, references`), and a lane's, a
+  rule's or a reference's key by its place (`working.lanes[2]: unknown staus; expect lane,
   status, doneWhen, evidence`). Nothing of a refused edit is kept — its result ends
   `Nothing of this edit was kept: send it whole again.` — where a refusal for size keeps
-  the edit as the round's base. Before 0.47.0 the tool's schema was closed at its two
+  the edit as the round's base, and one for a missing archive keeps the `working` and
+  `retire` it sent, for the round (below). Before 0.47.0 the tool's schema was closed at its two
   objects and the host deleted a key they did not list without a word: a misspelled
   `state` or a field sent at the root vanished before anything could name it.
 - Keep only information whose loss would change the next decision, risk an incorrect
@@ -90,8 +91,11 @@ checkpoint_now({
   dropped and named, and a respelled done lane opens a new one, since it cannot
   reopen a lane. A changed goal replaces them with the new goal's. Every loose
   match is reported: `Lanes merged by name: "…" and "…"`.
-- `constraints` holds only **new standing user rules** — what must still hold once
-  the current task ends. Send each as `{ rule, quote, replaces? }`. `rule` is your
+- `addRules` holds only **new standing user rules** — what must still hold once
+  the current task ends. The field is named for what it takes: the kept rules are
+  listed under their own heading and carry over unsent. `constraints`, its name
+  until 0.50.0, is still read as its alias — both in one call make one list.
+  Send each rule as `{ rule, quote, replaces? }`. `rule` is your
   formulation, one self-contained imperative of at most ~20 words, and the text the
   next context reads. `quote` is required: the user's words that state it, copied
   verbatim from one user message — including human replies to the built-in
@@ -100,8 +104,14 @@ checkpoint_now({
   it to the exact span of the matching message — tolerating whitespace and
   typography drift (case, character width, quote marks, dashes, punctuation, the
   optional points of Arabic, Hebrew and Syriac, and spacing in a script written
-  without spaces), and as a last resort locating its words inside the user's
-  sentence — and keeps the user's text (the whole sentence on a loose match),
+  without spaces), and as a last resort inside the user's sentence: first its
+  words — every one in order inside one window of hers, or four fifths of them in
+  a window as long as the quote — then, since 0.51.0, its gist: a quote of 3 to 40
+  content words (small words dropped, endings reduced, a negation kept as `not`)
+  whose four fifths lie in order inside a run of her words at most twice as long;
+  a negated quote needs a run that is negated too. That last lane finds a
+  paraphrase, as when a subagent restates a rule of its brief in other words. The
+  plugin keeps the user's text (the whole sentence on a loose or gist match),
   pinned to that message, as the rule's proof: stored, shown by `ocq state`, never
   rendered. A quote holding no letter or digit locates nothing. A rule that gathers nothing and whose quote is missing or fails is
   proven by its **own words** where the user wrote them: the rule text goes
@@ -110,8 +120,9 @@ checkpoint_now({
   so opposite words prove nothing. A bare string is a quote alone, and
   the user's pinned words become the rule — the only shape before 0.26.0, still
   read from every older record, and one the tool's schema has admitted again since
-  0.40.0: it is for restating a kept rule or sending the user's own words, never a
-  rule in the model's own words, which is refused with the shape to resend.
+  0.40.0: it is for restating a kept rule or the user's own words, copied or
+  paraphrased where the gist lane finds them, never a rule in the model's own
+  words, which is dropped and named with the shape to resend.
   Standing rules persist unresent: a restatement, a
   cut-down or a merged re-send of them changes nothing, and so does a **reworded
   re-send** — a formulation that adds no significant word and drops no negation
@@ -130,13 +141,16 @@ checkpoint_now({
   re-sends "…" (same proof, near wording); quote the user's words of the new
   rule to make it stand); send only new rules.` The cut's note carries the same
   fragment after `Re-sent as standing:`. The heading over the kept rules
-  (`already kept across cuts — send only new rules`), the schema's `constraints`
-  description and the tool description say it before the call is made: rules
-   already kept across cuts need no re-send, and `constraints` is the one list
-  omission does not replace — `lists replace; for constraints, omission drops
-  none`. Before 0.40.0 the host refused a bare-string re-send outright
+  (`Kept user rules (carry over unsent — addRules takes only rules not listed
+  here)`), the field's description (`New standing user rules only — ones the user
+  stated that are not kept yet; kept rules carry over unsent, so leave them out`)
+  and the tool description (`lists replace; for rules, omission drops none`) say
+  it before the call is made: rules
+   already kept across cuts need no re-send, and they are the one list
+  omission does not replace. The digest says it again after the call — `11 kept
+  rules (none new)` when the edit sent no rule entry. Before 0.40.0 the host refused a bare-string re-send outright
   (`Expected object`) and cost a round trip; since 0.40.0 the schema's
-  `constraints` item is a union — the `{ rule, quote }` entry first, a bare string
+  rules item is a union — the `{ rule, quote }` entry first, a bare string
   second — so that re-send reaches the tool and is digested as already kept. To shorten one or gather
   near-duplicates, send the new formulation with
   `replaces: ["exact standing rule", …]`; a target also resolves by its text up
@@ -186,7 +200,19 @@ checkpoint_now({
   is not replayed after the cut, and only its settled tails are searchable —
   labeled, unverified, ranked below evidence — so this is where your conclusions
   live: an edit without a note, or with a title alone, is **not admitted** and
-  nothing is staged (`{}` needs none — the compactor writes the note). An untitled
+  nothing is staged (`{}` needs none — the compactor writes the note) — but what
+  it sent is kept for the round: `Not admitted: an authored edit needs archive
+  conclusions: …; your working is kept for this round: send {"archive":"…"} alone;
+  {} asks the compactor to generate instead.` The next edit of that round that
+  sends no working of its own is composed with it and validated there (`Composed
+  with the working kept from the earlier call of this round.`); a `retire` it
+  sends replaces the kept one. The kept working is spent by the first edit that
+  composes it, whatever its outcome — refused on its content, the result says
+  `The working kept from the earlier call went with this edit: send it again with
+  the archive.` Outlived — its round ended, a cut landed — and an edit would have
+  composed it, that edit is told (`Nothing carries from the working kept at the
+  refused call earlier: its round ended; send the working again with your next
+  edit.`). A lost state update is never silent. An untitled
   note takes its opening line as its title. Write the note and every working field
   in English, whatever the user's language — quotes verbatim, a term that is not
   English in backticks; text carried unchanged from the prior state is never
@@ -215,7 +241,7 @@ checkpoint_now({
   the edit as sent and where to cut —
   `above the 2000 ceiling by ~160: cut at least ~160, more rather than less;
   heaviest: state ~900 (31 items),
-  constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather
+  rules ~700 (16 rules — omitting the kept ones shrinks nothing; gather
   near-duplicates with replaces ("…" ≈ "…"); retire only what the user withdrew,
   quoting their words), archive note ~400` — every section of at least a
   twentieth of the ceiling (~100 tokens at the default), heaviest first, at most
@@ -252,7 +278,8 @@ checkpoint_now({
   its lanes by status (`Lanes: 3 (1 done,
   1 active, 1 pending).`), what it did to the objective and the lanes, a spill
   when one landed, as above, each
-  admitted rule, the standing rules it re-sent (`2 standing rules re-sent —
+  admitted rule, the rules as a count (`11 kept rules`, `(none new)` when the
+  edit sent no rule entry), the standing rules it re-sent (`2 standing rules re-sent —
   already kept; send only new rules.`, each wording named, a rewording with the
   way out), the rules a gather replaced (`Replaced: "old", … → "new"`), lanes
   joined by name (`Lanes merged by name: "…" and "…"`) and a rule restored on the

@@ -157,8 +157,9 @@ checkpoint_now({
 ```
 
 Send only the changed fields: omitted fields carry forward, and a changed list
-replaces the old list rather than appending to it. Every field, and how
-`constraints` and `lanes` are admitted, is in
+replaces the old list rather than appending to it — kept rules excepted: new
+ones go under `addRules`, carried ones need no re-send. Every field, and how
+rules and `lanes` are admitted, is in
 [docs/checkpoints.md](docs/checkpoints.md).
 
 To read what a cut archived, `recall({ id: "E16", layer: "thinking" })` fetches
@@ -214,14 +215,18 @@ everyday use:
 
 From a source checkout, run `npm test` with Node.js 22.18+ (native TypeScript
 type stripping); nothing is built first. `npm run typecheck` checks `src/`
-under `strict` mode.
+under `strict` mode. A green `npm test` prints no `[nextdcp]` line: its script
+loads `test/support/quiet.mjs`, which holds the plugin's warnings back in each
+process and prints them at exit, in one block, only when that process failed —
+so on a red run the warnings of the passing files are not shown. Run one file
+directly (`node --test test/runtime.test.mjs`) to see its warnings.
 
 ## Reference
 
 | Page | Covers |
 |---|---|
 | [docs/installation.md](docs/installation.md) | Source-checkout releases, `ocq` on `PATH`, when the plugin did not load, publishing a release |
-| [docs/checkpoints.md](docs/checkpoints.md) | `checkpoint_now` in full: both paths, every state field, how constraints and lanes are admitted, staged cuts |
+| [docs/checkpoints.md](docs/checkpoints.md) | `checkpoint_now` in full: both paths, every state field, how rules and lanes are admitted, staged cuts |
 | [docs/safeguard.md](docs/safeguard.md) | Reminders at natural pauses, fresh-evidence room, the overdue gate, the adaptive baseline, the explicit-budget spike hold |
 | [docs/options.md](docs/options.md) | Every option and token estimation |
 | [docs/models.md](docs/models.md) | `/compact-model` and the thinking variants |
