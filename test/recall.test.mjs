@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, pageLeads, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatCatalog } from "../src/catalog.ts"
 import { recencyBoost } from "../src/time.ts"
 
@@ -460,6 +460,61 @@ test("id recall without page returns the whole original in one call", () => {
   assert.deepEqual(withFile.slice(1).map((file) => file.uri), ["file:///x"])
 })
 
+test("a page map names each block's opening line with its page range, and what the pages inside blocks hold", () => {
+  const W = 40, page = (piece) => { assert.equal(piece.length, W, JSON.stringify(piece)); return piece }
+  const lead = "same lead " + "y".repeat(28)
+  const text = [
+    page("Episode E9: raw transcript\n[User]: hi\n[T"), // the head, a user row, a call that opens on this page
+    page("ool bash cat]:\ncat output a\ncat output b"), // inside the call: a line starts on it
+    page(`\n${lead}\n`),
+    page(`${lead}\n\n`), // the same first line as the page before: one range
+    page("[Tool bash ls]:\nls output\n" + " ".repeat(14)), // a call that runs on over the blank page and the long line
+    page("\n".repeat(40)), // blank
+    "z".repeat(200), // one long line over five pages, running into the next page's first marker
+    page("[User]: the log said:\n[Tool fake cmd]:\n\n"), // a marker inside a line is no opening; one at a line start is, quoted or not
+    "[Tool bash pwd]:\n/robin\n",
+  ].join("")
+  assert.equal(text.length, 12 * W + 24)
+  assert.deepEqual(pageLeads(text, W), [
+    "1 [User]: hi | 1–4 [Tool bash cat]:",
+    "  2 … cat output a",
+    `  3–4 … ${lead}`,
+    "5–12 [Tool bash ls]:",
+    "  6 … (blank)",
+    `  7 … ${"z".repeat(40)}`,
+    "  8–11 … (one long line continues)",
+    "12 [Tool fake cmd]:",
+    "13 [Tool bash pwd]:",
+  ])
+  const row = "[Tool " + "a".repeat(32) + "]\n"
+  const hundred = pageLeads(row.repeat(100), W)
+  assert.equal(hundred.length, 34, "over 40 lines every third stays, and the last")
+  assert.deepEqual([hundred[0], hundred[1], hundred.at(-1)], [`1 ${row.trim()}`, `4 ${row.trim()}`, `100 ${row.trim()}`])
+  const long = "[Tool " + "c".repeat(150), cut = long.slice(0, 120) + "…"
+  assert.deepEqual(pageLeads([long, long, long].join("\n") + "\n", 400), [("1 " + [cut, cut, "1–2 " + cut].join(" | ")).slice(0, 300) + "…", "  2 … (no line starts here)"], "an opening line clips at 120 characters, a map line at 300")
+})
+
+test("an episode too long for one call answers with its archive note and a page map, not its head", () => {
+  const text = "Episode E9: raw transcript\n[User]: hi\n" + "payload ".repeat(5_000)
+  const note = { id: "E9", entry: "E9 — a title\nthe note's body" }
+  const overview = recallPage("E9", text, undefined, [], note)
+  assert.equal(overview, `recall id=E9 (whole output too large: ${text.length} characters in 7 pages; overview: the archive note, then a page map)
+Archive note for E9 — the catalog entry, an archive note, not original evidence:
+E9 — a title
+the note's body
+Pages (one line per page: a block's opening line, clipped, with its page range when it runs on; \`  n …\` a page inside a longer block — then the first line starting on it, or \`(blank)\`, \`(no line starts here)\` or \`(one long line continues)\`):
+1–7 [User]: hi
+  2–7 … (one long line continues)
+Fetch a page: recall id=E9 page <n> (7 is the last), or narrow: recall id=E9 query="<keywords or an exact identifier>".`)
+  const layered = recallPage("E9 layer full", text, undefined, [], note)
+  assert.match(layered, /^recall id=E9 layer full \(whole output too large: /)
+  assert.match(layered, /\nFetch a page: recall id=E9 layer full page <n> \(7 is the last\), or narrow: recall episode=E9 layer full query="<keywords or an exact identifier>"\.$/)
+  const long = "\n" + recallPage("E9", text, undefined, [], { id: "E9", entry: "n".repeat(RECALL_PAGE_CHARS + 10) })
+  assert.match(long, new RegExp(`\\nArchive note for E9 — the catalog entry, an archive note, not original evidence; the rest: recall id=catalog E9 page 2:\\nn{${RECALL_PAGE_CHARS}}\\nPages \\(one line per page: `), "an entry longer than a page is cut at its first page and points to the rest")
+  const five = "b".repeat(RECALL_PAGE_CHARS * 5)
+  for (const extra of [undefined, note]) assert.equal(recallPage("E9", five, undefined, [], extra), `recall id=E9 (whole output)\n${five}`, "five pages fit in one call, with or without an archive note")
+  assert.match(recallPage("E9", text, 6, [], note), /^recall id=E9 page 6 \(page 6 of 7; next page: 7\)\n/, "an explicit page still fetches the original")
+})
 test("recall output contains complete original tool input and text or structured output", () => {
   const input = { path: "dir/file.ts", content: "é😀".repeat(5_000) }
   const value = "unclipped\n" + "output".repeat(8_000)

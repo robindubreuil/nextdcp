@@ -16,6 +16,7 @@ const FETCH = "recall id=E1 (whole output)\nepisode one, exact"
 const PAGE = "recall id=call_a page 2 (page 2 of 3)\nmore of the original"
 const CATALOG = "Archive catalog (newest first) — an objective's lanes and episodes: recall id=catalog objective E<n>"
 const CUT_READ = "recall id=E5 layer full (whole output too large: first 60000 of 120000 characters; use a query to locate the relevant page first, or continue at page 3)\n…"
+const OVERVIEW = "recall id=E5 layer full (whole output too large: 42000 characters in 7 pages; overview: the archive note, then a page map)\nArchive note for E5 — the catalog entry, an archive note, not original evidence:\nE5 — a title"
 const SEARCH = "Historical evidence, page 1 of 2 (12 hits)\n- recall id=call_a page 1: …No matching snippets inside the evidence…"
 const CUT_SEARCH = "Historical evidence, page 1 of 10 (40 hits); top 40 matches only—narrow the query for other evidence\n- recall id=call_b page 1: …"
 const REFUSED = "Provide either id or query."
@@ -27,6 +28,7 @@ test("classify: what a recall result is, by its status, its label and how it end
     assert.deepEqual(shape(classify("completed", text)), [name, false], text.slice(0, 40))
   }
   assert.deepEqual(shape(classify("completed", CUT_READ)), ["trunc", false], "a read cut for size")
+  assert.deepEqual(shape(classify("completed", OVERVIEW)), ["overview", false], "an episode too long for one call answers with its note and a page map")
   assert.deepEqual(shape(classify("completed", SEARCH)), ["search", true])
   assert.deepEqual(shape(classify("completed", CUT_SEARCH)), ["trunc", true], "a search cut for size counts with the searches")
   for (const miss of ["No matching snippets. Try broader keywords or exact identifiers.", "No more search results.", "Nothing is archived to search yet.", "Nothing is archived yet.",
@@ -288,13 +290,13 @@ test("ocq census: the plugin's calls of every session by day, both tools", async
   assert.deepEqual(days.get("2026-12-21"), ["1", "2", "0", "1", "0", "0", "0", "1", "0", "0", "0", "1", "0", "0", "1", "0", "1"])
   assert.deepEqual(days.get("2026-12-09"), ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])
   assert.deepEqual(cells(recalled).slice(0, 2), [
-    ["recall by day: fetch and search are what fit; trunc, a read or a search cut for size; miss, an answer that nothing matched; refused, an answer about the input; error, a failure; exec is the tool's own time over the day's searches, a cut one too; out, the result characters"],
-    ["DAY", "CALLS", "FETCH", "SEARCH", "TRUNC", "MISS", "REFUSED", "ERROR", "P50 MS", "P90 MS", "OUT"],
+    ["recall by day: fetch and search are what fit; overview, an episode too long for one call answered by its archive note and a page map; trunc, a read or a search cut for size; miss, an answer that nothing matched; refused, an answer about the input; error, a failure; exec is the tool's own time over the day's searches, a cut one too; out, the result characters"],
+    ["DAY", "CALLS", "FETCH", "SEARCH", "OVERVIEW", "TRUNC", "MISS", "REFUSED", "ERROR", "P50 MS", "P90 MS", "OUT"],
   ])
   const searched = new Map(cells(recalled).slice(2).map((line) => [line[0], line.slice(1)]))
-  assert.deepEqual(searched.get("2026-12-20"), ["3", "1", "2", "0", "0", "0", "0", "300", "500", String(FETCH.length + SEARCH.length * 2)])
-  assert.deepEqual(searched.get("2026-12-21"), ["0", "0", "0", "0", "0", "0", "0", "-", "-", "0"], "no search, no time")
-  assert.deepEqual(searched.get("2026-12-22"), ["4", "0", "0", "1", "1", "1", "1", "9000", "9000", String(REFUSED.length + "No matching snippets.".length + CUT_SEARCH.length)])
+  assert.deepEqual(searched.get("2026-12-20"), ["3", "1", "2", "0", "0", "0", "0", "0", "300", "500", String(FETCH.length + SEARCH.length * 2)])
+  assert.deepEqual(searched.get("2026-12-21"), ["0", "0", "0", "0", "0", "0", "0", "0", "-", "-", "0"], "no search, no time")
+  assert.deepEqual(searched.get("2026-12-22"), ["4", "0", "0", "0", "1", "1", "1", "1", "9000", "9000", String(REFUSED.length + "No matching snippets.".length + CUT_SEARCH.length)])
   assert.deepEqual(cells(why), [
     ["why: calls of the days shown naming each reason — a checkpoint call counts once per reason it reports, a recall call by the head of what it answered when it refused or failed"],
     ["TOOL", "CALLS", "WHY"],

@@ -1250,17 +1250,96 @@ export function resolveHandle(handle: string, ids: readonly string[]): { readonl
   return { error: `No matching episode, tool call, or archived row for "${clip(handle)}". Try a query search by content instead.` }
 }
 
+/** Where a transcript's blocks open: every line begun by a marker the transcript writes — a row,
+ *  a call, a thought, an attachment, a skill, a gap — the first line included when it is one.
+ *  The transcript's head line (the episode's title) is not: the note above the map already
+ *  names it. A marker quoted inside a tool's body counts too: the line still says what starts
+ *  there. */
+const BLOCK_OPENING = /(?:^|\n)(?=\[(?:Tool |Shell|User\]:|Assistant\]:|Thinking|Attached|Skill activated|Synthetic\]:|System\]:|Checkpoint\]:|Un(?:available|valid) archived row))/g
+
+/** One line of a page map at most. */
+const MAP_LINE_CHARS = 300
+
+/** The page map of a long transcript, one line per page: the page, then the line that opens each
+ *  block starting there, clipped, with its page range when it runs on — a lone opening that runs
+ *  on is that range, its first page being the page. A page that only continues a block reads
+ *  `  n … ` and the first line starting on it — or what it holds when none does: `(blank)`,
+ *  `(no line starts here)` (a line's tail), `(one long line continues)` (inside one line). Pages
+ *  continuing alike share one `  n–m … ` line. Over 40 lines every ⌈lines/40⌉-th stays, and the last. */
+export function pageLeads(text: string, pageChars = RECALL_PAGE_CHARS): string[] {
+  const bounds = pageBounds(text, pageChars), pages = bounds.length - 1
+  const openings = [...text.matchAll(BLOCK_OPENING)].map((match) => (match.index ?? 0) + match[0].length)
+  const line = (offset: number) => {
+    const end = text.indexOf("\n", offset)
+    return clip(text.slice(offset, end === -1 ? undefined : end).trim())
+  }
+  const lines: string[] = []
+  let at = 0, run: { from: number; to: number; lead: string } | undefined
+  const flush = () => {
+    if (!run) return
+    lines.push(`  ${run.from === run.to ? run.from : `${run.from}–${run.to}`} … ${run.lead}`)
+    run = undefined
+  }
+  for (let page = 0; page < pages; page++) {
+    const here: string[] = []
+    let lone = false
+    while (at < openings.length && openings[at]! < bounds[page + 1]!) {
+      // A block runs to the page holding the character before the next opening, or the end.
+      const end = openings[at + 1] ?? text.length
+      let last = page
+      while (last + 1 < pages && bounds[last + 1]! < end) last++
+      const range = last > page ? `${page + 1}–${last + 1} ` : ""
+      here.push(`${range}${line(openings[at]!)}`)
+      lone = range !== ""
+      at++
+    }
+    if (here.length) { flush(); lines.push(clip(here.length === 1 && lone ? here[0]! : `${page + 1} ${here.join(" | ")}`, MAP_LINE_CHARS)) }
+    else {
+      const body = text.slice(bounds[page], bounds[page + 1])
+      // A page opening mid-line begins inside the previous page's line: that line did not start here.
+      const starts = page === 0 || text[bounds[page]! - 1] === "\n" ? body.split("\n") : body.split("\n").slice(1)
+      const first = starts.find((piece) => piece.trim())
+      const lead = first !== undefined ? clip(first.trim()) : !body.trim() ? "(blank)" : starts.length ? "(no line starts here)" : "(one long line continues)"
+      if (run && run.lead === lead) run.to = page + 1
+      else { flush(); run = { from: page + 1, to: page + 1, lead } }
+    }
+  }
+  flush()
+  const every = Math.ceil(lines.length / 40)
+  return lines.length > 40 ? lines.filter((_, index) => index % every === 0 || index === lines.length - 1) : lines
+}
+
+/** An episode too long for one call, asked for whole: its archive note — the catalog entry, cut
+ *  at its first page — then the page map and how to go on. The transcript's head is not
+ *  returned: a reader picks a page or a query from the map before spending calls on raw pages. */
+function overview(base: string, text: string, oversized: { readonly id: string; readonly entry: string }): string {
+  const pages = pageBounds(text, RECALL_PAGE_CHARS).length - 1
+  const note = paginate(oversized.entry)
+  const space = base.indexOf(" ")
+  const narrow = space === -1 ? `id=${base}` : `episode=${base.slice(0, space)} ${base.slice(space + 1)}`
+  return [
+    `recall id=${base} (whole output too large: ${text.length} characters in ${pages} pages; overview: the archive note, then a page map)`,
+    `Archive note for ${oversized.id} — the catalog entry, an archive note, not original evidence${note.pages > 1 ? `; the rest: recall id=catalog ${oversized.id} page 2` : ""}:`,
+    note.content,
+    "Pages (one line per page: a block's opening line, clipped, with its page range when it runs on; `  n …` a page inside a longer block — then the first line starting on it, or `(blank)`, `(no line starts here)` or `(one long line continues)`):",
+    ...pageLeads(text),
+    `Fetch a page: recall id=${base} page <n> (${pages} is the last), or narrow: recall ${narrow} query="<keywords or an exact identifier>".`,
+  ].join("\n")
+}
+
 /** Return attachments only on the page where their label starts, never as base64 text.
     Without page, return the whole original up to RECALL_ALL_CHARS in one call; an explicit
     page steps through larger originals in RECALL_PAGE_CHARS pages. A page beyond the last
     is reported as content naming the last page — a range hint, not a failure. `base` is
-    the lean target (handle plus any layer), without the page. */
-export function recallPage(base: string, text: string, page?: number, files: readonly RecallFile[] = []): RecallContent {
+    the lean target (handle plus any layer), without the page. `oversized` — an episode's
+    label and catalog entry — turns an unpaged read too large for one call into an overview. */
+export function recallPage(base: string, text: string, page?: number, files: readonly RecallFile[] = [], oversized?: { readonly id: string; readonly entry: string }): RecallContent {
   const bounds = pageBounds(text, RECALL_PAGE_CHARS)
   const pages = bounds.length - 1
   const attach = (from: number, to: number) => files.filter(({ offset }) => offset >= from && offset < to).map(({ file }) => file)
   if (page === undefined) {
     const shown = Math.min(pages, RECALL_ALL_CHARS / RECALL_PAGE_CHARS)
+    if (shown < pages && oversized) return overview(base, text, oversized)
     const end = bounds[shown]
     const attached = attach(0, end)
     // The label reports the call that was made; paging advice stays in the parenthetical,

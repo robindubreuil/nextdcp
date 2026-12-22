@@ -1371,7 +1371,14 @@ dialogue — homed in an episode's conversation — is not indexed in that windo
 it rides live in the context instead.
 
 A default fetch returns up to 30,000 characters; larger originals disclose the
-remaining pages, each at most 6,000 characters. Explicit pages fetch one page;
+remaining pages, each at most 6,000 characters. An episode longer than that is
+not answered with its head — the part a reader least needs, since its title
+and request sit in every catalog entry. It answers with an overview: its
+archive note (the catalog entry, cut at its first page), then a page map — one
+line per page naming each block that opens there, clipped, with its page range
+when it runs on, and the first line starting on a page inside a longer block,
+or what the page holds when none does — to pick a page or a narrower query
+from before spending calls on raw pages. Explicit pages fetch one page;
 catalog listings also return one page per call. The default catalog is a
 hierarchy, derived at read time and never stored: one block per **objective era**,
 newest first — `Objective E612–E714 (103 episodes, 12-18 → 12-19): <the goal as
@@ -1631,10 +1638,11 @@ failure for the moment — by `classify`, which reads the first line of the
 joined text parts: the result shapes `recall.ts` writes (`recall …`,
 `Archive catalog`, `Historical evidence`, the `No …` and `Nothing is
 archived` openings and the `recall gap.` ending) sort into `fetch`, `search`,
-`trunc`, `miss` and `refused`, and anything else into `refused` with the
+`overview` (an episode too long for one call, answered by its archive note
+and a page map), `trunc`, `miss` and `refused`, and anything else into `refused` with the
 head of the text as its reason. Because that reading rests on `recall.ts`'s
 wording, the drift test in `test/runtime.test.mjs` classes the harness's own
-answers through `classify`: a fetch, a search, a miss and a refusal, so a
+answers through `classify`: a fetch, an overview, a search, a miss and a refusal, so a
 wording change that would miscount fails there first. A result that is not
 `completed`, is empty, or opens on `Recall unavailable` is `error`, named as
 `health` names a failure — the type first, then the head of the message.

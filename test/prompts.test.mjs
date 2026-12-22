@@ -40,9 +40,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // under episode alone — and the episode line says the second in five more tokens; 1,230 measured, the cap itself.
   // 0.51.0: a bare rule string says what it is — the user's own words, never a formulation — and the
   // rules field is named for what it takes, addRules, with its lead sentence; 32 more, 1,262 measured; the cap moves to 1,270.
+  // 0.53.0: a longer episode answers with its archive note and a page map, not its head — 15 more, 1,277
+  // measured; the cap moves to 1,280.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1270, `always-on instructions: ${total} tokens`)
-  for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
+  assert.ok(total <= 1280, `always-on instructions: ${total} tokens`)
+  for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000", "page map"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
   assert.match(RECALL_DESCRIPTION, /Copy returned addresses into id/)

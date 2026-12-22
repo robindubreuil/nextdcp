@@ -22,7 +22,7 @@ One of a read and a search.
 id: E57 (episode), call_… (tool call), msg_… (row/injected content), P12 (graduated note), or catalog browse "catalog" (objectives and lanes), "catalog objective E7" (episodes), "catalog all", "catalog E7" (paged). Copy returned addresses into id, e.g. "recall id=E57 layer tools page 2".
 query: keywords, quoted phrases or exact identifiers in the conversation's language; returns focused passages and runnable addresses. Unscoped full also searches project graduated notes.
 episode: "E57" scopes a query; alone, reads that episode.
-layer: conversation (default: dialogue and tool tags), tools (complete tool/shell/injected evidence), full (all), thinking (past model reasoning alone, ranked by each step's settled tail). page is 1-based; fetches return the whole original up to 30000 characters, then how to continue.`
+layer: conversation (default: dialogue and tool tags), tools (complete tool/shell/injected evidence), full (all), thinking (past model reasoning alone, ranked by each step's settled tail). page is 1-based; a fetch returns the whole original up to 30000 characters and how to continue; a longer episode answers with its archive note and a page map.`
 
 /** One evaluation step before the actual cut. Automatic overdue safeguards meter
  *  total retained conversation; explicit growth budgets retain their own label.

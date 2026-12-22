@@ -1440,16 +1440,16 @@ function censusCommand(args: readonly string[], options: Options, database: Data
       row.day, String(row.checkpoint.sessions), String(row.checkpoint.calls), ...CLASSES.map((class_) => String(row.checkpoint.classes[class_])),
       String(row.checkpoint.cuts.total), String(row.checkpoint.cuts.main), String(row.checkpoint.cuts.compactor), String(row.checkpoint.cuts.native), String(row.checkpoint.cuts.other), String(row.checkpoint.cuts.unread),
     ]),
-    [false, ...Array(13).fill(true)],
+    [false, ...Array(17).fill(true)],
   )
-  console.log("\nrecall by day: fetch and search are what fit; trunc, a read or a search cut for size; miss, an answer that nothing matched; refused, an answer about the input; error, a failure; exec is the tool's own time over the day's searches, a cut one too; out, the result characters")
+  console.log("\nrecall by day: fetch and search are what fit; overview, an episode too long for one call answered by its archive note and a page map; trunc, a read or a search cut for size; miss, an answer that nothing matched; refused, an answer about the input; error, a failure; exec is the tool's own time over the day's searches, a cut one too; out, the result characters")
   printTable(
     ["DAY", "CALLS", ...RECALL_CLASSES.map((class_) => class_.toUpperCase()), "P50 MS", "P90 MS", "OUT"],
     rows.map((row) => [
       row.day, String(row.recall.calls), ...RECALL_CLASSES.map((class_) => String(row.recall.classes[class_])),
       row.recall.p50 === null ? "-" : String(row.recall.p50), row.recall.p90 === null ? "-" : String(row.recall.p90), String(row.recall.out),
     ]),
-    [false, ...Array(9).fill(true)],
+    [false, ...Array(11).fill(true)],
   )
   console.log("\nwhy: calls of the days shown naming each reason — a checkpoint call counts once per reason it reports, a recall call by the head of what it answered when it refused or failed")
   printTable(["TOOL", "CALLS", "WHY"], why.map((reason) => [reason.tool, String(reason.calls), brief(oneline(reason.why), 72)]), [false, true, false])

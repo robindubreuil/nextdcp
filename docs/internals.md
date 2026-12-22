@@ -39,11 +39,15 @@ restate nor gather them.
 No topic classifier, observer model, embedding service, or merge request runs.
 Recall returns readable transcripts, with complete originals returned in one call
 up to 30,000 characters and larger originals available through
-pages of at most 6,000 characters. Everything recall returns stays live for the
-rest of the episode. Images, PDFs, and attachments return as native files on the
-page containing their attachment label, not as JSON or base64 text. Inline text
-attachments are decoded and searchable. The selected model must support the
-attachment's media type; URI-only files must still exist.
+pages of at most 6,000 characters. An episode longer than that is not answered
+with its head but with an overview: its archive note, then a page map — one
+line per page naming the blocks that open there and the first line starting on
+it — from which a page is fetched or a query narrowed. Everything recall
+returns stays live for the rest of the episode. Images, PDFs, and attachments
+return as native files on the page containing their attachment label, not as
+JSON or base64 text. Inline text attachments are decoded and searchable. The
+selected model must support the attachment's media type; URI-only files must
+still exist.
 
 Keyword search covers archived notes, transcript passages, and originals of elided
 tool data. Results return up to four focused, deduplicated excerpts per page,

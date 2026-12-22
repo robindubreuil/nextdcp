@@ -8,7 +8,7 @@ import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts
 import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
-import { eraAt, formatCatalog, formatCatalogEntry, formatObjective } from "./catalog.ts"
+import { eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
 import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type WriteJournal } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
@@ -1588,16 +1588,18 @@ export function createController(context: Plugin.Context) {
       const checkpoint = activeCheckpoint(rows)
       const memory = await memoryAt(sessionID, rows, checkpoint)
       if (scope && !memory.catalog.has(scope)) return `No episode "${scope.slice(0, 120)}" in the active archive; recall the catalog for current labels.`
+      // A catalog entry as the catalog lists it: the note's title and body, its span, its working state.
+      const entryOf = (episode: Episode): CatalogEntry => {
+        const { title, body } = episodeNote(episode.summary)
+        const working = memory.atCut.get(episode.id)
+        return {
+          id: episode.id, ...(title ? { title } : {}), note: body,
+          ...(episode.start !== undefined && episode.end !== undefined ? { start: episode.start, end: episode.end } : {}),
+          ...(working ? { working } : {})
+        }
+      }
       if (target?.kind === "catalog") {
-        const entries = [...memory.catalog.values()].map((episode) => {
-          const { title, body } = episodeNote(episode.summary)
-          const working = memory.atCut.get(episode.id)
-          return {
-            id: episode.id, ...(title ? { title } : {}), note: body,
-            ...(episode.start !== undefined && episode.end !== undefined ? { start: episode.start, end: episode.end } : {}),
-            ...(working ? { working } : {})
-          }
-        })
+        const entries = [...memory.catalog.values()].map(entryOf)
         if (!entries.length) return "Nothing is archived yet."
         if (target.entry !== undefined) {
           const entry = entries.find((one) => one.id === target.entry)
@@ -1618,7 +1620,8 @@ export function createController(context: Plugin.Context) {
         if ("error" in resolved) return resolved.error
         const depth = target.layer ?? layer
         const full = await transcript(sessionID, store, resolved.id, memory.catalog, depth)
-        return recallPage(address(resolved.id, undefined, depth), full.text, target.page ?? page, full.files)
+        // Too long for one call, an episode answers with its note and a page map, not its head.
+        return recallPage(address(resolved.id, undefined, depth), full.text, target.page ?? page, full.files, { id: resolved.id, entry: formatCatalogEntry(entryOf(memory.catalog.get(resolved.id)!)) })
       }
 
       // One home per fact: dialogue and tool/shell tags in the episode's conversation home,

@@ -6,11 +6,12 @@
 import { classOf, endings, fold, type Call, type Cut, type Place } from "./health.ts"
 import { CLASSES, head, reasons, type Class } from "./outcome.ts"
 
-/** What one recall result is: `fetch` and `search` are what fit, `trunc` a read or a search cut
- *  for size, `miss` an answer that nothing matched, `refused` an answer about the input, `error`
- *  a call that failed. They partition the recall calls of a day. */
-export type RecallClass = "fetch" | "search" | "trunc" | "miss" | "refused" | "error"
-export const RECALL_CLASSES: readonly RecallClass[] = ["fetch", "search", "trunc", "miss", "refused", "error"]
+/** What one recall result is: `fetch` and `search` are what fit, `overview` an episode too
+ *  long for one call answered by its archive note and a page map, `trunc` a read or a search
+ *  cut for size, `miss` an answer that nothing matched, `refused` an answer about the input,
+ *  `error` a call that failed. They partition the recall calls of a day. */
+export type RecallClass = "fetch" | "search" | "overview" | "trunc" | "miss" | "refused" | "error"
+export const RECALL_CLASSES: readonly RecallClass[] = ["fetch", "search", "overview", "trunc", "miss", "refused", "error"]
 
 /** What one stored recall result says. */
 export type RecallReading = {
@@ -93,7 +94,7 @@ export function classify(status: unknown, text: string, errorType: unknown = nul
   }
   const first = label(text)
   if (text.startsWith("recall ") || text.startsWith("Archive catalog")) {
-    return { class: first.includes("whole output too large: first") ? "trunc" : "fetch", out, search: false, why: [] }
+    return { class: first.includes("whole output too large: first") ? "trunc" : first.includes("whole output too large") ? "overview" : "fetch", out, search: false, why: [] }
   }
   if (text.startsWith("Historical evidence")) {
     return { class: first.includes("matches only") ? "trunc" : "search", out, search: true, why: [] }

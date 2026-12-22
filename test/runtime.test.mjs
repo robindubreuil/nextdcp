@@ -258,6 +258,36 @@ test("recall's answers read back as the census classes them", async () => {
   assert.deepEqual(await shape({ id: "nope" }), ["miss", false], "an unknown id is a miss, not a failure")
 })
 
+test("an episode too long for one call answers with its archive note and a page map; a call keeps its head", async () => {
+  const h = harness()
+  h.state.rows = [
+    user("u1", "exact user wording"),
+    { id: "a-big", type: "assistant", content: [{ type: "tool", id: "call-big", name: "read", state: { status: "completed", input: { path: "big.ts" }, content: [{ type: "text", text: "bigtool ".repeat(4_000) }] } }] },
+    running("c1"),
+  ]
+  const compact = event()
+  await h.controller.onCompaction(compact)
+  h.state.rows = [completed("c1", compact.result), user("live", "currentcontextneedle")]
+  assert.match(await h.controller.recall("s", { id: "E1" }), /^recall id=E1 \(whole output\)\n/, "at the default depth a call is a tag: the episode fits")
+  const overview = await h.controller.recall("s", { id: "E1", layer: "full" })
+  const lines = overview.split("\n")
+  assert.deepEqual([lines[0], ...lines.slice(1, 4), ...lines.slice(5)], [
+    "recall id=E1 layer full (whole output too large: 32103 characters in 6 pages; overview: the archive note, then a page map)",
+    "Archive note for E1 — the catalog entry, an archive note, not original evidence:",
+    "E1 — Continue work",
+    "Work: preserve the exact request.",
+    '1 [User]: exact user wording | 1–6 [Tool read {"path":"big.ts"}]:',
+    "  2–6 … (one long line continues)",
+    'Fetch a page: recall id=E1 layer full page <n> (6 is the last), or narrow: recall episode=E1 layer full query="<keywords or an exact identifier>".',
+  ], "the head line is no map entry: the note above names the title")
+  assert.match(lines[4], /^Pages \(one line per page: /)
+  assert.equal(lines.length, 8)
+  assert.equal(classify("completed", overview).class, "overview")
+  assert.match(await h.controller.recall("s", { id: "E1", layer: "full", page: 6 }), /^recall id=E1 layer full page 6 \([^\n]*\)\n[\s\S]*bigtool /, "an explicit page fetches the original")
+  assert.match(await h.controller.recall("s", { id: "E1", query: "exact" }), /^Historical evidence in E1/, "a query inside a long episode still searches")
+  assert.match(await h.controller.recall("s", { id: "call-big" }), /^recall id=call-big \(whole output too large: first 30000 of \d+ characters/, "a call's original keeps its head: it has no note to answer with")
+})
+
 test("episode-scoped queries include only that episode's dialogue, notes, call and row originals", async () => {
   const h = harness()
   const rows = (suffix) => [

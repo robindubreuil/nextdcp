@@ -63,11 +63,12 @@ so omitted details return through `recall`.
   transcript passages and elided tool data (at most 40 hits per query, up to
   four excerpts per page); a query's `layer` selects the depth, and originals
   return in pages of at most 6,000 characters — complete in one call up to
-  30,000. A session's corpus is built from its archive once and kept in
-  memory, sized to the machine's memory: on the largest real archive (197
-  million characters) the first query takes about 8 seconds and later ones
-  under a second at the default depth, and a write costs the next query only
-  what it changed.
+  30,000, and an episode longer than that as an overview: its archive note and
+  a page map, from which a page is fetched or a query narrowed. A session's
+  corpus is built from its archive once and kept in memory, sized to the
+  machine's memory: on the largest real archive (197 million characters) the
+  first query takes about 8 seconds and later ones under a second at the
+  default depth, and a write costs the next query only what it changed.
 - **Sessions.** A working state replaces the whole cut, so OpenCode keeps no
   verbatim recent tail beside it. Forks copy their inherited checkpoint chain
   into independent storage; ordinary subagents do not inherit archives.
