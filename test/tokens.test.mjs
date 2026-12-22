@@ -24,4 +24,6 @@ test("a message's text counts the same as parts and as the plain string the SDK 
   const text = "a plain string in place of parts"
   assert.equal(messageTokens([{ role: "user", content: text }]), messageTokens([msg("user", { type: "text", text })]))
   assert.equal(messageTokens([{ role: "system", content: "café 日本" }]), tokens("café 日本"))
+  // A message an earlier context hook left without content costs nothing and stops nothing.
+  assert.equal(messageTokens([{ role: "user" }, { role: "user", content: null }, msg("user", { type: "text", text })]), tokens(text))
 })

@@ -42,5 +42,7 @@ export function partTokens(part: Part): number {
   return tokens(typeof p.result.value === "string" ? p.result.value : json(p.result.value))
 }
 
+// A message without content (one an earlier context hook emptied) sends nothing, so it
+// costs nothing. It must not abort the count: the capacity check rests on it.
 export const messageTokens = (messages: readonly Message[]) =>
-  messages.reduce((sum, message) => sum + (typeof message.content === "string" ? tokens(message.content) : message.content.reduce((n, part) => n + partTokens(part), 0)), 0)
+  messages.reduce((sum, message) => sum + (typeof message.content === "string" ? tokens(message.content) : Array.isArray(message.content) ? message.content.reduce((n, part) => n + partTokens(part), 0) : 0), 0)
