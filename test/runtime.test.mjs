@@ -684,6 +684,41 @@ test("only a first page carries the trailer: a second page of the same query sta
   assert.equal((await h.controller.recall("s", { ...query, page: 2 })).split("\n").length, 2, "the fifth hit alone")
 })
 
+test("a capped unscoped search maps its matches by episode: where the same query comes back whole", async () => {
+  const h = harness()
+  const parts = (word, count, prefix) => Array.from({ length: count }, (_, at) => ({ type: "tool", id: `${prefix}-${at + 1}`, name: "read",
+    state: { status: "completed", input: { path: `${prefix}-${at + 1}.ts` }, content: [{ type: "text", text: `${word} item ${at + 1} checked` }] } }))
+  // Three episodes: 45 zeta calls, 5 more, and 40 kappa calls — exactly at the cap.
+  const said = ["first episode", "second episode", "third episode"], work = [parts("zeta", 45, "z"), parts("zeta", 5, "y"), parts("kappa", 40, "k")]
+  const rows = []
+  let result
+  for (const [at, parts] of work.entries()) {
+    if (at) rows.push(completed(`c${at}`, result))
+    rows.push(user(`u${at + 1}`, said[at]), { id: `a${at + 1}`, type: "assistant", content: parts }, running(`c${at + 1}`))
+    result = await compactRows(h, rows)
+    rows.length = 0
+  }
+  h.state.rows = [completed("c3", result), user("live", "x")]
+  const first = (await h.controller.recall("s", { query: "zeta", layer: "tools", page: 1 })).split("\n")
+  assert.equal(first[0], "Historical evidence, page 1 of 10 (40 hits); top 40 matches only—scope the query to one episode, or narrow it")
+  assert.equal(first.length, 8, "header, four hits, the map's lead and its two lines")
+  for (const line of first.slice(1, 5)) assert.match(line, /^- recall id=[zy]-\d+ page 1: .*zeta item \d+ checked$/)
+  assert.equal(first[5], 'Matches by episode, 50 in all (the 40 shown included). The same query inside one episode: recall episode=E2 query="zeta" layer=tools')
+  // The map's lines carry the catalog's own labels; the two episodes rank either way first.
+  const catalog = (await h.controller.recall("s", { id: "catalog objective E1" })).split("\n")
+  const lines = first.slice(6, 8).map((line) => line.replace(/ — (\d+ hits?, (?:comes back whole|still capped))$/, "|$1")).sort()
+  assert.deepEqual(lines.map((line) => line.split("|")[1]), ["45 hits, still capped", "5 hits, comes back whole"])
+  for (const [label] of lines.map((line) => line.split("|"))) assert.ok(catalog.includes(`    ${label.slice(2)}`), `${label} is the catalog's own line; the catalog reads:\n${catalog.join("\n")}\nthe map:\n${first.join("\n")}`)
+  assert.equal((await h.controller.recall("s", { query: "zeta", layer: "tools", page: 2 })).includes("Matches by episode"), false, "the map rides the first page alone")
+  assert.equal((await h.controller.recall("s", { query: "zeta", layer: "tools", episode: "E1", page: 1 })).split("\n")[0], "Historical evidence in E1, page 1 of 10 (40 hits); top 40 matches only—narrow the query for other evidence")
+  const whole = (await h.controller.recall("s", { query: "zeta", layer: "tools", episode: "E2", page: 1 })).split("\n")
+  assert.equal(whole[0], "Historical evidence in E2, page 1 of 2 (5 hits)")
+  assert.equal(whole.length, 5, "a header and this page's four hits, no map: a scoped page never carries one")
+  const exact = (await h.controller.recall("s", { query: "kappa", layer: "tools", page: 1 })).split("\n")
+  assert.equal(exact[0], "Historical evidence, page 1 of 10 (40 hits)", "forty hits is the cap, not past it")
+  assert.equal(exact.length, 5, "no clause and no map")
+})
+
 test("a corrupt archived row and an out-of-range page return plain content, never a tool failure", async () => {
   const h = harness()
   const first = await compactRows(h, [user("u1", "episode wording"), running("c1")])

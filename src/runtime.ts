@@ -8,8 +8,8 @@ import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts
 import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, noteWeights, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
-import { eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
-import { address, ALSO_SHOWN, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type Pages, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
+import { catalogLine, eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
+import { address, ALSO_SHOWN, episodeMap, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, thinkingDocument, type Layer, type Pages, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
 import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type WriteJournal } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
@@ -1840,14 +1840,15 @@ export function createController(context: Plugin.Context) {
       const graduated = !scope && layer === "full" ? await graduatedDocuments() : []
       const corpus: readonly SearchDocument[] = scope ? documents.filter((document) => document.episodes?.includes(scope)) : graduated.length ? [...documents, ...graduated] : documents
       if (!corpus.length) return "Nothing is archived to search yet."
-      // At the full depth the page's hits and the pointer probe are one search — its limit
-      // is applied last — so the unbounded ranking is computed once and sliced for the page.
-      const ranked = layer === "full" ? search(query, corpus, Number.MAX_SAFE_INTEGER, layer) : undefined
-      const hits = ranked ? ranked.slice(0, MAX_SEARCH_HITS) : search(query, corpus, MAX_SEARCH_HITS, layer), at = page ?? 1, start = (at - 1) * SEARCH_PAGE_HITS
+      // Every depth ranks the corpus once, unbounded — the limit was always applied last —
+      // and the page slices it: at the full depth the hits and the pointer probe are one
+      // search, and a capped first page maps every match by episode.
+      const all = search(query, corpus, Number.MAX_SAFE_INTEGER, layer)
+      const hits = all.slice(0, MAX_SEARCH_HITS), capped = all.length > MAX_SEARCH_HITS, at = page ?? 1, start = (at - 1) * SEARCH_PAGE_HITS
       // An identifier on no page of this session may live in a graduated note, which has no
       // layer home and ranks at the full depth alone: only then does a narrower probe widen.
       const locate = async (): Promise<PointerFound> => {
-        const found = pointers(query, corpus, layer, hits, ranked)
+        const found = pointers(query, corpus, layer, hits, layer === "full" ? all : undefined)
         return found.absent.length && !scope && layer !== "full" ? pointers(query, [...documents, ...await graduatedDocuments()], layer, hits) : found
       }
       if (start >= hits.length) return at === 1 ? formatMiss(await locate(), scope) : "No more search results."
@@ -1870,7 +1871,11 @@ export function createController(context: Plugin.Context) {
       // — another layer, lower in this result, or nowhere. Later pages stay as they are.
       const found = at === 1 ? await locate() : undefined
       const trailer = found && (found.places.length || found.absent.length) ? `\nExact query identifiers the hits above do not hold:\n${formatPointers(found, scope)}` : ""
-      return `Historical evidence${scope ? ` in ${scope}` : ""}, page ${at} of ${Math.ceil(hits.length / SEARCH_PAGE_HITS)} (${hits.length} hit${hits.length === 1 ? "" : "s"})${hits.length === MAX_SEARCH_HITS ? `; top ${MAX_SEARCH_HITS} matches only—narrow the query for other evidence` : ""}\n${lines.join("\n")}${trailer}`
+      // A capped unscoped first page maps its matches by episode: scoping the same query to
+      // one episode is the narrowing that works, and it needs a map to pick from.
+      const map = capped && !scope && at === 1
+        ? `\n${episodeMap(all, corpus, new Map([...memory.catalog.values()].map((episode) => [episode.id, catalogLine(entryOf(episode))])), query, layer)}` : ""
+      return `Historical evidence${scope ? ` in ${scope}` : ""}, page ${at} of ${Math.ceil(hits.length / SEARCH_PAGE_HITS)} (${hits.length} hit${hits.length === 1 ? "" : "s"})${capped ? scope ? `; top ${MAX_SEARCH_HITS} matches only—narrow the query for other evidence` : `; top ${MAX_SEARCH_HITS} matches only—scope the query to one episode, or narrow it` : ""}\n${lines.join("\n")}${map}${trailer}`
     } catch (error) { log("recall", error); return `Recall unavailable: ${error instanceof Error ? error.message : "unexpected error"}` }
   }
   // Main-authored edits replace the canonical working state, never append a notes

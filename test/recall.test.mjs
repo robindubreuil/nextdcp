@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { address, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, pageLeads, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
+import { address, episodeMap, EPISODE_LINES, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, identifiersOf, words, incidentalOf, LAYERS, MAX_SEARCH_HITS, pageLeads, paginate, parseTarget, POINTER_LINES, scanFacts, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shortId, TAG_INPUT_CHARS, RECALL_ALL_CHARS, RECALL_PAGE_CHARS, THINKING_BOOST, thinkingDocument } from "../src/recall.ts"
 import { formatCatalog } from "../src/catalog.ts"
 import { recencyBoost } from "../src/time.ts"
 
@@ -1287,6 +1287,98 @@ test("a thinking page and a conversation page of one episode share its id: each 
   const targets = (asked) => pointers("alpha beta-2", both, asked, tool).places.map((place) => [place.target, place.home])
   assert.deepEqual(targets("conversation"), [["E1 page 1", "conversation"], ["E1 layer thinking page 1", "thinking"]])
   assert.deepEqual(targets("thinking"), [["E1 layer thinking page 1", "thinking"], ["E1 page 1", "conversation"]])
+})
+
+const hit = (id, page, score, extra) => ({ id, page, score, snippet: "alpha", ...extra })
+const label = (id) => `${id} — Title ${id}`
+const episodeDocs = (ids) => ids.map((id) => ({ id, text: "alpha", layer: "conversation", episodes: [id] }))
+
+test("the episode map lists an episode where its first hit appears, not where it is heaviest, and names one that comes back whole", () => {
+  const ids = ["E1", "E2", "E3"], docs = episodeDocs(ids)
+  const all = [hit("E2", 1, 9), ...Array.from({ length: 45 }, (_, at) => hit("E1", at + 1, 8 - at / 100)), hit("E2", 2, 1), hit("E2", 3, 1), hit("E3", 1, 1)]
+  assert.equal(episodeMap(all, docs, new Map(ids.map((id) => [id, label(id)])), "alpha", "conversation"), [
+    'Matches by episode, 49 in all (the 40 shown included). The same query inside one episode: recall episode=E2 query="alpha"',
+    "- E2 — Title E2 — 3 hits, comes back whole",
+    "- E1 — Title E1 — 45 hits, still capped",
+    "- E3 — Title E3 — 1 hit, comes back whole",
+  ].join("\n"))
+  // An episode the catalog no longer labels prints as its id.
+  assert.match(episodeMap(all, docs, new Map(), "alpha", "conversation"), /(^|\n)- E3 — 1 hit, comes back whole$/)
+})
+
+test("past the episode lines the tail counts what the list leaves out; a hit in two listed episodes counts in each, a copy in an unlisted one is no tail", () => {
+  const ids = Array.from({ length: EPISODE_LINES + 2 }, (_, at) => `E${at + 1}`), shown = ids.slice(0, EPISODE_LINES), [x, y] = ids.slice(EPISODE_LINES)
+  const docs = episodeDocs(ids)
+  const catalog = new Map(ids.map((id) => [id, label(id)]))
+  // The first eight hits introduce the listed episodes in ranking order; the fifth also lies in E3.
+  const all = [...shown.map((id, at) => hit(id, 1, 100 - at, at === 4 ? { also: [{ id: "E3", page: 2 }] } : {})),
+    // A copy of a listed episode's hit: its episode is unlisted, and it is no other-episode hit.
+    hit("E1", 2, 1, { also: [{ id: x, page: 9 }] }),
+    ...[x, y].flatMap((id) => [hit(id, 1, 1), hit(id, 2, 1)]),
+    // A graduated note and a kept tail's original belong to no episode.
+    hit("P1", 1, 1, { note: true, graduated: { session: "ses_a", end: 1 } }), hit("u9", 1, 1)]
+  const map = episodeMap(all, [...docs, { id: "P1", text: "alpha", note: true }, { id: "u9", text: "alpha", layer: "tools" }], catalog, "alpha", "conversation")
+  assert.deepEqual(map.split("\n"), [
+    `Matches by episode, ${all.length} in all (the 40 shown included; a hit in several episodes counts in each). The same query inside one episode: recall episode=E1 query="alpha"`,
+    `- ${label("E1")} — 2 hits, comes back whole`, `- ${label("E2")} — 1 hit, comes back whole`, `- ${label("E3")} — 2 hits, comes back whole`,
+    ...shown.slice(3).map((id) => `- ${label(id)} — 1 hit, comes back whole`),
+    "- and 4 hits in 2 other episodes; 2 hits outside every episode (narrow the query to reach them)",
+  ])
+  // Without the double count the counts add up, and the header says nothing about counting.
+  const single = all.map((item) => item.also?.length === 1 && item.also[0].id === "E3" ? { ...item, also: undefined } : item)
+  assert.match(episodeMap(single, docs, catalog, "alpha", "conversation").split("\n")[0], /^Matches by episode, \d+ in all \(the 40 shown included\)\. /)
+})
+
+test("when no listed episode comes back whole, the lead says so and still names one to narrow the query inside", () => {
+  const all = [...Array.from({ length: 41 }, (_, at) => hit("E1", at + 1, 2)), ...Array.from({ length: 41 }, (_, at) => hit("E2", at + 1, 1))]
+  assert.equal(episodeMap(all, episodeDocs(["E1", "E2"]), new Map(), "alpha", "conversation"), [
+    'Matches by episode, 82 in all (the 40 shown included). No listed episode comes back whole—narrow the query inside one: recall episode=E1 query="alpha"',
+    "- E1 — 41 hits, still capped", "- E2 — 41 hits, still capped",
+  ].join("\n"))
+})
+
+test("a hit on no episode's page is outside every episode: no scope reaches it, so the map says to narrow instead", () => {
+  const notes = [{ id: "P1", text: "alpha", note: true }, { id: "u9", text: "alpha", layer: "tools" }]
+  assert.equal(episodeMap([hit("P1", 1, 2), hit("u9", 1, 1)], notes, new Map(), "alpha", "full"), "- 2 hits outside every episode (narrow the query to reach them)")
+  assert.equal(episodeMap([hit("P1", 1, 1)], notes, new Map(), "alpha", "full"), "- 1 hit outside every episode (narrow the query to reach them)")
+  assert.equal(episodeMap([hit("E1", 1, 1)], [], new Map(), "alpha", "conversation"), "- 1 hit outside every episode (narrow the query to reach them)", "a page the corpus no longer holds is outside too")
+  assert.equal(episodeMap([], notes, new Map(), "alpha", "full"), "")
+})
+
+test("the lead echoes the query as the call takes it — escaped, on one line, up to a length — and names a layer that is not the default", () => {
+  const docs = episodeDocs(["E1"]), lead = (query, layer) => episodeMap([hit("E1", 1, 1)], docs, new Map(), query, layer).split("\n")[0]
+  assert.ok(lead('say "alpha"', "conversation").endsWith('recall episode=E1 query="say \\"alpha\\""'), lead('say "alpha"', "conversation"))
+  assert.ok(lead("x".repeat(200), "conversation").endsWith(`recall episode=E1 query="${"x".repeat(200)}"`))
+  assert.ok(lead("x".repeat(201), "conversation").endsWith("recall episode=E1 query=<the same query>"))
+  assert.ok(lead("alpha\nbeta", "conversation").endsWith("recall episode=E1 query=<the same query>"))
+  assert.ok(lead("alpha", "tools").endsWith('recall episode=E1 query="alpha" layer=tools'))
+  assert.ok(lead("alpha", "full").endsWith('recall episode=E1 query="alpha" layer=full'))
+})
+
+test("a thinking hit counts in its thinking document's episodes, a conversation hit in the conversation's", () => {
+  const docs = [{ id: "E1", text: "alpha", layer: "conversation", episodes: ["E1"] }, { id: "E1", text: "alpha", thinking: true, episodes: ["E7"] }]
+  const map = (extra) => episodeMap([hit("E1", 1, 1, extra)], docs, new Map(), "alpha", "thinking")
+  assert.equal(map({ thinking: true }), 'Matches by episode, 1 in all (the 40 shown included). The same query inside one episode: recall episode=E7 query="alpha" layer=thinking\n- E7 — 1 hit, comes back whole')
+  assert.equal(map({}), 'Matches by episode, 1 in all (the 40 shown included). The same query inside one episode: recall episode=E1 query="alpha" layer=thinking\n- E1 — 1 hit, comes back whole')
+})
+
+test("a real search's map agrees with a scoped search: an episode's count is what the same query scoped to it returns, unbounded", () => {
+  const page = (seed, hits) => Array.from({ length: 48 }, (_, at) => `${at % 4 < hits ? "alpha " : ""}${seed} line ${at} of the transcript: lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do\n`).join("")
+  const docs = [
+    { id: "E1", text: `${page("E1", 1)}${page("E1 again", 3)}${page("E1 last", 2)}`, layer: "conversation", episodes: ["E1"] },
+    { id: "call-a", text: page("call a", 4), layer: "tools", episodes: ["E1"] }, { id: "call-b", text: page("call a", 4), layer: "tools", episodes: ["E1"] },
+    { id: "E2", text: page("E2", 2), layer: "conversation", episodes: ["E2"] }, { id: "call-c", text: page("call a", 4), layer: "tools", episodes: ["E2"] },
+    { id: "E3", text: `${page("E3", 2)}${page("E3 no hit", 0)}${page("E3 end", 1)}`, layer: "conversation", episodes: ["E3"] },
+  ]
+  const all = search("alpha", docs, Number.MAX_SAFE_INTEGER, "full")
+  const map = episodeMap(all, docs, new Map(), "alpha", "full")
+  // The three call documents are twins across E1 and E2: that hit counts in both, and the lead says so.
+  assert.match(map.split("\n")[0], /^Matches by episode, \d+ in all \(the 40 shown included; a hit in several episodes counts in each\)\. The same query inside one episode: recall episode=E\d+ query="alpha" layer=full$/)
+  for (const id of ["E1", "E2", "E3"]) {
+    const scoped = search("alpha", docs.filter((doc) => doc.episodes?.includes(id)), Number.MAX_SAFE_INTEGER, "full")
+    assert.ok(scoped.length > 1, `${id} has several pages`)
+    assert.equal(map.split("\n").filter((line) => line.startsWith(`- ${id} — `)).join(), `- ${id} — ${scoped.length} hits, ${scoped.length <= MAX_SEARCH_HITS ? "comes back whole" : "still capped"}`)
+  }
 })
 
 test("digits alone inside a longer identifier weigh nothing by themselves: a typo'd identifier is a clean miss", () => {

@@ -899,6 +899,64 @@ export function pointers(query: string, corpus: readonly SearchDocument[], layer
     rest: found.filter((item) => !covered.has(item.needle.raw)).map((item) => item.needle.raw) }
 }
 
+/** Episode lines a capped first page's map carries at most. */
+export const EPISODE_LINES = 8
+/** A query is echoed into the map's lead up to this many characters, on one line. */
+const ECHO_CHARS = 200
+
+/** The episode map of a capped unscoped first page: where the matches lie by episode, so the
+ *  caller can scope the same query to one that comes back whole — the one narrowing a census
+ *  found to work, and never suggested. `all` is the page's own unbounded ranking. A hit counts
+ *  for every episode a page of it belongs to — its kept page and its copies — since a scoped
+ *  search filters documents by `episodes` before ranking. Lines follow the ranking: an episode
+ *  is listed at its first appearance, at most `EPISODE_LINES` of them, each saying whether a
+ *  scoped run comes back whole (at most `MAX_SEARCH_HITS` hits) or caps again; `episodes`
+ *  maps a label to the catalog's own line. The tail counts what the list leaves out. A hit
+ *  whose pages all lie in documents without `episodes` — a graduated note, a kept tail's
+ *  original, a reverted branch's — is outside every episode: no scope reaches it. */
+export function episodeMap(all: readonly SearchHit[], documents: readonly SearchDocument[], episodes: ReadonlyMap<string, string>, query: string, layer: Layer): string {
+  if (!all.length) return ""
+  // A thinking page and a conversation page of one episode share its id: a page is its
+  // layer and its id together.
+  const pageKey = (id: string, thinking?: boolean) => `${thinking ? "t" : "c"}${id}`
+  const byPage = new Map(documents.map((document) => [pageKey(document.id, document.thinking), document]))
+  // Insertion order is the ranking's: an episode is listed where it first appears.
+  const counts = new Map<string, number>()
+  // Each hit's episodes, in the document's own order, after its kept page and then its copies.
+  const homes: string[][] = []
+  let outside = 0
+  for (const hit of all) {
+    const held = new Set<string>()
+    for (const at of [hit, ...(hit.also ?? [])]) for (const episode of byPage.get(pageKey(at.id, hit.thinking))?.episodes ?? []) held.add(episode)
+    if (!held.size) { outside++; continue }
+    homes.push([...held])
+    for (const episode of held) counts.set(episode, (counts.get(episode) ?? 0) + 1)
+  }
+  const total = all.length, hits = (count: number) => `${count} hit${count === 1 ? "" : "s"}`
+  const outsidePart = outside ? `${hits(outside)} outside every episode (narrow the query to reach them)` : ""
+  const listed = [...counts.keys()].slice(0, EPISODE_LINES)
+  if (!listed.length) return outsidePart ? `- ${outsidePart}` : ""
+  const shown = new Set(listed)
+  let other = 0
+  const others = new Set<string>()
+  for (const held of homes) {
+    if (held.some((episode) => shown.has(episode))) continue
+    other++
+    for (const episode of held) others.add(episode)
+  }
+  const lines = listed.map((episode) => `- ${episodes.get(episode) ?? episode} — ${hits(counts.get(episode)!)}, ${counts.get(episode)! <= MAX_SEARCH_HITS ? "comes back whole" : "still capped"}`)
+  const otherPart = other ? `${hits(other)} in ${others.size} other episode${others.size === 1 ? "" : "s"}` : ""
+  const tail = [otherPart, outsidePart].filter(Boolean).join("; ")
+  if (tail) lines.push(`- and ${tail}`)
+  // The lead's example names an episode that comes back whole, wherever it sits in the list.
+  const whole = listed.find((episode) => counts.get(episode)! <= MAX_SEARCH_HITS)
+  const echoed = query.length <= ECHO_CHARS && !/[\r\n]/.test(query) ? `"${query.replace(/"/g, '\\"')}"` : "<the same query>"
+  const example = `recall episode=${whole ?? listed[0]} query=${echoed}${layer === "conversation" ? "" : ` layer=${layer}`}`
+  const advice = whole ? `The same query inside one episode: ${example}` : `No listed episode comes back whole—narrow the query inside one: ${example}`
+  const counted = listed.reduce((sum, episode) => sum + counts.get(episode)!, 0) + other + outside
+  return `Matches by episode, ${total.toLocaleString("en-US")} in all (the ${MAX_SEARCH_HITS} shown included${counted > total ? "; a hit in several episodes counts in each" : ""}). ${advice}\n${lines.join("\n")}`
+}
+
 const quoted = (list: readonly string[]): string => list.map((raw) => `"${raw}"`).join(", ")
 
 /** The pointer lines of a search page. */

@@ -1381,6 +1381,35 @@ call outputs are indexed as in-chain from the cut's `kept` list, and its
 dialogue — homed in an episode's conversation — is not indexed in that window;
 it rides live in the context instead.
 
+Since 0.54.0 a capped unscoped first page — strictly more than 40 matches, where
+exactly 40 is complete and no longer claims truncation — ends with a map of its
+matches by episode, between the hit lines and the pointer trailer. The header
+then advises `scope the query to one episode, or narrow it`: a census of 1,658
+stored searches found a capped search reworded 92% of the time caps again, while
+the same query scoped to one episode comes back under the cap 94% of the time —
+and callers rarely knew which episode to name. `episodeMap` walks the unbounded
+ranking once: a hit counts for every episode a page of it belongs to (kept page
+and copies, as a scoped search filters documents by `episodes`), episodes are
+listed at their first appearance, so the lines follow the hits above — at most
+`EPISODE_LINES` lines, each the catalog's own line marked `comes back whole`
+(≤ 40) or `still capped`; a tail counts the hits in unlisted episodes and the
+hits outside every episode (graduated notes, a kept tail's originals, a
+reverted branch's), which no scope reaches. The lead gives a runnable example
+naming the first listed episode that comes back whole, or says none does, with
+the query echoed (≤ 200 characters, on one line). Every depth now ranks the
+corpus once, unbounded, and slices it: the cost is the same, the limit was
+always applied last. Pages 2–10 and scoped searches carry no map. Measured
+live before shipping, over 26 capped pages of a 500-episode session: every
+page listed an episode that comes back whole (every listed line at the
+default depth; at the tools depth six of eight capped again for the broadest
+word, where the marker earns its place); a broad word spreads almost
+uniformly — the listed episodes hold 2–8% of its matches, and the tail says
+so — while a focused one puts a third to a half there; 165 scoped runs
+against the listed counts returned each exactly, the verdict included; the
+block is a median 1.2k characters, at most 1.34k, on a page that is a median
+3.7k without it. A scoped count can still differ — twins re-merge in a
+smaller corpus — so the map says where the mass is, not an exact promise.
+
 A default fetch returns up to 30,000 characters; larger originals disclose the
 remaining pages, each at most 6,000 characters. An episode longer than that is
 not answered with its head — the part a reader least needs, since its title

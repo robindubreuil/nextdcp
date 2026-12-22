@@ -15,7 +15,7 @@ export type CatalogEntry = {
 
 /** A handoff's Title line names an episode; a title-less entry is an adopted native
  *  (or pre-plugin) summary and says so, never a silent blank. */
-const catalogLine = (entry: CatalogEntry): string =>
+export const catalogLine = (entry: CatalogEntry): string =>
   `${entry.id} — ${entry.title ?? "(native summary)"}${entry.start !== undefined && entry.end !== undefined ? ` (${formatSpan(entry.start, entry.end)})` : ""}`
 
 /** One entry's label and whole note: the fetchable original behind a catalog line. */

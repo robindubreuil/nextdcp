@@ -59,7 +59,11 @@ error codes), without silently dropping broader lexical matches. Quoting is a
 ranking preference, not a mandatory-match filter, and an identifier counts for
 more the fewer archived pages hold it. Copies of one near-identical output (a
 status line returned by hundreds of calls) are one hit whose `also` addresses
-fetch every copy. A first results page also says where the exact query
+fetch every copy. A capped unscoped first page — strictly more than 40 matches —
+ends with an episode map: the episodes at their first appearance in the unbounded
+ranking, each line the catalog's own with its count and whether the same query
+scoped to it comes back whole, then the hits in unlisted episodes and those
+outside every episode. A first results page also says where the exact query
 identifiers its hits do not hold are archived — in tool output, in the
 conversation, in model thinking, in an archive note, or lower in this same
 result — each as a
