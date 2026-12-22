@@ -2,6 +2,7 @@ import { tokens } from "./tokens.ts"
 import { object } from "./guards.ts"
 import { droppedEntry, QUEUED, WHY, type DroppedKind } from "./outcome.ts"
 import { echoesRule, matchSource, userSources, type SourceRow, type UserSource } from "./user-sources.ts"
+import { dice, digit, minus, sig, stem } from "./words.ts"
 
 export const DEFAULT_MEMORY_BUDGET = 2_000
 export class HandoffError extends Error {}
@@ -222,30 +223,60 @@ const validField = {
 /** Every field a working state can hold. A reader shows these and no others:
  *  one stored beyond them was written by another build, and is named, not skipped silently. */
 export const WORKING_FIELDS: readonly string[] = Object.keys(validField)
-/** The fields an author sends: every one but `spilled`, the tool's own, which the base carries. */
-export const AUTHOR_FIELDS: readonly string[] = WORKING_FIELDS.filter((key) => key !== "spilled")
+/** The author's name for the rules field, and the one it aliases — the stored
+ *  record's. A verb-named sibling of `retire`, it says what the field takes; a
+ *  field named like the summary's list of kept rules reads as that list's
+ *  current value, and was copied back — the first checkpoint after a cut above all. */
+export const RULES_FIELD = "addRules", RULES_FIELD_ALIAS = "constraints"
+/** The fields an author sends: every one but `spilled`, the tool's own, which the base carries;
+ *  the rules under the name that says what they take. */
+const AUTHOR_FIELDS: readonly string[] = WORKING_FIELDS.flatMap((key) => key === "spilled" ? [] : key === RULES_FIELD_ALIAS ? [RULES_FIELD] : [key])
+/** The fields as a refusal lists them: the rules' alias beside their name. */
+const fieldsTaken = AUTHOR_FIELDS.map((key) => key === RULES_FIELD ? `${key} (alias ${RULES_FIELD_ALIAS})` : key).join(", ")
 /** The lanes an entry may hold, beside its place in a refusal. */
 const LANE_KEYS = ["lane", "status", "doneWhen", "evidence"] as const
 
 /** Per-field shape failures, named: the offending key and its accepted shape; a list's first
- *  bad entry by its place and its own defect; an unknown key, and the fields working takes. */
-const fieldProblems = (fields: Record<string, unknown>): string[] => {
+ *  bad entry by its place and its own defect; an unknown key, and the fields working takes.
+ *  The rules field is named as its author wrote it (`rulesName`, from readRules). */
+const fieldProblems = (fields: Record<string, unknown>, rulesName: (at?: number) => string): string[] => {
   // Keyed by the shared list: a field admitted without a message here fails the typecheck, not a handoff as "unknown".
   const shape: Record<keyof typeof validField, string> = { objective: "must be text", replyLanguage: "must be text", lanes: "must be a list of lanes {lane, status: pending|active|done, doneWhen?, evidence?} or of lane names",
     constraints: `must be a list of rules ${RULE_SHAPE} or user quotes`, state: "must be a string list",
     next: "must be a string list", references: "must be a list of {id, why} pairs", spilled: "must be {file, batches: [{at, gists}]}" }
   const entries: Readonly<Record<string, ((item: unknown) => string | undefined) | undefined>> = { constraints: ruleProblem, references: refProblem }
+  // A field as its author named it: the rules field under the name it was sent as, an entry by its own place.
+  const said = (key: string, at = -1): string => key === RULES_FIELD_ALIAS ? rulesName(at) : at >= 0 ? `${key}[${at}]` : key
   const sent = Object.keys(fields), unknown = sent.filter((key) => !(key in shape))
   const problems = sent.filter((key) => key in shape).flatMap((key) => {
     if (validField[key as keyof typeof validField](fields[key])) return []
-    const items = fields[key], defect = entries[key], whole = `${key} ${shape[key as keyof typeof shape]}`
+    const items = fields[key], defect = entries[key], whole = `${said(key)} ${shape[key as keyof typeof shape]}`
     if (!defect || !Array.isArray(items)) return [whole]
     const at = items.findIndex((item) => defect(item) !== undefined)
-    return [at >= 0 ? `${key}[${at}]: ${defect(items[at]!)}` : whole]
+    return [at >= 0 ? `${said(key, at)}: ${defect(items[at]!)}` : whole]
   })
-  if (unknown.length) problems.push(`unknown field${unknown.length > 1 ? "s" : ""} ${unknown.join(", ")}; working takes ${AUTHOR_FIELDS.join(", ")}`)
+  if (unknown.length) problems.push(`unknown field${unknown.length > 1 ? "s" : ""} ${unknown.join(", ")}; working takes ${fieldsTaken}`)
   return problems
 }
+
+/** The rules field under the author's two names, read wherever the author's shape is
+ *  parsed — an edit and the compactor's return alike. Sent together they are one
+ *  list, the alias first: a rule copied from the summary is then judged a re-send,
+ *  and what follows still admits. A rules field that is no list takes the other's
+ *  place, so the shape error fires under the name its author wrote. `rulesName(at)`
+ *  is how a failure names the field — its author's name, an entry's by its own
+ *  place in the list its author sent. */
+const readRules = (fields: Record<string, unknown>): { readonly fields: Record<string, unknown>; readonly rulesName: (at?: number) => string } => {
+  const { [RULES_FIELD]: added, ...rest } = fields, own = rest[RULES_FIELD_ALIAS]
+  const lists = [own, added], bad = lists.find((list) => list !== undefined && !Array.isArray(list))
+  const first = Array.isArray(own) ? own.length : 0
+  const rulesName = (at = -1): string => bad !== undefined ? (bad === own ? RULES_FIELD_ALIAS : RULES_FIELD)
+    : at >= 0 && at < first ? `${RULES_FIELD_ALIAS}[${at}]` : at >= 0 ? `${RULES_FIELD}[${at - first}]` : RULES_FIELD_ALIAS
+  if (own === undefined && added === undefined) return { fields: rest, rulesName }
+  return { fields: { ...rest, [RULES_FIELD_ALIAS]: bad !== undefined ? bad : lists.flatMap((list) => Array.isArray(list) ? list : []) }, rulesName }
+}
+/** A root key that is a working field under either of the rules field's names. */
+export const isAuthorField = (key: string): boolean => key === RULES_FIELD_ALIAS || AUTHOR_FIELDS.includes(key)
 
 /** A lane's status as an author sends it: read past case, separators and the
  *  vocabulary every other plan tool trained into models (completed, in_progress).
@@ -405,8 +436,9 @@ const block = (heading: string, lines: readonly string[]): string => lines.lengt
  *  one entry is called. */
 const LISTS = [
   { heading: "Lanes", name: "lanes", item: "lane", items: (working: WorkingMemory) => lanesOf(working).map(laneLine) },
-  // The one heading that says its policy: kept rules read here as a list to send back whole, and were.
-  { heading: "User constraints (already kept across cuts — send only new rules)", name: "constraints", item: "rule", items: (working: WorkingMemory) => working.constraints.map((item) => asRule(item).rule) },
+  // The one heading that says its policy, by the field's name: kept rules read here as a list with a
+  // value to copy back, and were — the first checkpoint after a cut above all.
+  { heading: "Kept user rules (carry over unsent — addRules takes only rules not listed here)", name: "constraints", item: "rule", items: (working: WorkingMemory) => working.constraints.map((item) => asRule(item).rule) },
   { heading: "State", name: "state", item: "item", items: (working: WorkingMemory) => working.state },
   { heading: "Next", name: "next", item: "step", items: (working: WorkingMemory) => working.next },
   { heading: "References", name: "references", item: "reference", items: (working: WorkingMemory) => working.references.map((ref) => `${ref.id}: ${ref.why}`) },
@@ -464,7 +496,7 @@ export const heavySections = (sections: readonly Section[], budget: number): rea
  *  handoff may neither — only the main model may replace a standing rule — so
  *  there they are kept whole, and no lever is named that the author lacks. */
 const rulesLine = (section: Section, replace: boolean, pairs: readonly (readonly [string, string])[]): string =>
-  `constraints ~${section.size} (${section.holds}` + (replace
+  `rules ~${section.size} (${section.holds}` + (replace
     ? ` — omitting the kept ones shrinks nothing${pairs.length ? `; gather near-duplicates with replaces (${pairs.map(([one, other]) => `"${one}" ≈ "${other}"`).join("; ")})` : ""}; retire only what the user withdrew, quoting their words`
     : ", kept whole") + ")"
 const weight = (section: Section): string => `${section.name} ~${section.size}${section.holds ? ` (${section.holds})` : ""}`
@@ -551,8 +583,9 @@ const foreignProse = (value: string): boolean => {
  *  on the settled state, so text carried unchanged from the prior one never counts —
  *  a pre-0.34 record's objective or lane names are the main model's to rewrite — and
  *  neither does a rule that is its own quote: the user's pinned words. The reply
- *  language names a language and is never judged. */
-const proseDriftOf = (working: WorkingMemory, sent: string | undefined, prior: WorkingMemory | undefined, rules: readonly (string | Rule)[]): string[] => {
+ *  language names a language and is never judged. The rules are named as their author
+ *  sends them: `addRules` to an edit, `constraints` to a generated handoff. */
+const proseDriftOf = (working: WorkingMemory, sent: string | undefined, prior: WorkingMemory | undefined, rules: readonly (string | Rule)[], replace: boolean): string[] => {
   const carried = new Set<string>(), stood = (text: string | undefined) => { if (text?.trim()) carried.add(wording(text)) }
   stood(prior?.objective)
   for (const lane of lanesOf(prior)) { stood(lane.lane); stood(lane.doneWhen); stood(lane.evidence) }
@@ -564,7 +597,7 @@ const proseDriftOf = (working: WorkingMemory, sent: string | undefined, prior: W
   return ([
     ["objective", drifts([sent])],
     ["lanes", drifts(lanesOf(working).flatMap((lane) => [lane.lane, lane.doneWhen, lane.evidence]))],
-    ["constraints", drifts(working.constraints.map((rule) => rule.rule === rule.quote ? undefined : rule.rule))],
+    [replace ? RULES_FIELD : RULES_FIELD_ALIAS, drifts(working.constraints.map((rule) => rule.rule === rule.quote ? undefined : rule.rule))],
     ["state", drifts(working.state)], ["next", drifts(working.next)],
     ["references", drifts(working.references.map((ref) => ref.why))],
   ] as const).filter(([, drift]) => drift).map(([name]) => name)
@@ -624,8 +657,9 @@ const shellProblem = (value: unknown): string => {
   return `${HANDOFF_SCHEMA}${problems.join("; ")}`
 }
 
-/** Parse a model response shell (fence-stripped): archive note, working object, retirements. */
-function parseShell(raw: string): { archive: string; working: Record<string, unknown>; retiredConstraints: unknown[] } {
+/** Parse a model response shell (fence-stripped): archive note, working object, retirements.
+ *  The rules field comes back under the record's name whatever the author called it. */
+function parseShell(raw: string): { archive: string; working: Record<string, unknown>; retiredConstraints: unknown[]; rulesName: (at?: number) => string } {
   const stripped = raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1")
   let value: unknown
   try { value = JSON.parse(stripped) } catch { value = extractObject(stripped) }
@@ -637,7 +671,8 @@ function parseShell(raw: string): { archive: string; working: Record<string, unk
   if (retiredConstraints !== undefined && !Array.isArray(retiredConstraints)) throw new HandoffError(shellProblem(value))
   // An omitted working object or retirement list is an empty one: a model that
   // sent nothing to change meant exactly that, not a malformed handoff.
-  return { archive, working: working ?? {}, retiredConstraints: retiredConstraints ?? [] }
+  const read = readRules(working ?? {})
+  return { archive, working: read.fields, retiredConstraints: retiredConstraints ?? [], rulesName: read.rulesName }
 }
 
 /** The new episode's note: titled, and flagged when it is not English prose.
@@ -708,45 +743,6 @@ function shellRetirements(items: readonly unknown[], previous: readonly (string 
  *  of one rule share — a dropped final period, a merge of adjacent rules. */
 export const foldKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, " ").trim()
 
-/** The words that carry a rule's meaning. A negation is one word, "not"; the
- *  words left are stemmed, so that "searching" and "search" are one. Digits are
- *  never stemmed: a number is a fact of its own, and a dot between two digits is
- *  part of it — `0.34.4` is one word, as it is to recall's identifier search. */
-const SPLIT = /[^\p{L}\p{N}.]+|\.(?!\p{N})|(?<!\p{N})\./u
-const token = (text: string): string[] => text.normalize("NFKC").replace(/\u2019/g, "'").toLowerCase()
-  .replace(/\bwon't\b/g, "will not").replace(/\bcan't\b/g, "can not").replace(/n't\b/g, " not").split(SPLIT).filter(Boolean)
-const NEG = new Set(["not", "no", "never", "none", "nothing", "neither", "nor", "without", "unless", "cannot"])
-/** Pure function words. NOT here: modality (must, should, can, may, always, only),
- *  time and condition (if, when, until, before, after, instead) — "ask before
- *  publishing" and "ask after publishing" are two rules. */
-const STOP = new Set(("a an the i me my mine myself we us our ours ourselves you your yours yourself he him his himself she her hers herself it its itself they them their theirs themselves " +
-  "this that these those who whom whose which what there each every all any some more most many much few several other another " +
-  "and or but so such also both either am is are was were be been being do does did done have has had having will would shall " +
-  "in on at by for with about against between into through during above below to from up down out off over under of as than onto upon per via among across along around beyond within " +
-  "s t re ve ll d m").split(" "))
-const stem = (word: string): string => {
-  if (!/^\p{L}+$/u.test(word) || word.length < 4) return word
-  let kept = word
-  if (kept.endsWith("sses")) kept = kept.slice(0, -2)
-  else if (kept.endsWith("ies")) kept = `${kept.slice(0, -3)}i`
-  else if (!/ss|us|is$/u.test(kept) && kept.endsWith("s")) kept = kept.slice(0, -1)
-  if (kept.length >= 6 && kept.endsWith("ing")) kept = kept.slice(0, -3)
-  else if (kept.length >= 5 && kept.endsWith("ed")) kept = kept.slice(0, -2)
-  if (kept.length >= 5 && kept.endsWith("e")) kept = kept.slice(0, -1)
-  if (kept.length > 3 && /(.)\1$/u.test(kept) && !/[aeiou]|ss|ll|ff|zz$/u.test(kept)) kept = kept.slice(0, -1)
-  return kept
-}
-/** The significant words of a text, stemmed, each negation as "not". */
-const sig = (text: string): string[] => token(text).map((word) => NEG.has(word) ? "not" : STOP.has(word) ? "" : stem(word)).filter(Boolean)
-/** `one` minus `other`, as multisets: what `one` holds that `other` does not. */
-const minus = (one: readonly string[], other: readonly string[]): string[] => {
-  const left = new Map<string, number>()
-  for (const word of other) left.set(word, (left.get(word) ?? 0) + 1)
-  return one.filter((word) => { const times = left.get(word) ?? 0; if (times > 0) left.set(word, times - 1); return times === 0 })
-}
-const digit = (word: string) => /\p{N}/u.test(word)
-/** Multiset Dice of two bags of words: twice what they share over their total. */
-const dice = (one: readonly string[], other: readonly string[]): number => one.length + other.length ? (2 * (one.length - minus(one, other).length)) / (one.length + other.length) : 0
 /** Two objectives near enough to be one goal's rewording: a third of their
  *  significant words shared by Dice. An objective without significant words —
  *  none, or only stopwords — is near nothing. */
@@ -1023,7 +1019,7 @@ const mergeConstraints = (previous: readonly (string | Rule)[], earlier: readonl
  *  it, never as an alarm. */
 export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: readonly SourceRow[], ids: ReadonlySet<string>, archived: readonly UserSource[] = [], replace = false, queued = ""): Handoff {
   const value = parseShell(raw)
-  const problems = fieldProblems(value.working)
+  const problems = fieldProblems(value.working, value.rulesName)
   if (problems.length) throw new HandoffError(`${HANDOFF_SCHEMA}${problems.join("; ")}`)
   const fields = value.working as unknown as Partial<WorkingMemory>, prior = base?.working
   const said = prior?.objective ?? ""
@@ -1067,7 +1063,7 @@ export function parseHandoff(raw: string, base: HandoffBase | undefined, rows: r
   if (!replace && standing !== undefined && fields.replyLanguage !== undefined && namedReply(fields.replyLanguage)?.toLowerCase() !== standing.toLowerCase())
     proposal.replyLanguage = fields.replyLanguage.trim()
   const proposed = Object.keys(proposal).length ? proposal : undefined
-  const proseDrift = proseDriftOf(working, fields.objective, prior, priorRules)
+  const proseDrift = proseDriftOf(working, fields.objective, prior, priorRules, replace)
   const handoff: Handoff = { archive, working, retiredConstraints, replaced, refused, ...(resent.length ? { resent } : {}), ...(restored.length ? { restored } : {}),
     ...(proposed ? { proposed } : {}), ...(merged.length ? { merged } : {}), ...(proseDrift.length ? { proseDrift } : {}) }
   return noteDrift ? { ...handoff, noteDrift } : handoff
@@ -1091,5 +1087,5 @@ export function measureWorking(working: WorkingMemory, through: string, gap = fa
  *  sections are named when none is heavy (`sections` is the settled state's). */
 export const budgetFailure = (size: number, budget: number, sections: readonly Section[] = []): string => {
   const advice = sectionAdvice(size, budget, sections, false)
-  return `Working state exceeds its budget (${size} > ${budget} estimated tokens)${advice ? `: ${advice}` : ""}; active constraints were not truncated`
+  return `Working state exceeds its budget (${size} > ${budget} estimated tokens)${advice ? `: ${advice}` : ""}; active rules were not truncated`
 }

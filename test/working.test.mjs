@@ -23,7 +23,7 @@ const UNQUOTED = "not a quote from a user message, and no standing rule matches 
 const NOT_FOUND = "quote not found in a user message of this cut"
 /** A quote that repeats a standing rule's wording locates only where the user wrote exactly that. */
 const ECHO = "it repeats a standing rule's wording — quote the user's own words"
-const MALFORMED = "malformed: {constraint, quote} strings, quote non-empty, optional messageID"
+const MALFORMED = "malformed: a retirement takes {constraint, quote} strings, quote non-empty, optional messageID"
 const MALFORMED_RULES = "constraints must be a list of rules {rule, quote?, replaces?, messageID?, sources?} or user quotes"
 /** A stored rule: the formulation the next context reads, the user's pinned words, their message. */
 const stored = (rule, messageID = "") => ({ rule, quote: rule, messageID })
@@ -186,7 +186,7 @@ test("budget counts the entire rendered state; the overage report is exact and c
   const rendered = renderWorking(value, "E2", true)
   const { size } = measureWorking(value, "E2", true)
   assert.equal(size, Math.round(rendered.length / 4), "headings, constraints, references and gap notices all count")
-  assert.equal(budgetFailure(size, size - 1), `Working state exceeds its budget (${size} > ${size - 1} estimated tokens); active constraints were not truncated`)
+  assert.equal(budgetFailure(size, size - 1), `Working state exceeds its budget (${size} > ${size - 1} estimated tokens); active rules were not truncated`)
 })
 
 test("the state renders from one table byte for byte, each section is weighed on the bytes the next context reads, and a refusal names the heaviest with the levers its author holds", () => {
@@ -197,7 +197,7 @@ test("the state renders from one table byte for byte, each section is weighed on
   const note = episodeNote("Title: Recall fixes\nConclusions that matter.").body
   assert.equal(renderWorking(value, "E2", false, note), "## Current working state\nObjective: Implement bounded working memory\n\n" +
     "Lanes:\n- active: Design — done when: reviews settle\n\n" +
-    "User constraints (already kept across cuts — send only new rules):\n- Ask before publishing.\n- Ask before publishing anything.\n\n" +
+    "Kept user rules (carry over unsent — addRules takes only rules not listed here):\n- Ask before publishing.\n- Ask before publishing anything.\n\n" +
     "State:\n- Development is isolated.\n\nNext:\n- Run isolated tests.\n\nReferences:\n- E1: Earlier design decision\n\n" +
     "Conclusions of the last cut (E2):\nConclusions that matter.\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).")
   const { rendered, size, sections } = measureWorking(value, "E2", false, note)
@@ -205,7 +205,7 @@ test("the state renders from one table byte for byte, each section is weighed on
   assert.equal(size, Math.round(rendered.length / 4))
   assert.deepEqual(sections, [
     { name: "lanes", size: tokens(block("Lanes", [laneLine(lane)])), holds: "1 lane" },
-    { name: "constraints", size: tokens(block("User constraints (already kept across cuts — send only new rules)", pair)), holds: "2 rules" },
+    { name: "constraints", size: tokens(block("Kept user rules (carry over unsent — addRules takes only rules not listed here)", pair)), holds: "2 rules" },
     { name: "state", size: tokens(block("State", ["Development is isolated."])), holds: "1 item" },
     { name: "next", size: tokens(block("Next", ["Run isolated tests."])), holds: "1 step" },
     { name: "references", size: tokens(block("References", ["E1: Earlier design decision"])), holds: "1 reference" },
@@ -229,18 +229,18 @@ test("the state renders from one table byte for byte, each section is weighed on
   const rules = weigh("constraints", 700, "16 rules"), state = weigh("state", 900, "31 items"), steps = weigh("next", 120, "4 steps"), archive = weigh("archive note", 400)
   const margin = "cut at least ~160, more rather than less"
   assert.equal(sectionAdvice(2_160, 2_000, [weigh("state", 40, "1 item")], true), "", "nothing heavy: no advice, and both texts stay as they were")
-  assert.equal(budgetFailure(2_160, 2_000, [weigh("state", 40, "1 item")]), "Working state exceeds its budget (2160 > 2000 estimated tokens); active constraints were not truncated")
-  assert.equal(budgetFailure(2_160, 2_000), "Working state exceeds its budget (2160 > 2000 estimated tokens); active constraints were not truncated", "bare where no state is named")
+  assert.equal(budgetFailure(2_160, 2_000, [weigh("state", 40, "1 item")]), "Working state exceeds its budget (2160 > 2000 estimated tokens); active rules were not truncated")
+  assert.equal(budgetFailure(2_160, 2_000), "Working state exceeds its budget (2160 > 2000 estimated tokens); active rules were not truncated", "bare where no state is named")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, archive, steps, state], true, [pair]),
-    `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces ("Ask before publishing." ≈ "Ask before publishing anything."); retire only what the user withdrew, quoting their words), archive note ~400`,
+    `${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces ("Ask before publishing." ≈ "Ask before publishing anything."); retire only what the user withdrew, quoting their words), archive note ~400`,
     "the main model's edit: three at most, each with what it holds, the rules with the two levers it alone holds and the pair to gather")
   assert.equal(sectionAdvice(2_160, 2_000, [rules, state], true),
-    `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)`,
+    `${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)`,
     "no pair to gather: the gather is not named")
-  assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole)`,
+  assert.equal(sectionAdvice(2_160, 2_000, [rules, state], false), `${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules, kept whole)`,
     "under generation the rules are kept whole — a gather is refused there — and no re-send is at stake: a second failure is accepted")
   // A refusal names the rules with their levers, read once where a cut is demanded.
-  assert.equal(weightsLine([rules, state], 2_000, true), "heaviest: state ~900 (31 items), constraints ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)")
+  assert.equal(weightsLine([rules, state], 2_000, true), "heaviest: state ~900 (31 items), rules ~700 (16 rules — omitting the kept ones shrinks nothing; retire only what the user withdrew, quoting their words)")
   // A cut's note weighs what the next edit's author can move, by weight alone: the rules are left out, since
   // the line rides every cut and the rules led it at a weight that never moved, crowding out a section it can.
   assert.equal(noteWeights([rules, archive, steps, state], 2_000), "heaviest: state ~900 (31 items), archive note ~400, next ~120 (4 steps)")
@@ -279,7 +279,7 @@ test("the state renders from one table byte for byte, each section is weighed on
   assert.equal(noteWeights([rules], 2_000), "", "the rules alone heavy: no line — nothing there to aim a cut at")
   assert.equal(weightsLine([weigh("state", 40, "1 item")], 2_000, true), "", "nothing heavy: no line")
   assert.equal(budgetFailure(2_160, 2_000, [rules, state]),
-    `Working state exceeds its budget (2160 > 2000 estimated tokens): ${margin}; heaviest: state ~900 (31 items), constraints ~700 (16 rules, kept whole); active constraints were not truncated`)
+    `Working state exceeds its budget (2160 > 2000 estimated tokens): ${margin}; heaviest: state ~900 (31 items), rules ~700 (16 rules, kept whole); active rules were not truncated`)
 })
 
 /** The bytes a list renders to, as the state's table writes them: heading, then a bullet a line. */
@@ -291,8 +291,8 @@ test("malformed or incomplete responses fail closed without leaking output", () 
   }
   for (const [invalid, problem] of [
     [null, "working must be an object"], [[], "working must be an object"],
-    [{ ...working(), stray: "x" }, "unknown field stray; working takes objective, replyLanguage, constraints, lanes, state, next, references"],
-    [{ ...working(), stray: "x", other: 1 }, "unknown fields stray, other; working takes objective, replyLanguage, constraints, lanes, state, next, references"],
+    [{ ...working(), stray: "x" }, "unknown field stray; working takes objective, replyLanguage, addRules (alias constraints), lanes, state, next, references"],
+    [{ ...working(), stray: "x", other: 1 }, "unknown fields stray, other; working takes objective, replyLanguage, addRules (alias constraints), lanes, state, next, references"],
     [working({ objective: "" }), "objective must be text"], [working({ state: [""] }), "state must be a string list"],
     [working({ constraints: "not a list" }), MALFORMED_RULES],
     // A list's first bad entry is named by its place and its own defect, never as the whole list.
@@ -306,6 +306,34 @@ test("malformed or incomplete responses fail closed without leaking output", () 
     // A malformed present field fails the whole handoff; a prior state never patches it.
     assert.throws(() => parseHandoff(raw({ working: invalid }), structured(working()), [], ids),
       (error) => error.message.startsWith("Handoff has an invalid handoff schema: ") && error.message.endsWith(problem), problem)
+  }
+})
+
+test("the rules field is read under the author's name — addRules beside its alias constraints, one list with the alias first — and a failure names the field as it was sent", () => {
+  const green = "Keep the build green.", push = "Never force-push the main branch."
+  const users = [user("u1", green), user("u2", push)], A = { rule: green, quote: green }, B = { rule: push, quote: push }
+  const sent = (fields, base = undefined) => parseHandoff(raw({ working: working({ constraints: [], ...fields }) }), base, users, ids)
+  assert.deepEqual(sent({ addRules: [A] }).working.constraints, [stored(green, "u1")], "the author's name alone admits")
+  assert.deepEqual(sent({ addRules: [A], constraints: [B] }).working.constraints, [stored(push, "u2"), stored(green, "u1")], "sent together they are one list, the alias first")
+  // A rule copied from the summary leads the list: judged a re-send, and the new rule after it still admits.
+  const base = structured(working({ constraints: [stored(green, "u1")] }))
+  const copied = sent({ constraints: [green], addRules: [B] }, base)
+  assert.deepEqual(copied.working.constraints, [stored(green, "u1"), stored(push, "u2")])
+  assert.deepEqual(copied.resent, [{ rule: green, standing: green }], "the copied rule is judged a re-send, not admitted twice")
+  assert.deepEqual(copied.refused, [])
+  assert.deepEqual(sent({ ...working(), constraints: undefined, addRules: [A] }).working.constraints, [stored(green, "u1")], "an absent alias is no field")
+  for (const [fields, problem] of [
+    [{ addRules: "not a list" }, "addRules must be a list of rules {rule, quote?, replaces?, messageID?, sources?} or user quotes"],
+    [{ constraints: [A], addRules: "not a list" }, "addRules must be a list of rules {rule, quote?, replaces?, messageID?, sources?} or user quotes"],
+    [{ addRules: [A], constraints: "not a list" }, "constraints must be a list of rules {rule, quote?, replaces?, messageID?, sources?} or user quotes"],
+    // An entry is named by its own place in the list its author sent.
+    [{ addRules: [A, { rule: "", quote: "x" }] }, "addRules[1]: rule must be text"],
+    [{ constraints: [A], addRules: [{ rule: "", quote: "x" }] }, "addRules[0]: rule must be text"],
+    [{ constraints: [{ rule: "", quote: "x" }], addRules: [A] }, "constraints[0]: rule must be text"],
+  ]) {
+    let message = ""
+    assert.throws(() => sent(fields, structured(working())), (error) => { message = error.message; return true })
+    assert.ok(message.startsWith("Handoff has an invalid handoff schema: ") && message.endsWith(problem), message)
   }
 })
 
@@ -398,7 +426,7 @@ test("a version is one word: a dot between two digits does not split it, so two 
 test("the state renders its lanes second, one line each — status and name, then the commitment while open or the receipt once done — and no block without lanes", () => {
   const lanes = [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs"), lane("Release", "done")]
   const rendered = renderWorking(working({ lanes, constraints: [constraint] }), "E2")
-  assert.match(rendered, /^## Current working state\nObjective: Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nUser constraints \(already kept across cuts — send only new rules\):\n- Do not disturb the active plugin\./)
+  assert.match(rendered, /^## Current working state\nObjective: Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nKept user rules \(carry over unsent — addRules takes only rules not listed here\):\n- Do not disturb the active plugin\./)
   assert.ok(measureWorking(working({ lanes }), "E2").size > measureWorking(working(), "E2").size, "lanes count toward the budget")
   assert.doesNotMatch(renderWorking(working(), "E2"), /Lanes/, "a state without lanes renders no heading")
 })
@@ -669,7 +697,7 @@ test("a formulated rule is admitted on its proof alone: the user's pinned span a
   assert.deepEqual(parsed.working.constraints, [{ rule: MODULES, quote: span, messageID: "u1" }])
   assert.deepEqual([parsed.replaced, parsed.refused], [[], []])
   const rendered = renderWorking(parsed.working, "E2")
-  assert.match(rendered, /\n\nUser constraints \(already kept across cuts — send only new rules\):\n- Use Go modules for every service\.\n\nState:/)
+  assert.match(rendered, /\n\nKept user rules \(carry over unsent — addRules takes only rules not listed here\):\n- Use Go modules for every service\.\n\nState:/)
   assert.doesNotMatch(rendered, /For this project|go modules/, "the proof is kept, never shown")
   for (const rows of [[], [{ id: "s", type: "system", text: span }], [{ id: "u", type: "user", text: "Review it.", skills: [{ text: span }] }]]) {
     const refused = parseHandoff(edit, structured(working()), rows, ids)
@@ -975,7 +1003,7 @@ test("a new formulation gathering one rule claims a refinement: it proves its qu
 test("a record older than formulations still holds: bare strings render as rules and retire on proof, and a native record renders rule texts alone", () => {
   const merged = { rule: "Every service is a Go module.", quote: "Every service is a Go module.", messageID: "", replaces: [MODULES] }
   const records = new Map([["c1", { id: "c1", parent: null, episode: { id: "E1", summary: "cold note", rowIDs: [] }, ...native([FORCE, merged]) }]])
-  assert.match(renderHandoff(resolveMemory("c1", records)), /^Applicable user constraints \(preserve unless explicitly retired\):\n- Never force-push the main branch\.\n- Every service is a Go module\.\n\n## Episode E1/)
+  assert.match(renderHandoff(resolveMemory("c1", records)), /^Kept user rules \(preserve unless explicitly retired\):\n- Never force-push the main branch\.\n- Every service is a Go module\.\n\n## Episode E1/)
   const release = "Force-pushes are fine again."
   const edit = (constraint) => raw({ working: working({ constraints: [] }), retiredConstraints: [{ constraint, quote: release }] })
   const users = [user("u2", release)]

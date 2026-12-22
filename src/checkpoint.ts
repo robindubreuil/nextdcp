@@ -2,12 +2,13 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { AUTHOR_FIELDS, HandoffError, HANDOFF_SCHEMA, OBJECTIVE_REQUIRED, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
+import { HandoffError, HANDOFF_SCHEMA, isAuthorField, OBJECTIVE_REQUIRED, parseHandoff, type Handoff, type HandoffBase, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
-  // `spilled` is the tool's own: written by its plan, never by an author.
-  readonly working?: Partial<Omit<WorkingMemory, "constraints" | "spilled">> & { readonly constraints?: readonly (string | RuleInput)[] }
+  // `spilled` is the tool's own: written by its plan, never by an author. Rules go by the
+  // author's name, `addRules`; the record's `constraints` is an alias, read at the parse boundary.
+  readonly working?: Partial<Omit<WorkingMemory, "constraints" | "spilled">> & { readonly addRules?: readonly (string | RuleInput)[]; readonly constraints?: readonly (string | RuleInput)[] }
   readonly retire?: readonly { readonly constraint: string; readonly quote: string }[]
 }
 type Users = Parameters<typeof parseHandoff>[2]
@@ -48,7 +49,7 @@ export function parseCheckpoint(input: CheckpointInput, base: HandoffBase | unde
   if (!object(input)) throw new HandoffError(`${EDIT_SCHEMA}input must be an object`)
   // A working field sent at the root is the edit misplaced, said with its repair; anything else is unknown.
   const root = Object.keys(input).filter((key) => !ROOT_KEYS.includes(key))
-  const misplaced = root.filter((key) => AUTHOR_FIELDS.includes(key)), unknown = root.filter((key) => !AUTHOR_FIELDS.includes(key))
+  const misplaced = root.filter(isAuthorField), unknown = root.filter((key) => !isAuthorField(key))
   if (root.length) throw new HandoffError(EDIT_SCHEMA + [
     ...misplaced.map((key) => `${key} is a working field: send it under working`),
     ...(unknown.length ? [`unknown ${unknown.join(", ")}; expect archive, working, retire`] : []),
@@ -201,12 +202,12 @@ export const CHECKPOINT_INPUT = {
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
         items: entry(["lane", "status"], { lane: text, status: text, doneWhen: text, evidence: text }) },
-      constraints: { type: "array", description: "Standing user rules only — what must still hold once this task ends; already kept across cuts, so send only new ones; task steps, facts and one-off feedback go in state/next.",
+      addRules: { type: "array", description: "New standing user rules only — ones the user stated that are not kept yet; kept rules carry over unsent, so leave them out; task steps, facts and one-off feedback go in state/next.",
         items: { anyOf: [entry(["rule"], {
           rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },
           quote: { ...text, description: "The user's words that state it (archived messages count); merging several rules needs none." },
           replaces: { ...list, description: "Exact standing rules it gathers." },
-        }), { type: "string" }] } },
+        }), { type: "string", description: "The user's own words copied from one user message, never a formulation — what it locates becomes the rule." }] } },
       state: { ...list, description: "Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
       next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first." },
       references: { type: "array", maxItems: 3, description: "Episode IDs such as E12, never paths, URLs or call ids.", items: entry(["id", "why"], { id: text, why: text }) },

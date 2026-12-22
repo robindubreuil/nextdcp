@@ -49,7 +49,7 @@ export const WHY = {
   mainOnly: "only the main model may replace standing rules",
   gathersMissing: "gathers a rule that is not standing (\"",
   gathersAmbiguous: "gathers a rule that several standing rules match (\"",
-  malformed: "malformed: {constraint, quote} strings, quote non-empty, optional messageID",
+  malformed: "malformed: a retirement takes {constraint, quote} strings, quote non-empty, optional messageID",
   namesSeveral: "names several standing rules (",
   notStanding: "not a current standing rule",
   retiredTwice: "retired more than once in this handoff",

@@ -60,7 +60,7 @@ test("a first seed needs only the objective; a malformed field still fails close
 test("rejections name the defect and the repair so a model recovers in one call", () => {
   // Matched on the message: a regexp form reads String(error), which opens with "Error: ".
   assert.throws(() => parseCheckpoint(edit({ extra: true }), base, [], ids),
-    (error) => error.message === "Invalid checkpoint edit schema: unknown field extra; working takes objective, replyLanguage, constraints, lanes, state, next, references")
+    (error) => error.message === "Invalid checkpoint edit schema: unknown field extra; working takes objective, replyLanguage, addRules (alias constraints), lanes, state, next, references")
   assert.throws(() => parseCheckpoint(edit({ state: "not a list" }), base, [], ids), /state must be a string list/)
   assert.throws(() => parseCheckpoint(edit({ objective: "Ship", constraints: [], state: "not a list", next: [], references: [] }), undefined, [], [], ids), /state must be a string list/)
   assert.throws(() => parseCheckpoint({ ...edit(), summary: "extra" }, base, [], ids), /unknown summary; expect archive, working, retire/)
@@ -136,6 +136,19 @@ test("constraint omission is not retirement; a withdrawal needs a new-user quote
   const twice = parseCheckpoint({ ...input, retire: [...input.retire, ...input.retire] }, base, [user("new", quote)], ids)
   assert.deepEqual(twice.working.constraints, [])
   assert.deepEqual(twice.refused, [refusal("retirement", working.constraints[0], "retired more than once in this handoff")])
+})
+
+test("an edit sends its rules as addRules, the alias still reads, and either name at the root is the field misplaced", () => {
+  const rule = "Never force-push the main branch.", users = [user("u1", rule)], kept = [...standing, stored(rule, "u1")]
+  const added = parseCheckpoint(edit({ addRules: [{ rule, quote: rule }] }), base, users, ids)
+  assert.deepEqual([added.working.constraints, added.refused], [kept, []])
+  assert.deepEqual(parseCheckpoint(edit({ constraints: [{ rule, quote: rule }] }), base, users, ids).working.constraints, kept, "the record's name reads as the alias")
+  assert.deepEqual(parseCheckpoint(edit({ addRules: [rule] }), base, users, ids).working.constraints, kept, "the user's own words, as a bare string")
+  for (const name of ["addRules", "constraints"]) {
+    assert.throws(() => parseCheckpoint({ ...edit(), [name]: [] }, base, [], ids),
+      (error) => error.message === `Invalid checkpoint edit schema: ${name} is a working field: send it under working`)
+  }
+  assert.throws(() => parseCheckpoint(edit({ addRules: "not a list" }), base, [], ids), (error) => error.message === "Invalid checkpoint edit schema: addRules must be a list of rules {rule, quote?, replaces?, messageID?, sources?} or user quotes", "named as its author wrote it")
 })
 
 test("malformed main edits fail without coercion or ignored fields; an invented reference or an unprovable retirement is refused", () => {

@@ -1,4 +1,5 @@
 import { object } from "./guards.ts"
+import { NEG, sig, stemsOf, token, type Stem } from "./words.ts"
 
 export type SourceRow = { readonly id: string; readonly type: string; readonly text?: unknown; readonly content?: readonly unknown[] }
 export type UserSource = { readonly id: string; readonly text: string }
@@ -100,7 +101,8 @@ function fold(text: string, caseFold: boolean, tight = false): Folded {
  *  user source — an exact substring first, then a folded match (case, width,
  *  typography, punctuation and the optional points of three scripts ignored;
  *  spacing too in an unspaced script), then the author's words located loosely in
- *  the user's sentence — and return the source's own text as the pinned quote. A
+ *  the user's sentence — in hers, or in other words that say the same — and
+ *  return the source's own text as the pinned quote. A
  *  quote holding no letter or digit locates nothing in any lane. The
  *  latest matching source wins; messageID restricts resolution to one durable row or
  *  question call. With `loose` off the folded match is the last step: a quote that
@@ -136,6 +138,8 @@ export function matchSource(sources: readonly UserSource[], quote: string, messa
     if (inScope(source)) {
       const body = wordsOf(source.text), hit = contained(body, words) ?? near(body, words)
       if (hit) return { id: source.id, text: sentence(source.text, body.spans, hit[0], hit[1]) }
+      const paraphrase = gist(source.text, locator)
+      if (paraphrase) return { id: source.id, text: paraphrase }
     }
   }
   return undefined
@@ -199,12 +203,16 @@ const contained = (source: Words, candidate: readonly string[]): readonly [numbe
 
 /** A window of exactly n source words sharing at least four fifths of its words
  *  with the candidate (multiset Dice, n ≥ 4) — a quote with a word substituted.
+ *  A negated quote needs a window that negates too: its negation is the one
+ *  word never substituted — "never run" does not locate the user's "MAY run".
  *  The first such window; a shorter quote is too easily confused to count. */
+const negates = (word: string): boolean => token(word).some((one) => NEG.has(one))
 const near = (source: Words, candidate: readonly string[]): readonly [number, number] | undefined => {
   const n = candidate.length
   if (n < 4) return undefined
   const count = new Map<string, number>()
   for (const word of candidate) count.set(word, (count.get(word) ?? 0) + 1)
+  const negated = candidate.some(negates)
   for (let start = 0; start + n <= source.text.length; start++) {
     const seen = new Map<string, number>()
     let common = 0
@@ -213,9 +221,51 @@ const near = (source: Words, candidate: readonly string[]): readonly [number, nu
       seen.set(word, times + 1)
       if (times < (count.get(word) ?? 0)) common++
     }
-    if (common * 5 >= n * 4) return [start, start + n - 1]
+    if (common * 5 >= n * 4 && (!negated || source.text.slice(start, start + n).some(negates))) return [start, start + n - 1]
   }
   return undefined
+}
+
+/** The fourth lane: the user's rule in the author's other words. A quote is one
+ *  when four fifths of its content stems — negations kept, stop words dropped,
+ *  the rest stemmed, as every loose comparison of rules reads them — lie in
+ *  order inside the shortest run of the source's content stems at most twice as
+ *  long as the quote: a clause out of two sentences, an inflection, a word
+ *  swapped or added. A negated quote needs a negated run — the user's "do not"
+ *  paraphrased as "never"; the reverse needs nothing, as "never edit" is
+ *  paraphrased without one. Under three stems a quote is too easily anyone's,
+ *  and over forty it is a copy, which locates exactly: neither locates here.
+ *  Twice the quote is the bound that keeps an invented rule out: a false
+ *  paraphrase needs a run many times longer. The run's own sentence pins. */
+const GIST_FLOOR = 3, GIST_CEILING = 40
+function gist(text: string, quote: string): string | undefined {
+  const candidate = sig(quote), n = candidate.length
+  if (n < GIST_FLOOR || n > GIST_CEILING) return undefined
+  const need = Math.ceil(n * 4 / 5), limit = 2 * n, wanted = new Set(candidate), negated = wanted.has("not"), stems = stemsOf(text)
+  let best: Stem[] | undefined
+  // A run starts at a stem of the quote: one starting earlier covers no more and is longer.
+  for (let i = 0; i < stems.length; i++) {
+    if (!wanted.has(stems[i]!.stem)) continue
+    // dp[t]: how much of candidate[0..t) the run so far covers in order.
+    const dp = new Array<number>(n + 1).fill(0)
+    let sawNegation = false
+    for (let j = i; j < stems.length && j - i < limit; j++) {
+      const stem = stems[j]!.stem
+      if (stem === "not") sawNegation = true
+      let diagonal = 0
+      for (let t = 1; t <= n; t++) {
+        const above = dp[t]!
+        dp[t] = Math.max(above, dp[t - 1]!, stem === candidate[t - 1] ? diagonal + 1 : 0)
+        diagonal = above
+      }
+      // The first run from this stem that covers enough is the shortest from it.
+      if (dp[n]! >= need && (!negated || sawNegation)) {
+        if (!best || j - i + 1 < best.length) best = stems.slice(i, j + 1)
+        break
+      }
+    }
+  }
+  return best ? sentence(text, best.map((one) => [one.start, one.end]), 0, best.length - 1) : undefined
 }
 
 /** A sentence ends at . ! ? ; before a space or the end, and at a line that

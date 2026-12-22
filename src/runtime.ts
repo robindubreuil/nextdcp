@@ -1105,7 +1105,7 @@ export function createController(context: Plugin.Context) {
     } catch (error) {
       await lifecycle.assertOpen(event.sessionID)
       const detail = error instanceof HandoffError ? error.message : "generation or checkpoint storage failed"
-      await warnCycle(`Working-state compaction failed (${detail}); using native OpenCode compaction and its configured model. This safety fallback is not size-bounded; no active constraints were silently truncated.`)
+      await warnCycle(`Working-state compaction failed (${detail}); using native OpenCode compaction and its configured model. This safety fallback is not size-bounded; no active rules were silently truncated.`)
     }
   }
 

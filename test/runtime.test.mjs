@@ -1559,7 +1559,7 @@ test("a repair prompt names the heaviest sections with the levers its author hol
   const result = await compactRows(h, h.state.rows)
   assert.match(result.summary, /Release step 12/, "the repair stands, the rules carried forward whole")
   assert.equal(h.state.prompts.length, 2, "the repair is the last attempt")
-  assert.match(h.state.prompts[1], /previous attempt failed: Working state exceeds its budget \(\d+ > 400 estimated tokens\): cut at least ~\d+, more rather than less; heaviest: (?:[^;]+, )?constraints ~\d+ \(12 rules, kept whole\)(?:, [^;]+)?; active constraints were not truncated\. Produce a complete valid replacement, not a patch/,
+  assert.match(h.state.prompts[1], /previous attempt failed: Working state exceeds its budget \(\d+ > 400 estimated tokens\): cut at least ~\d+, more rather than less; heaviest: (?:[^;]+, )?rules ~\d+ \(12 rules, kept whole\)(?:, [^;]+)?; active rules were not truncated\. Produce a complete valid replacement, not a patch/,
     "the overshoot and the heaviest sections, the rules as no lever at all for this author")
   const [, failure] = h.state.prompts[1].match(/previous attempt failed: (.+?)\. Produce a complete valid replacement/)
   assert.doesNotMatch(failure, /replaces|retire only|re-sends the whole edit/, "no lever is named that the author lacks, and no reason that is not its own: a generated gather is refused, and a second failure is accepted, not refused")
@@ -3408,7 +3408,7 @@ test("a state in the zone with heavy rules weighs the author's sections alone: t
   const result = await compactRows(h, h.state.rows)
   assert.match(result.summary, /\n\nLast cut: The working state is ~1[5-9]\d{2} tokens, ~\d+ under the 2000 ceiling; heaviest: state ~\d+ \(1 item\), archive note ~\d+\.$/,
     "the note names the author's heavy sections by weight; the rules are no lever to aim and give their place to a lighter section the author can move")
-  assert.doesNotMatch(result.summary, /constraints ~|retire only|replaces|kept whole/, "the note rides every cut of a long session: no constant lever there")
+  assert.doesNotMatch(result.summary, /rules ~|retire only|replaces|kept whole/, "the note rides every cut of a long session: no constant lever there")
   assert.match(result.summary, /Release step 12/, "the rules themselves ride whole")
 })
 
@@ -4772,7 +4772,7 @@ test("a refused validation keeps nothing and says so; over a staged edit, that e
   settle(beside[0])
   // The tool's schema is open, so the stray key arrives here and is named; nothing of the edit is kept.
   const stray = await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "STRAY_NEVER_LANDS", progres: "a typo" }), true, callAt(2), [fileEdit("edit-2")])
-  assert.match(stray.output, /^Not admitted: Invalid checkpoint edit schema: unknown field progres; working takes objective, replyLanguage, constraints, lanes, state, next, references\. Nothing of this edit was kept: send it whole again\. The earlier staged edit stands and its cut lands at your next step\.$/)
+  assert.match(stray.output, /^Not admitted: Invalid checkpoint edit schema: unknown field progres; working takes objective, replyLanguage, addRules \(alias constraints\), lanes, state, next, references\. Nothing of this edit was kept: send it whole again\. The earlier staged edit stands and its cut lands at your next step\.$/)
   assert.equal((await h.store.getCall("edit-2").catch(() => undefined)), undefined, "the refused call's step rides live: nothing of it was applied early")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal(cut.metadata.nextdcp.author, "main")
@@ -5182,7 +5182,7 @@ test("an edit past the ceiling names the rules with the levers the main model al
   const later = { ...toolContext, messageID: "assistant-2", id: "checkpoint-2" }
   // 600 × 16 characters render to ~2.4k estimated tokens: past the ceiling, with twelve standing rules beside them.
   const { output } = await publishCheckpoint(h, edit({ ...h.state.handoff.working, constraints: asRules([...first, scoped]), state: [`Fact ${"verified detail ".repeat(600)}`] }), true, later)
-  assert.match(output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling by ~\d+: cut at least ~\d+, more rather than less; heaviest: state ~2\d{3} \(1 item\), constraints ~\d+ \(12 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces \("Always ask before publishing\." ≈ "Always ask before publishing to npm\."\); retire only what the user withdrew, quoting their words\); move reference detail \(tables, payloads, geometry\) into a file and keep its path\. The earlier staged edit stands and its cut lands at your next step\. Nothing was truncated or requested\.$/,
+  assert.match(output, /^Not admitted: the merged state is ~2\d{3} tokens, above the 2000 ceiling by ~\d+: cut at least ~\d+, more rather than less; heaviest: state ~2\d{3} \(1 item\), rules ~\d+ \(12 rules — omitting the kept ones shrinks nothing; gather near-duplicates with replaces \("Always ask before publishing\." ≈ "Always ask before publishing to npm\."\); retire only what the user withdrew, quoting their words\); move reference detail \(tables, payloads, geometry\) into a file and keep its path\. The earlier staged edit stands and its cut lands at your next step\. Nothing was truncated or requested\.$/,
     "the heaviest sections in order, the rules as no lever to omission, then the two levers their author holds")
   assert.doesNotMatch(output, /kept whole|obsolete|withdraw/, "the author is the main model, and a retire is the user's act, never the author's judgement")
 })
@@ -5482,7 +5482,7 @@ test("a native cut's working state rides the tail of every proceeding build", as
   const opening = await build(h)
   assert.deepEqual(opening.system, [])
   assert.equal(opening.appended.length, 1, "exactly one message: the stable half under its frame")
-  const carriedState = `${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints (already kept across cuts — send only new rules):\n- Always ask before publishing.\n`
+  const carriedState = `${CARRIED}\n## Current working state\nObjective: Continue current work\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- Always ask before publishing.\n`
   assert.ok(opening.appended[0].startsWith(carriedState), `the stable half under its frame:\n${opening.appended[0]}`)
   assert.doesNotMatch(opening.appended[0], /Continue the task|\nNext:|\nState:/, "state and next start empty: the native summary carries the conclusions")
   assert.equal(opening.request.messages.at(-1).role, "user")
@@ -5527,7 +5527,7 @@ test("the carried notice never counts toward the gate, and is skipped when it al
   assert.equal(fits.before, ceiling - 1_500)
   assert.equal(fits.appended.length, 2, "the headroom warning, then the carried state last")
   assert.match(fits.appended[0], /^\[Checkpoint headroom/)
-  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective: Continue current work\n\nUser constraints (already kept across cuts — send only new rules):\n- ${rule}\n`))
+  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective: Continue current work\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- ${rule}\n`))
   assert.ok(requestTokens(fits.request) <= ceiling)
   const carried = tokens(fits.appended[1]), reminder = tokens(fits.appended[0])
   assert.ok(carried > 500 && reminder < 200, `${carried} and ${reminder} tokens`)

@@ -166,7 +166,7 @@ export const noted = (summary: string, note?: string): string => note ? `${summa
 export function renderHandoff(memory: ReturnType<typeof resolveMemory>): string {
   const gap = [...memory.catalog.values()].some((episode) => episode.gap)
   if (!memory.working || !memory.through) {
-    const constraints = memory.constraints.length ? `Applicable user constraints (preserve unless explicitly retired):\n${memory.constraints.map((item) => `- ${asRule(item).rule}`).join("\n")}\n\n` : ""
+    const constraints = memory.constraints.length ? `Kept user rules (preserve unless explicitly retired):\n${memory.constraints.map((item) => `- ${asRule(item).rule}`).join("\n")}\n\n` : ""
     return constraints + renderMemory(memory.episodes)
   }
   return noted(renderWorking(memory.working, memory.through, gap, episodeNote(memory.catalog.get(memory.through)?.summary ?? "").body), memory.note)

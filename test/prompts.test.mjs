@@ -38,8 +38,10 @@ test("always-present tool instructions stay small without hiding recall addressi
   // moves to 1,230.
   // 0.50.0: recall takes the shapes its callers use — a label under id beside a query, a label
   // under episode alone — and the episode line says the second in five more tokens; 1,230 measured, the cap itself.
+  // 0.51.0: a bare rule string says what it is — the user's own words, never a formulation — and the
+  // rules field is named for what it takes, addRules, with its lead sentence; 32 more, 1,262 measured; the cap moves to 1,270.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT))
-  assert.ok(total <= 1230, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1270, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -78,21 +80,27 @@ test("always-present tool instructions stay small without hiding recall addressi
   // 0.36.0: lists replace, the standing rules excepted — omission drops none. Said without "never
   // re-send": the next sentence allows a merge through replaces, which sends kept rules again.
   // 0.45.1: required once between cuts — a base is an edit of the round since the last cut.
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required once between cuts\), then only changed fields; omissions carry forward, lists replace; for constraints, omission drops none\./)
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /keeps your reasoning across the cut: archive first \(required once between cuts\), then only changed fields; omissions carry forward, lists replace; for rules, omission drops none\./)
   assert.doesNotMatch(CHECKPOINT_NOW_DESCRIPTION, /optional/, "no field of an authored edit reads as optional")
   // A rule is the model's formulation; the user's words behind it are proof. The tool description states
   // the policy, the field descriptions the shapes, and nothing twice.
   // 0.27.0: a reworded re-send is a standing rule again, so rewording is no way to send one; a quote
   // is required of everything but a restatement and a merge of several rules, which prove themselves.
-  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Standing rules persist, reworded or not: send only new ones, or a merge through replaces; unproven entries are dropped and reported\./)
-  const rules = CHECKPOINT_INPUT.properties.working.properties.constraints
-  assert.equal(rules.description, "Standing user rules only — what must still hold once this task ends; already kept across cuts, so send only new ones; task steps, facts and one-off feedback go in state/next.")
+  // 0.51.0: the rules field is named for what it takes — a model writing a whole working populates each
+  // field with the value it sees in the summary, and a field named like the summary's list was copied
+  // back, the first checkpoint after a cut above all; `addRules` has no current value to copy.
+  assert.match(CHECKPOINT_NOW_DESCRIPTION, /Kept rules carry over unsent: send only new ones through addRules, or a merge through replaces; unproven entries are dropped and reported\./)
+  const rules = CHECKPOINT_INPUT.properties.working.properties.addRules
+  assert.equal(rules.description, "New standing user rules only — ones the user stated that are not kept yet; kept rules carry over unsent, so leave them out; task steps, facts and one-off feedback go in state/next.")
+  assert.ok(!("constraints" in CHECKPOINT_INPUT.properties.working.properties), "the record's name is an alias read at the parse boundary, not advertised")
   // 0.40.0: the item is a union with the entry first — a schema consumer that flattens a
   // union to its first branch then sees the entry alone — and anyOf stands alone on the node.
   assert.deepEqual(Object.keys(rules.items), ["anyOf"])
   assert.equal(rules.items.anyOf.length, 2)
   assert.equal(rules.items.anyOf[0].type, "object")
-  assert.deepEqual(rules.items.anyOf[1], { type: "string" })
+  // 0.51.0: a bare string is described — since the gist lane it locates a paraphrase by its stems, and
+  // what it locates is the rule.
+  assert.deepEqual(rules.items.anyOf[1], { type: "string", description: "The user's own words copied from one user message, never a formulation — what it locates becomes the rule." })
   const sentRule = rules.items.anyOf[0]
   assert.deepEqual(sentRule.required, ["rule"], "a merge of several standing rules is its own proof and sends no quote")
   assert.equal(sentRule.properties.rule.description, "Your formulation: one imperative of at most ~20 words, self-contained.")

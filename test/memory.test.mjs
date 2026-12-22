@@ -184,14 +184,14 @@ test("a native head renders its carried state under the host's conclusions; the 
   const prior = { objective: "Continue the rollout", constraints: ["Keep the build green."], state: ["Patch mode is active."], next: ["Run the suite."], references: [{ id: "E3", why: "the agreed design" }] }
   const adopted = adoptNative(row("native", "compaction", "completed", { summary: "Native summary" }), "E2", undefined, { episode: ep("E1", "prior"), working: prior })
   const memory = resolveMemory("native", new Map([["native", { ...adopted, parent: null }]]))
-  const state = "## Current working state\nObjective: Continue the rollout\n\nUser constraints (already kept across cuts — send only new rules):\n- Keep the build green.\n\nReferences:\n- E3: the agreed design"
+  const state = "## Current working state\nObjective: Continue the rollout\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- Keep the build green.\n\nReferences:\n- E3: the agreed design"
   // The row was adopted without a plugin boundary: its history was not archived.
   const tail = "Older episodes and exact evidence: recall id=catalog; search: recall(query). Some original history was not archived; recall reports these gaps."
   assert.equal(renderHandoff(memory), `${state}\n\nConclusions of the last cut (E2):\nNative summary\n\n${tail}\n\nLast cut: ${carriedNote("E1")}`)
   assert.equal(renderCarried(memory), `${state}\n\n${tail}`, "the context holds the native summary already: no conclusions, no state, no next")
   const bare = resolveMemory("native", new Map([["native", adoptNative(row("native", "compaction", "completed", { summary: "Native summary" }), "E2", undefined, { episode: ep("E1", "prior"), constraints: ["Keep the build green."] })]]))
   assert.equal(bare.native, true)
-  assert.equal(renderHandoff(bare), "Applicable user constraints (preserve unless explicitly retired):\n- Keep the build green.\n\n## Episode E2 (native) (recall gap: some raw history was not archived)\nNative summary",
+  assert.equal(renderHandoff(bare), "Kept user rules (preserve unless explicitly retired):\n- Keep the build green.\n\n## Episode E2 (native) (recall gap: some raw history was not archived)\nNative summary",
     "no working state to continue: the standing rules and the bounded episode chain stand in")
   assert.equal(renderCarried(bare), "", "no working state to carry")
   const handoff = { ...record("c1", null, ep("E1", "Title: First\nBody")), author: "main", working: prior }

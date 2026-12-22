@@ -157,6 +157,49 @@ test("a quote locates in any script by what it says, not its typography, and pin
   }
 })
 
+test("a quote in the author's other words locates by its content stems — four fifths in order, inside the shortest run at most twice as long — and pins the user's own sentence", () => {
+  // Eight review sessions sent 33 rules after their cut in other words than the brief's; the
+  // word lanes left 18 unlocated and the rule set was lost. Here a quote is the user's when four
+  // fifths of its content stems lie in order inside the shortest run of the source's stems at
+  // most twice as long: an inflection, a word swapped or added, a clause out of two sentences.
+  const brief = [
+    "Rules: do not edit any file in the repo. Verify every claim against the code before writing it down; a finding without file:line evidence is worthless.",
+    "Never allocate past 8 GB — the machine has other work.",
+    "Write /tmp/opencode/r/report.md with numbered findings, each tagged blocker / should-fix / nit.",
+    "Finding zero bugs is good; report what you found.",
+  ].join("\n")
+  const users = [{ id: "u1", text: brief }]
+  for (const [quote, pinned] of [
+    ["Do not edit the repo; findings only", "Rules: do not edit any file in the repo. Verify every claim against the code before writing it down; a finding without file:line evidence is worthless."],
+    ["Never allocate past 8 GB in any experiment", "Never allocate past 8 GB — the machine has other work."],
+    ["Writing the reports with numbered findings", "Write /tmp/opencode/r/report.md with numbered findings, each tagged blocker / should-fix / nit."],
+  ]) {
+    assert.deepEqual(matchSource(users, quote), { id: "u1", text: pinned }, quote)
+    assert.equal(matchSource(users, quote, undefined, false), undefined, `${quote}: a paraphrase never locates strictly`)
+  }
+  // An inflection is the same word; the shortest run wins, so a rule stated twice pins its nearest words.
+  const twice = [{ id: "u1", text: "Report every finding with file evidence. Do not skip the tests.\nReport findings with file:line evidence, always." }]
+  assert.deepEqual(matchSource(twice, "reporting findings with file evidence"), { id: "u1", text: "Report findings with file:line evidence, always." })
+})
+
+test("the loose lanes agree on a negation and stay out of short quotes, copies and invented rules", () => {
+  const users = [{ id: "u1", text: "You MAY run one test file at a time (`node --test test/x`). The repository is yours to read. Keep the repo read-only: never edit any file in the repository." }]
+  // A negated quote needs a negated window, in the word lanes as in the stem lane: "never run" is not
+  // the user's "MAY run" — the negation is never the word that was substituted.
+  assert.equal(matchSource(users, "Never run one test file at a time"), undefined, "the user allowed what the quote forbids")
+  assert.deepEqual(matchSource([{ id: "u1", text: "You may run one test file at a time." }], "Never run two test files at a time"), undefined, "seven of eight words shared, the eighth the negation")
+  assert.deepEqual(matchSource(users, "Never edit any file in the repository"), { id: "u1", text: "Keep the repo read-only: never edit any file in the repository." })
+  // The reverse needs nothing: a quote without a negation pins the user's negated sentence, and that sentence is the rule.
+  assert.deepEqual(matchSource(users, "edit any file in that repository"), { id: "u1", text: "Keep the repo read-only: never edit any file in the repository." })
+  // Under three stems a quote is too easily anyone's; loose off, the lane is shut with the others.
+  assert.equal(matchSource(users, "No sudo"), undefined, "two stems")
+  assert.equal(matchSource(users, "Never edit any file in that repository", undefined, false), undefined, "strict location stops at the folded match")
+  // An invented rule finds no run: its words are elsewhere, in another order, or absent.
+  for (const quote of ["Commit after every change", "Always ask before publishing", "Never kill a process", "Never modify the repository", "Write the report in French"]) {
+    assert.equal(matchSource(users, quote), undefined, quote)
+  }
+})
+
 test("a blob of millions of one character is no echo of any rule, never a throw", () => {
   // An unbounded word regex overflows V8's regexp stack on a run past some four million two-byte characters.
   assert.equal(echoesRule("ж".repeat(4_500_000), ["Never force-push the main branch."]), false)
