@@ -3,7 +3,8 @@
 //
 //   ocq sessions [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 //   ocq messages [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
-//   ocq calls    [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json]
+//   ocq calls    [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
+//   ocq hits     [session|all] --find TEXT [--find TEXT] [--in user,text,reasoning] [--around N] [--count] [--seq A[:B]] [--limit N | --all] [--json | --lines]
 //   ocq show     [session] [seq] [--part N] [--max-chars N] [--json]
 //   ocq cuts     [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 //   ocq state    [session|all] [--limit N | --all] [--json]
@@ -29,6 +30,12 @@
 // by day over the days ending today: how many calls each day, how each
 // ended, how long recall's searches took, and what the calls blamed.
 //
+// `hits` finds where phrases occur in the text a session holds — a user
+// message's, an assistant's text and its reasoning, over both storage
+// eras — or, with all, in every session's: one row per phrase and part,
+// the text around the phrase's first occurrence, and --count the rows and
+// occurrences by kind instead of the rows.
+//
 // Assistant parts moved to session_part on 2026-11-25; older rows keep them
 // inline in the message JSON. Both are read alike, so every message is
 // handled in the host's row shape: its JSON with `content` re-attached.
@@ -46,6 +53,7 @@
 // names each stored field and entry this build cannot read: an older ocq
 // must not hide what a newer nextdcp wrote, nor call it nothing.
 
+import { createHash } from "node:crypto"
 import { existsSync, readFileSync, writeSync } from "node:fs"
 import { object } from "./guards.ts"
 import { WORKING_FIELDS, laneLine } from "./working.ts"
@@ -66,6 +74,7 @@ usage:
   ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
   ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
   ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
+  ocq hits      [session|all] --find TEXT [--find TEXT] [--in user,text,reasoning] [--around N] [--count] [--seq A[:B]] [--limit N | --all] [--json | --lines]
   ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
   ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
   ocq state     [session|all] [--limit N | --all] [--json]
@@ -74,7 +83,7 @@ usage:
 
   <session>  a full or shortened ses_ id, or a slug prefix; omitted, the
              session ocq runs in (OPENCODE_SESSION_ID)
-  all        every session, for calls, cuts and state
+  all        every session, for calls, hits, cuts and state
   --db PATH  database to inspect (default: the live opencode.db)
   --version  print the version of the nextdcp build this ocq ships with and exit
 
@@ -96,6 +105,25 @@ their count; --lines prints the same rows one compact object to a
 line, for a reader that takes a big export as it comes. Both are
 written as they are read, from one snapshot of the store.
 
+'ocq hits' finds where phrases occur in a session's text —
+a user message's, an assistant's text parts and their
+reasoning, over both storage eras — or, with all, in every
+session's, newest first with SESSION first. One phrase per
+--find, repeated as grep -e is, since a phrase may hold
+commas. A phrase is read without regard to case, and a run
+of whitespace in it matches any run of whitespace, so it
+finds itself across a line break. A row is one phrase in one
+part: IN is the kind it sits in, MATCHES the times it occurs
+there, CONTEXT the text around its first occurrence, each
+occurrence within it between » «, cut at each end for length
+and marked … there (--around sets how many characters are
+kept each side; 60); ORD is - for a user message, and --in
+keeps the kinds named. A session forked from another
+repeats that session's rows: a repeated row is listed once.
+--count gives, per phrase, the rows holding it by kind, the
+rows and the occurrences, instead of the rows themselves,
+and takes no --limit.
+
 --build a,b keeps the calls laid to one nextdcp build by the rule
 'ocq health' counts by: the build that wrote the plugin's latest cut
 anywhere in the store at or before the call — pre-0.35 where no version
@@ -107,9 +135,10 @@ every checkpoint call of the store, as health does — unless --name
 admits none.
 
 --limit (default 30) keeps the rows nearest the present: the first N of a
-listing ranked newest or largest first (sessions, calls all, cuts all,
-state all), and the latest N of one read oldest first (messages, a
-session's calls, a session's cuts; a session's state, 1 by default), up to
+listing ranked newest or largest first (sessions, calls all, hits all,
+cuts all, state all), and the latest N of one read oldest first
+(messages, a session's calls, a session's hits, a session's cuts; a
+session's state, 1 by default), up to
 the end --seq names (:B, A:B); a start with no end (A, A:) takes the first
 N from there. For census, --limit counts days: the N ending
 today (default 14).
@@ -187,13 +216,16 @@ function fail(message: string): never {
 
 // --- arguments -----------------------------------------------------------------
 
-const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "build", "author", "part", "max-chars"])
-const FLAG_OPTIONS = new Set(["all", "json", "lines", "help", "unread", "version"])
+const VALUE_OPTIONS = new Set(["db", "sort", "grep", "tool", "limit", "type", "seq", "name", "status", "build", "author", "part", "max-chars", "find", "in", "around"])
+const FLAG_OPTIONS = new Set(["all", "json", "lines", "help", "unread", "version", "count"])
+/** Options given once more per value, as grep takes -e: every value is kept, in order, beside the last one `options` holds. */
+const REPEATED = new Set(["find"])
 
 type Options = Record<string, string | true>
+type Repeated = Readonly<Record<string, readonly string[]>>
 
 function parseArgs(argv: readonly string[]) {
-  const options: Options = {}, positionals: string[] = []
+  const options: Options = {}, repeated: Record<string, string[]> = {}, positionals: string[] = []
   for (let at = 0; at < argv.length; at++) {
     const argument = argv[at]!
     if (!argument.startsWith("--")) { positionals.push(argument); continue }
@@ -205,13 +237,18 @@ function parseArgs(argv: readonly string[]) {
       continue
     }
     if (!VALUE_OPTIONS.has(name)) fail(`unknown option ${argument} (see ${PROGRAM} --help)`)
-    if (equals !== -1) { options[name] = argument.slice(equals + 1); continue }
-    const next = argv[at + 1]
-    if (next === undefined || next.startsWith("--")) fail(`--${name} needs a value`)
-    options[name] = next
-    at++
+    let raw: string
+    if (equals !== -1) raw = argument.slice(equals + 1)
+    else {
+      const next = argv[at + 1]
+      if (next === undefined || next.startsWith("--")) fail(`--${name} needs a value`)
+      raw = next
+      at++
+    }
+    options[name] = raw
+    if (REPEATED.has(name)) (repeated[name] ??= []).push(raw)
   }
-  return { options, positionals }
+  return { options, positionals, repeated }
 }
 
 function value(options: Options, name: string): string | undefined {
@@ -857,6 +894,187 @@ function callsCommand(args: readonly string[], options: Options, database: Datab
   }
 }
 
+// --- hits: where phrases occur --------------------------------------------------------
+
+type HitSource = { session_id: string; seq: number; ordinal: number | null; kind: string; text: unknown; created: number }
+type Hit = { session_id: string; seq: number; ordinal: number | null; kind: string; word: string; matches: number; context: string; created: number }
+type Kind = "user" | "text" | "reasoning"
+type Tally = { word: string; user: number; text: number; reasoning: number; rows: number; matches: number }
+
+const KINDS: readonly Kind[] = ["user", "text", "reasoning"]
+const byText = (one: string, other: string) => (one < other ? -1 : one > other ? 1 : 0)
+
+/** A phrase as a pattern: its characters read literally, a run of whitespace in it as any run of
+ *  whitespace — most of the store's parts hold a line break, and a phrase typed on one line is
+ *  meant across one. Under the i flag the pattern alone is folded, so each match is read straight
+ *  out of the stored text and nothing is indexed into a copy of it. */
+const phrasePattern = (phrase: string) => phrase.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+")
+
+/** The text around a phrase's first occurrence, `around` characters each side: an end cut for
+ *  length marked …, a surrogate pair never split, every run of whitespace as one space, and every
+ *  occurrence within the excerpt between » «. */
+function excerpt(text: string, matches: readonly { at: number; matched: string }[], around: number): string {
+  const first = matches[0]!
+  let from = Math.max(0, first.at - around), to = Math.min(text.length, first.at + first.matched.length + around)
+  const code = (index: number) => text.charCodeAt(index)
+  if (from > 0 && code(from) >= 0xdc00 && code(from) <= 0xdfff && code(from - 1) >= 0xd800 && code(from - 1) <= 0xdbff) from--
+  if (to < text.length && code(to - 1) >= 0xd800 && code(to - 1) <= 0xdbff && code(to) >= 0xdc00 && code(to) <= 0xdfff) to++
+  const space = (part: string) => part.replace(/\s+/g, " ")
+  const pieces: string[] = []
+  let cursor = from
+  for (const { at, matched } of matches) {
+    // One the excerpt cuts through is left as it lies rather than half marked.
+    if (at + matched.length > to) break
+    pieces.push(space(text.slice(cursor, at)), `»${space(matched)}«`)
+    cursor = at + matched.length
+  }
+  pieces.push(space(text.slice(cursor, to)))
+  const body = [from > 0 ? `…${pieces[0]!.trimStart()}` : pieces[0]!, ...pieces.slice(1, -1), to < text.length ? `${pieces.at(-1)!.trimEnd()}…` : pieces.at(-1)!]
+  return body.join("").trim()
+}
+
+/** `hits`: where phrases occur in a session's text — a user message's, an assistant's text parts and
+ *  their reasoning, over both storage eras — or, with all, in every session's. One row per phrase and
+ *  part; --count the rows and occurrences per phrase by kind instead. Every row is read in one pass
+ *  and matched in memory: an ORDER BY over the parts would copy their whole text out first. */
+function hitsCommand(args: readonly string[], options: Options, database: Database, repeated: Repeated) {
+  if (args.length > 1) fail('hits takes at most one session reference, or "all"')
+  const every = args[0] === "all"
+  // A sweep is newest first across sessions that each number their own rows.
+  if (every && value(options, "seq") !== undefined) fail("--seq numbers one session's rows and cannot narrow hits all — name the session instead")
+  if (options.count === true && options.limit !== undefined) fail("--count counts every row, so --limit is refused here")
+  // One phrase per --find, as grep takes each -e: a phrase may hold commas, spaces and a line's words.
+  // Of two spellings that differ in case alone the first is kept: both would find the same rows.
+  const words: string[] = []
+  for (const given of repeated.find ?? []) {
+    const word = given.trim()
+    if (!word) fail("--find expects a phrase that is not blank")
+    if (!words.some((kept) => kept.toLowerCase() === word.toLowerCase())) words.push(word)
+  }
+  if (!words.length) fail("hits needs a phrase: pass --find TEXT, once per phrase")
+  const kinds = list(options, "in") ?? [...KINDS]
+  for (const kind of kinds) if (!KINDS.includes(kind as Kind)) fail(`--in expects user, text or reasoning, got "${kind}"`)
+  const around = count(options, "around") ?? 60
+  const session = every ? undefined : ownSession(args, "hits", database)
+  const finds = words.map((word) => ({ word, find: new RegExp(phrasePattern(word), "gi") }))
+  // One test tells whether any phrase occurs in a text before each is sought there on its own, so a
+  // text with none — nearly every text — costs one pass. Neither pattern is tested with the g flag,
+  // which would leave the next test to start where the last match ended.
+  const any = new RegExp(finds.map((find) => find.find.source).join("|"), "i")
+  const parts = kinds.filter((kind) => kind !== "user"), user = kinds.includes("user")
+  // Where text is stored, each read alike: a user message's text; a part that is a row of
+  // session_part; a part inline in an assistant message of the older era. A row whose text is not a
+  // string never comes through. Each statement's parameters follow its text: the scope's value,
+  // then the --seq bounds, then the kinds it admits.
+  const marks = parts.map(() => "?").join(",")
+  const sources = [
+    ...(user ? [{
+      session: "m.session_id", kinds: [] as string[],
+      sql: (scope: string, window: string) => `SELECT m.session_id, m.seq, NULL AS ordinal, 'user' AS kind, json_extract(m.data, '$.text') AS text, m.time_created AS created
+              FROM session_message m WHERE ${scope}${window} AND m.type = 'user' AND json_type(m.data, '$.text') = 'text'`,
+    }] : []),
+    ...(parts.length ? [
+      {
+        session: "p.session_id", kinds: parts,
+        sql: (scope: string, window: string) => `SELECT p.session_id, m.seq, p.ordinal, p.type AS kind, json_extract(p.data, '$.text') AS text, p.time_created AS created
+              FROM session_part p JOIN session_message m ON m.id = p.message_id WHERE ${scope}${window} AND p.type IN (${marks}) AND json_type(p.data, '$.text') = 'text'`,
+      },
+      {
+        session: "m.session_id", kinds: parts,
+        sql: (scope: string, window: string) => `SELECT m.session_id, m.seq, j.key AS ordinal, json_extract(j.value, '$.type') AS kind, json_extract(j.value, '$.text') AS text, m.time_created AS created
+              FROM session_message m, json_each(m.data, '$.content') j WHERE ${scope}${window} AND m.type = 'assistant' AND json_extract(j.value, '$.type') IN (${marks}) AND json_type(j.value, '$.text') = 'text'`,
+      },
+    ] : []),
+  ]
+  const rows: Hit[] = [], seen = new Set<string>()
+  // One read transaction over the fork relation and every row read below: the store is WAL, so the
+  // server writes on meanwhile, and every row comes from one snapshot of it.
+  database.exec("BEGIN")
+  try {
+    // A fork repeats the rows of the session it came from — a copy keeps its kind, its time and its
+    // text — and a fork of a fork repeats both. The sessions nothing forked from are read first,
+    // then each level of forks. A forked session's row is dropped when an earlier read met its like;
+    // a row of a session nothing forked from always stands, so two sessions that merely hold the same
+    // words at the same instant keep them both.
+    const levels = every ? forkLevels(database) : [], forked = new Set(levels.flat())
+    const take = (row: HitSource) => {
+      const text = row.text
+      if (typeof text !== "string" || !any.test(text)) return
+      const found: { word: string; matches: number; context: string }[] = []
+      for (const { word, find } of finds) {
+        const occurrences: { at: number; matched: string }[] = []
+        for (const match of text.matchAll(find)) occurrences.push({ at: match.index!, matched: match[0] })
+        if (occurrences.length) found.push({ word, matches: occurrences.length, context: excerpt(text, occurrences, around) })
+      }
+      if (!found.length) return
+      if (forked.size) {
+        const key = `${row.kind}\0${row.created}\0${createHash("sha1").update(text).digest("base64")}`
+        if (forked.has(row.session_id) && seen.has(key)) return
+        seen.add(key)
+      }
+      for (const { word, matches, context } of found) rows.push({ session_id: row.session_id, seq: row.seq, ordinal: row.ordinal, kind: row.kind, word, matches, context, created: row.created })
+    }
+    const scan = (scope: { sql: (column: string) => string; value?: SQLInputValue }) => {
+      const params: SQLInputValue[] = [], bind = binder(params), seq: string[] = []
+      if (scope.value !== undefined) params.push(scope.value)
+      seqFilter(options, seq, bind)
+      const window = seq.length ? ` AND ${seq.join(" AND ")}` : ""
+      for (const source of sources) {
+        const statement = database.prepare(source.sql(scope.sql(source.session), window))
+        for (const row of statement.iterate(...params, ...source.kinds) as Iterable<HitSource>) take(row)
+      }
+    }
+    if (every) {
+      scan(forked.size ? { sql: (column) => `${column} NOT IN (SELECT value FROM json_each(?))`, value: JSON.stringify([...forked]) } : { sql: () => "1" })
+      for (const level of levels) for (const fork of level) scan({ sql: (column) => `${column} = ?`, value: fork })
+    } else scan({ sql: (column) => `${column} = ?`, value: session })
+  } finally {
+    database.exec("COMMIT")
+  }
+  if (options.count === true) {
+    const tally: Tally[] = words.map((word) => ({ word, user: 0, text: 0, reasoning: 0, rows: 0, matches: 0 }))
+    const byWord = new Map(tally.map((entry) => [entry.word, entry]))
+    for (const row of rows) {
+      const entry = byWord.get(row.word)!
+      entry[row.kind as Kind]++
+      entry.rows++
+      entry.matches += row.matches
+    }
+    // --lines takes precedence here too: each phrase's count compact on its own line.
+    if (options.lines === true) { for (const entry of tally) writeOut(`${JSON.stringify(entry)}\n`); return }
+    if (options.json === true) { console.log(JSON.stringify(tally, null, 2)); return }
+    printTable(
+      ["WORD", "USER", "TEXT", "REASONING", "ROWS", "MATCHES"],
+      tally.map((entry) => [entry.word, String(entry.user), String(entry.text), String(entry.reasoning), String(entry.rows), String(entry.matches)]),
+      [false, true, true, true, true, true],
+    )
+    return
+  }
+  // A sweep is newest first; one session's rows are read oldest first, a part by its ordinal, a
+  // phrase by its word — the id and the word break ties, so a listing reads the same whatever order
+  // the statements found their rows in.
+  const depth = (row: Hit) => row.ordinal ?? -1
+  rows.sort(every
+    ? (a, b) => b.created - a.created || byText(a.session_id, b.session_id) || b.seq - a.seq || depth(b) - depth(a) || byText(a.word, b.word)
+    : (a, b) => a.seq - b.seq || depth(a) - depth(b) || byText(a.word, b.word))
+  const kept = bounded(rows, options, every ? "first" : "last")
+  // One clock for the listing: TIME counts from here.
+  const now = Date.now()
+  const fields = ({ seq, ordinal, kind, word, matches, context, created }: Hit) => ({ seq, ordinal, kind, word, matches, context, created })
+  const asJson = (row: Hit) => (every ? { session: row.session_id, ...fields(row) } : fields(row))
+  // --lines takes precedence: the format follows the flag, not whether --json is passed too.
+  if (options.lines === true) { for (const row of kept) writeOut(`${JSON.stringify(asJson(row))}\n`); return }
+  if (options.json === true) { writeJson(kept, asJson); return }
+  printTable(
+    [...(every ? ["SESSION"] : []), "SEQ", "ORD", "IN", "WORD", "MATCHES", "CONTEXT", ...(every ? ["TIME"] : [])],
+    kept.map((row) => [
+      ...(every ? [row.session_id] : []), String(row.seq), row.ordinal === null ? "-" : String(row.ordinal), row.kind, row.word, String(row.matches), row.context,
+      ...(every ? [since(row.created, now)] : []),
+    ]),
+    [...(every ? [false] : []), true, true, false, false, true, false, ...(every ? [false] : [])],
+  )
+}
+
 // --- show ------------------------------------------------------------------------
 
 type Block = { label: string; body: string }
@@ -1273,10 +1491,15 @@ type ToolCallRow = {
 }
 type HealthCutRow = { session_id: string; seq: number; time_created: number; next: unknown; sub: number; unread: number }
 
+/** Each forked session and the session it was forked from. */
+function forkParents(database: Database): Map<string, string> {
+  return new Map((database.prepare("SELECT id, fork_session_id FROM session_v2 WHERE fork_session_id IS NOT NULL").all() as { id: string; fork_session_id: string }[]).map((row) => [row.id, row.fork_session_id]))
+}
+
 /** For each forked session, the session whose rows it repeats, followed to
  *  the first: a session forked from a forked one repeats them both. */
 function forkRoots(database: Database): Map<string, string> {
-  const forks = new Map((database.prepare("SELECT id, fork_session_id FROM session_v2 WHERE fork_session_id IS NOT NULL").all() as { id: string; fork_session_id: string }[]).map((row) => [row.id, row.fork_session_id]))
+  const forks = forkParents(database)
   const roots = new Map<string, string>()
   for (const id of forks.keys()) {
     const seen = new Set([id])
@@ -1285,6 +1508,20 @@ function forkRoots(database: Database): Map<string, string> {
     roots.set(id, root)
   }
   return roots
+}
+
+/** The forked sessions by how many forks deep they sit, the shallowest level first and by id within
+ *  a level: a fork of a fork repeats the rows of the fork it came from, which is to be read first. */
+function forkLevels(database: Database): string[][] {
+  const parents = forkParents(database), levels: string[][] = []
+  for (const id of parents.keys()) {
+    const walked = new Set([id])
+    let depth = 1, parent = parents.get(id)!
+    while (parents.has(parent) && !walked.has(parent)) { walked.add(parent); depth++; parent = parents.get(parent)! }
+    const level = (levels[depth - 1] ??= [])
+    level.push(id)
+  }
+  return levels.map((level) => level.sort())
 }
 
 /** A session's root — itself, or the first session whose rows a fork of it repeats — as `fold` names a row's. */
@@ -1459,7 +1696,7 @@ function censusCommand(args: readonly string[], options: Options, database: Data
 
 const { DatabaseSync } = await import("node:sqlite")
 
-const { options, positionals } = parseArgs(process.argv.slice(2))
+const { options, positionals, repeated } = parseArgs(process.argv.slice(2))
 if (options.help === true) { console.log(USAGE); process.exit(0) }
 // The build is the package's own version, read from the manifest beside these sources — in a
 // checkout and an install alike — and only when asked: a copy without it still runs every command.
@@ -1469,14 +1706,15 @@ if (options.version === true) {
   process.exit(0)
 }
 const [command = "", ...args] = positionals
-const commands: Record<string, (args: readonly string[], options: Options, database: Database) => void> = {
-  sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, show: showCommand, cuts: cutsCommand, state: stateCommand,
+const commands: Record<string, (args: readonly string[], options: Options, database: Database, repeated: Repeated) => void> = {
+  sessions: sessionsCommand, messages: messagesCommand, calls: callsCommand, hits: hitsCommand, show: showCommand, cuts: cutsCommand, state: stateCommand,
   health: healthCommand, census: censusCommand,
 }
 const run = Object.hasOwn(commands, command) ? commands[command] : undefined
 if (run === undefined) fail(`${command ? `unknown command "${command}"` : "missing a command"}\n\n${USAGE}`)
 const specific: readonly string[] = {
-  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "build", "grep", "seq", "lines"], show: ["part", "max-chars"],
+  sessions: ["sort", "grep", "tool"], messages: ["type", "seq"], calls: ["name", "status", "build", "grep", "seq", "lines"],
+  hits: ["find", "in", "around", "count", "seq", "lines"], show: ["part", "max-chars"],
   cuts: ["author", "seq", "unread"], state: [], health: [], census: [],
 }[command]!
 for (const name of Object.keys(options)) {
@@ -1486,7 +1724,7 @@ for (const name of Object.keys(options)) {
 }
 const database = openDatabase(value(options, "db") ?? defaultDatabase())
 try {
-  run(args, options, database)
+  run(args, options, database, repeated)
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error))
 }

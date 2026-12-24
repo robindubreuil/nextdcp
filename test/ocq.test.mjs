@@ -747,6 +747,184 @@ test("an export crosses a pipe whole and in order to a reader that takes its tim
   assert.deepEqual([cut.status, cut.err], [0, ""], "a broken pipe ends the export without a word")
 })
 
+/** A session for `hits` on a fresh fixture, a fork of it and a fork of that fork. The root holds every
+ *  kind of text in both storage eras; each fork copies the rows before it — the same time and data,
+ *  another id — and adds a row of its own, which the deeper fork copies in turn. A fourth session,
+ *  nothing forked from, holds the root's first message word for word at the same instant. */
+async function hitStore(t) {
+  const { db: path } = await fixture(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  const db = new DatabaseSync(path)
+  const session = db.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+  const message = db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)")
+  const part = db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+  session.run("ses_hit0006", null, null, "hit-six", "Hit six", "/w", 0, 0, 0, 0, 0, 0, 1000, 6000)
+  session.run("ses_hitf0007", null, "ses_hit0006", "hit-fork", "Hit fork", "/w", 0, 0, 0, 0, 0, 0, 5000, 5000)
+  session.run("ses_hitg0008", null, "ses_hitf0007", "hit-fork-fork", "Hit fork of fork", "/w", 0, 0, 0, 0, 0, 0, 6000, 6000)
+  session.run("ses_hitx0009", null, null, "hit-nine", "Hit nine", "/w", 0, 0, 0, 0, 0, 0, 1000, 1000)
+  const row = (id, sessionID, type, seq, created, data) => message.run(id, sessionID, type, seq, created, created, JSON.stringify(data))
+  const user = (id, sessionID, seq, text, created) => row(id, sessionID, "user", seq, created, { text, time: { created } })
+  const inline = (id, sessionID, seq, created, content) => row(id, sessionID, "assistant", seq, created, { agent: "build", time: { created }, content })
+  const current = (id, sessionID, seq, created, ...parts) => {
+    row(`${id}m`, sessionID, "assistant", seq, created, { agent: "build", time: { created }, content: [] })
+    parts.forEach((data, ordinal) => part.run(`${id}m`, sessionID, ordinal, data.type, data.id ?? null, created, created, JSON.stringify(data)))
+  }
+  // A phrase in every kind of text, in both eras and both cases, across a line break, beside emoji
+  // that straddle the edges of an excerpt.
+  user("msg_h0", "ses_hit0006", 0, "Did I make a mistake here?", 1000)
+  inline("msg_h1", "ses_hit0006", 1, 2000, [
+    { type: "text", text: "A MISTAKE,\nindeed it was my\n   mistake here." },
+    { type: "reasoning", text: "Let me think about the mistake." },
+  ])
+  current("msg_h2", "ses_hit0006", 2, 3000,
+    { type: "text", text: "No mistake at all. 😀 A big surprise! 😀" },
+    { type: "reasoning", text: "The user fears a mistake; so be it." },
+    JSON.parse(tool("call_h1", "grep", { status: "completed", content: [{ type: "text", text: "a mistake in a tool's output is no hit" }] })))
+  user("msg_h3", "ses_hit0006", 3, "ok (a.b) not axb", 4000)
+  user("msg_h4", "ses_hit0006", 4, { note: "a mistake in an object" }, 4100)
+  current("msg_h5", "ses_hit0006", 5, 4200, { type: "text", text: 12 }, { type: "text", synthetic: "a mistake with no text" })
+  user("msg_hx0", "ses_hitx0009", 0, "Did I make a mistake here?", 1000)
+  const copy = (from, to, upto) => {
+    db.prepare("INSERT INTO session_message SELECT ? || id, ?, type, seq, time_created, time_updated, data FROM session_message WHERE session_id = ? AND seq <= ?")
+      .run(`${to}-`, to, from, upto)
+    db.prepare(`INSERT INTO session_part SELECT ? || message_id, ?, ordinal, type, call_id, time_created, time_updated, data FROM session_part
+      WHERE session_id = ? AND message_id IN (SELECT id FROM session_message WHERE session_id = ? AND seq <= ?)`).run(`${to}-`, to, from, from, upto)
+  }
+  copy("ses_hit0006", "ses_hitf0007", 2)
+  user("msg_hf3", "ses_hitf0007", 3, "another mistake, mine alone", 5000)
+  copy("ses_hitf0007", "ses_hitg0008", 3)
+  user("msg_hg4", "ses_hitg0008", 4, "one more mistake, from the fork of the fork", 6000)
+  db.close()
+  return path
+}
+
+test("hits find phrases in every kind of text across both eras, one row per phrase and part: without regard to case, across a line break, literally, each occurrence in the excerpt marked", async (t) => {
+  const db = await hitStore(t)
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find", "mistake", "--find", "surprise"), [
+    { seq: 0, ordinal: null, kind: "user", word: "mistake", matches: 1, context: "Did I make a »mistake« here?", created: 1000 },
+    { seq: 1, ordinal: 0, kind: "text", word: "mistake", matches: 2, context: "A »MISTAKE«, indeed it was my »mistake« here.", created: 2000 },
+    { seq: 1, ordinal: 1, kind: "reasoning", word: "mistake", matches: 1, context: "Let me think about the »mistake«.", created: 2000 },
+    { seq: 2, ordinal: 0, kind: "text", word: "mistake", matches: 1, context: "No »mistake« at all. 😀 A big surprise! 😀", created: 3000 },
+    { seq: 2, ordinal: 0, kind: "text", word: "surprise", matches: 1, context: "No mistake at all. 😀 A big »surprise«! 😀", created: 3000 },
+    { seq: 2, ordinal: 1, kind: "reasoning", word: "mistake", matches: 1, context: "The user fears a »mistake«; so be it.", created: 3000 },
+  ], "a tool's output, an object and a number are no text")
+  // Two spellings that differ in case alone are one phrase, by its first spelling.
+  const same = json(db, "hits", "ses_hit0006", "--find", "MISTAKE", "--find", "mistake")
+  assert.deepEqual([...new Set(same.map((hit) => hit.word))], ["MISTAKE"])
+  assert.equal(same.length, 5)
+  // A run of whitespace in a phrase matches any run of whitespace; its characters are read literally.
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find", "mistake,   indeed"), [
+    { seq: 1, ordinal: 0, kind: "text", word: "mistake,   indeed", matches: 1, context: "A »MISTAKE, indeed« it was my mistake here.", created: 2000 },
+  ])
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find", "(a.b)").map((hit) => [hit.seq, hit.matches]), [[3, 1]], "axb is no (a.b)")
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find", "nothing here"), [])
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find=surprise").map((hit) => hit.seq), [2], "--find=TEXT reads as --find TEXT")
+  assert.deepEqual(own(db, "ses_hit0006", "hits", "--find", "surprise", "--json").out, run(db, "hits", "ses_hit0006", "--find", "surprise", "--json").out)
+})
+
+test("hits cut the text around a match at --around characters, never inside a surrogate pair", async (t) => {
+  const db = await hitStore(t)
+  const context = (around) => json(db, "hits", "ses_hit0006", "--find", "surprise", "--around", String(around))[0].context
+  assert.equal(context(8), "…😀 A big »surprise«! 😀", "an edge inside the emoji before the match moves out of it")
+  assert.equal(context(3), "…ig »surprise«! 😀", "so does an edge inside the emoji after it")
+  assert.equal(context(2), "…g »surprise«!…")
+  assert.equal(context(0), "…»surprise«…")
+  const table = lines(run(db, "hits", "ses_hit0006", "--find", "surprise", "--around", "0").out)
+  assert.deepEqual(table.map(cells), [["SEQ", "ORD", "IN", "WORD", "MATCHES", "CONTEXT"], ["2", "0", "text", "surprise", "1", "…»surprise«…"]])
+  assert.deepEqual(lines(run(db, "hits", "ses_hit0006", "--find", "nothing here").out).map(cells), [["SEQ", "ORD", "IN", "WORD", "MATCHES", "CONTEXT"]], "a table of no rows is its head")
+})
+
+test("hits --in keeps the kinds named, reading only the statements they need", async (t) => {
+  const db = await hitStore(t)
+  const places = (...args) => json(db, "hits", "ses_hit0006", ...args).map((hit) => [hit.seq, hit.ordinal, hit.kind])
+  assert.deepEqual(places("--find", "mistake", "--in", "user,text"), [[0, null, "user"], [1, 0, "text"], [2, 0, "text"]])
+  assert.deepEqual(places("--find", "mistake", "--in", "reasoning"), [[1, 1, "reasoning"], [2, 1, "reasoning"]])
+  assert.deepEqual(places("--find", "surprise", "--in", "user"), [])
+})
+
+test("hits --count gives, per phrase, the rows holding it by kind, the rows and the occurrences; --seq and --limit narrow one session's rows", async (t) => {
+  const db = await hitStore(t)
+  const counted = (...args) => json(db, "hits", "ses_hit0006", "--find", "mistake", "--find", "surprise", "--count", ...args)
+  assert.deepEqual(counted(), [
+    { word: "mistake", user: 1, text: 2, reasoning: 2, rows: 5, matches: 6 },
+    { word: "surprise", user: 0, text: 1, reasoning: 0, rows: 1, matches: 1 },
+  ], "a part holding a phrase twice is one row and two occurrences")
+  assert.deepEqual(counted("--in", "user,text"), [
+    { word: "mistake", user: 1, text: 2, reasoning: 0, rows: 3, matches: 4 },
+    { word: "surprise", user: 0, text: 1, reasoning: 0, rows: 1, matches: 1 },
+  ])
+  assert.deepEqual(lines(run(db, "hits", "ses_hit0006", "--find", "mistake", "--find", "surprise", "--count").out).map(cells), [
+    ["WORD", "USER", "TEXT", "REASONING", "ROWS", "MATCHES"], ["mistake", "1", "2", "2", "5", "6"], ["surprise", "0", "1", "0", "1", "1"],
+  ])
+  assert.deepEqual(run(db, "hits", "ses_hit0006", "--find", "mistake", "--count", "--lines").out.trim().split("\n").map((line) => JSON.parse(line)),
+    [{ word: "mistake", user: 1, text: 2, reasoning: 2, rows: 5, matches: 6 }])
+  const seqs = (...args) => json(db, "hits", "ses_hit0006", "--find", "mistake", ...args).map((hit) => hit.seq)
+  assert.deepEqual(seqs("--seq", ":1"), [0, 1, 1])
+  assert.deepEqual(seqs("--seq", "2:"), [2, 2])
+  assert.deepEqual(JSON.parse(run(db, "hits", "ses_hit0006", "--find", "mistake", "--seq", "1:2", "--limit", "1", "--json").out).map((hit) => [hit.seq, hit.ordinal]), [[2, 1]], "a window keeps the latest row inside it")
+  const latest = run(db, "hits", "ses_hit0006", "--find", "mistake", "--limit", "2", "--json")
+  assert.match(latest.err, /showing the latest 2 of 5 — 3 earlier hidden/)
+  assert.deepEqual(JSON.parse(latest.out).map((hit) => [hit.seq, hit.ordinal]), [[2, 0], [2, 1]])
+})
+
+test("hits all sweeps every session newest first and lists a row a fork repeats once; --lines wins over --json", async (t) => {
+  const db = await hitStore(t)
+  assert.deepEqual(json(db, "hits", "all", "--find", "mistake").map((hit) => [hit.session, hit.seq, hit.ordinal]), [
+    ["ses_hitg0008", 4, null], ["ses_hitf0007", 3, null],
+    ["ses_hit0006", 2, 1], ["ses_hit0006", 2, 0], ["ses_hit0006", 1, 1], ["ses_hit0006", 1, 0],
+    ["ses_hit0006", 0, null], ["ses_hitx0009", 0, null],
+  ], "each fork's own row stands, the copies it made of earlier sessions are dropped, and a session nothing forked from keeps its like")
+  assert.equal(json(db, "hits", "ses_hitg0008", "--find", "mistake").length, 7, "one session's rows are listed as they are, copies included")
+  assert.equal(json(db, "hits", "ses_hitf0007", "--find", "mistake").length, 6)
+  assert.deepEqual(json(db, "hits", "all", "--find", "mistake", "--count"), [{ word: "mistake", user: 4, text: 2, reasoning: 2, rows: 8, matches: 9 }])
+  const listing = frozen(db, "hits", "all", "--find", "mistake", "--limit", "2")
+  assert.match(listing.err, /showing 2 of 8 — pass --all or --limit N/)
+  assert.deepEqual(lines(listing.out).map(cells), [
+    ["SESSION", "SEQ", "ORD", "IN", "WORD", "MATCHES", "CONTEXT", "TIME"],
+    ["ses_hitg0008", "4", "-", "user", "mistake", "1", "one more »mistake«, from the fork of the fork", "4s"],
+    ["ses_hitf0007", "3", "-", "user", "mistake", "1", "another »mistake«, mine alone", "5s"],
+  ])
+  const out = run(db, "hits", "ses_hit0006", "--find", "surprise", "--lines", "--json").out
+  assert.deepEqual(out.trim().split("\n").map((line) => JSON.parse(line)), [
+    { seq: 2, ordinal: 0, kind: "text", word: "surprise", matches: 1, context: "No mistake at all. 😀 A big »surprise«! 😀", created: 3000 },
+  ])
+  const first = run(db, "hits", "all", "--find", "surprise", "--lines", "--limit", "1")
+  assert.deepEqual([first.status, first.err], [0, ""], "a sweep with one row to show")
+  assert.equal(Object.keys(JSON.parse(first.out)).at(0), "session")
+  assert.equal(Object.keys(JSON.parse(run(db, "hits", "all", "--find", "surprise", "--json", "--limit", "1").out)[0]).at(0), "session")
+  // A store without a fork is read in one statement.
+  const { db: plain } = await fixture(t)
+  assert.deepEqual(json(plain, "hits", "all", "--find", "hello"), [
+    { session: "ses_alpha0001", seq: 0, ordinal: null, kind: "user", word: "hello", matches: 1, context: "»hello« world", created: 1000 },
+  ])
+})
+
+test("hits refuses what it cannot read, naming what it needs", async (t) => {
+  const db = await hitStore(t)
+  for (const [args, message] of [
+    [["hits", "ses_hit0006"], /needs a phrase/],
+    [["hits", "ses_hit0006", "--find", ""], /--find expects a phrase that is not blank/],
+    [["hits", "ses_hit0006", "--find", " \t "], /not blank/],
+    [["hits", "ses_hit0006", "--find"], /--find needs a value/],
+    [["hits", "all", "--find", "x", "--seq", "1"], /--seq numbers one session's rows/],
+    [["hits", "ses_hit0006", "--find", "x", "--in", "user,bogus"], /--in expects user, text or reasoning, got "bogus"/],
+    [["hits", "ses_hit0006", "--find", "x", "--in", ","], /--in expects a comma-separated list/],
+    [["hits", "ses_hit0006", "--find", "x", "--count", "--limit", "5"], /--limit is refused here/],
+    [["hits", "ses_hit0006", "ses_hitf0007", "--find", "x"], /hits takes at most one session reference/],
+    [["hits", "ses_hit0006", "--find", "x", "--around", "-1"], /--around expects a non-negative integer/],
+    [["hits", "ses_hit0006", "--find", "x", "--count=1"], /--count takes no value/],
+    [["hits", "ses_hit0006", "--grep", "x"], /--grep is not valid for hits/],
+    [["calls", "ses_hit0006", "--find", "x"], /--find is not valid for calls/],
+    [["messages", "ses_hit0006", "--around", "3"], /--around is not valid for messages/],
+    [["census", "--count"], /--count is not valid for census/],
+  ]) {
+    const outcome = run(db, ...args)
+    assert.equal(outcome.status, 1, args.join(" "))
+    assert.match(outcome.err, message, args.join(" "))
+    assert.equal(outcome.out, "", "nothing is printed of a refused read")
+  }
+})
+
 test("cuts name who authored every compaction row", async (t) => {
   const { db } = await fixture(t)
   const table = lines(run(db, "cuts", "cut-four", "--all").out)
@@ -971,6 +1149,7 @@ test("the database is only ever read, and bad invocations fail loudly", async (t
     ["calls", "ses_alpha0001", "--all"], ["show", "ses_alpha0001", "--json"], ["show", "ses_beta0002", "1", "--json"],
     ["cuts", "all", "--all"], ["cuts", "all", "--unread", "--all"], ["state", "all", "--all"], ["state", "cut-four", "--json"], ["state", "cut-four", "--all"],
     ["calls", "all", "--all", "--json"], ["calls", "ses_alpha0001", "--lines", "--all"],
+    ["hits", "all", "--find", "think", "--all"], ["hits", "ses_beta0002", "--find", "legacy", "--count", "--lines"],
   ]) {
     assert.equal(run(db, ...args).status, 0, args.join(" "))
   }

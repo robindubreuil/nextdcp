@@ -1776,6 +1776,40 @@ rather than an interpolated one. Not taken: a cap on the `why` table (it is
 sorted by count, and its length is the number of distinct reasons — the
 work is to shrink the reasons, not the list).
 
+`ocq hits` is a search where the others are listings: where phrases occur in
+the text a session holds — a user message's, an assistant's text parts and
+their reasoning, over both storage eras — or in every session's. Every row is
+read in one pass and matched in memory, because `session_part` has no time
+index: an `ORDER BY` there copies the whole text out first (half a gigabyte of
+reasoning alone), and one SQL `LIKE` over all text takes six to eight seconds
+on the live store against four and a half for this. Each text is gated by one
+case-insensitive test over it as stored — a text holding no phrase, nearly
+every text, costs that one pass — and only then sought per phrase, counting
+non-overlapping occurrences as `grep -o` does. The pattern carries the folding:
+the `i` flag, and a phrase's whitespace as `\s+`, so a phrase typed on one line
+finds itself across a line break. Nothing is indexed into a lowercased copy of
+the text: flattening every row cost three times as much there, and a copy's
+index is not the stored text's where a character's lowercase has another
+length. One phrase per `--find`, repeated as `grep` takes `-e`, because
+`calls` and `sessions` read one string after `--grep` and a comma list would
+cut a phrase at its commas. The context is cut around the first occurrence,
+its edges moved out of a surrogate pair rather than through one, with every
+occurrence inside it marked — so a row's `MATCHES` is visible in what it
+shows. A forked session's repeated rows are folded by content — kind, time and
+a digest of the text — since no message row carries an id to fold by (only
+tool parts do), and a positional key would take a fork's own row for the
+root's row it is numbered like past the fork. The sessions nothing forked from
+are read first and each level of forks after, so a copy is always read behind
+what it repeats, while two sessions that merely hold the same words keep them
+both. `--count` reports rows and occurrences both — one part holding a phrase
+twice is one row and two hits — and takes no `--limit`, a count of a part
+being no count. Not taken: word boundaries and regular expressions (a phrase
+with a comma in it is the case a literal serves, and a substring's noise is
+narrowed by typing more of the phrase); session titles (`sessions --grep`
+reads them); context across parts (`show <session> <seq>` opens the whole
+message); leaving subagent children out (they are sessions; `--in` narrows by
+kind).
+
 A session's `state` opens the checkpoint chain behind the head: `--limit N`
 keeps the latest N records and `--all` the whole chain, oldest first, each
 block numbered `chain k of n` — the place a record has on the chain, not the

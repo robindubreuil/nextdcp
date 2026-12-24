@@ -26,6 +26,7 @@ loads what was resolved, while `/reload` loads the previous resolution again.
 ocq sessions  [--sort date|tokens|cost] [--grep TEXT] [--tool NAME] [--limit N | --all] [--json]
 ocq messages  [session] [--type user,assistant,...] [--seq A[:B]] [--limit N | --all] [--json]
 ocq calls     [session|all] [--name a,b] [--status completed,error,running] [--build a,b] [--grep TEXT] [--seq A[:B]] [--limit N | --all] [--json | --lines]
+ocq hits      [session|all] --find TEXT [--find TEXT] [--in user,text,reasoning] [--around N] [--count] [--seq A[:B]] [--limit N | --all] [--json | --lines]
 ocq show      [session] [seq] [--part N] [--max-chars N] [--json]
 ocq cuts      [session|all] [--author main,compactor,legacy,native,unknown] [--seq A[:B]] [--unread] [--limit N | --all] [--json]
 ocq state     [session|all] [--limit N | --all] [--json]
@@ -94,6 +95,25 @@ reasoning, tool input/output, compaction summary and recent transcript) with
 `--max-chars` clipping, or a single part with `--part N`; `--json` returns
 the message's stored JSON with its parts attached — the shape the host hands
 the plugin. `--db PATH` inspects another database.
+
+`ocq hits` finds where phrases occur in the text a session holds — a user
+message's, an assistant's text parts and their reasoning, over both storage
+eras — or, with `all`, in every session's, newest first: `ocq hits all
+--find "my fault" --count` answers in about five seconds over a 5 GB
+database. One phrase per `--find`, repeated as `grep` takes `-e`, since a
+phrase may hold commas. A phrase is read without regard to case, its
+characters literally, and a run of whitespace in it matches any run of
+whitespace, so it finds itself across a line break. A row is one phrase in
+one part: `IN` is the kind it sits in (`--in user,text,reasoning` keeps the
+kinds named), `MATCHES` the times it occurs there, and `CONTEXT` the text
+around its first occurrence, each occurrence inside it between `»` and `«`,
+cut at each end for length and marked `…` where cut (`--around N` sets how
+many characters are kept each side; 60); `ORD` is `-` for a user message.
+Every row is read in one pass and matched in memory, since sorting the
+parts in SQL would copy their whole text out first. A session forked from
+another repeats that session's rows, so a repeated row is listed once.
+`--count` gives, per phrase, the rows holding it by kind, the rows and the
+occurrences, instead of the rows themselves, and takes no `--limit`.
 
 Since 2026-11-25 OpenCode stores an assistant message's parts as
 `session_part` rows; older messages keep them inline in the message JSON.
@@ -182,9 +202,9 @@ refusals — read before the change and after it.
 `--limit` (default 30; 1 for a session's `state`; 14 days for `census`) keeps
 the rows nearest the
 present: the first N of a listing ranked newest or largest first (`sessions`,
-`calls all`, `cuts all`, `state all`), and the latest N of one read oldest
-first (`messages`, a session's `calls`, a session's cuts, a session's
-`state`), up to the end
+`calls all`, `hits all`, `cuts all`, `state all`), and the latest N of one
+read oldest first (`messages`, a session's `calls`, a session's `hits`, a
+session's cuts, a session's `state`), up to the end
 `--seq` names (`:B`, `A:B`). A `--seq` that names a
 start and no end (`A`, `A:`) anchors there instead — the first N from that
 row, where the reading goes forward — since its latest rows would be the
