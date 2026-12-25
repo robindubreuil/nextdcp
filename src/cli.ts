@@ -259,8 +259,9 @@ function value(options: Options, name: string): string | undefined {
 function count(options: Options, name: string): number | undefined {
   const raw = value(options, name)
   if (raw === undefined) return undefined
+  // A blank is refused as the other options' are: Number("") is 0, which a blank --around would make a silent one.
   const parsed = Number(raw)
-  if (!Number.isInteger(parsed) || parsed < 0) fail(`--${name} expects a non-negative integer, got "${raw}"`)
+  if (raw.trim() === "" || !Number.isInteger(parsed) || parsed < 0) fail(`--${name} expects a non-negative integer, got "${raw}"`)
   return parsed
 }
 
@@ -314,7 +315,7 @@ function binder(params: SQLInputValue[]): Bind {
 /** --seq A, A:B, :B or A: as its bounds; one the option leaves open is undefined. */
 function seqRange(options: Options): { from: number | undefined; to: number | undefined } {
   const range = value(options, "seq")
-  if (range !== undefined && !/^\d*(?::\d*)?$/.test(range)) fail(`--seq expects A, A:B, :B or A:, got "${range}"`)
+  if (range !== undefined && !/^(?:\d+|\d+:\d*|\d*:\d+)$/.test(range)) fail(`--seq expects A, A:B, :B or A:, got "${range}"`)
   const [from, to] = (range?.split(":") ?? []).map((part) => (part === "" || part === undefined ? undefined : Number(part)))
   return { from, to }
 }
@@ -384,15 +385,18 @@ const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF
 const displayWidth = (cell: string): number => [...cell].reduce((width, char) => width + (WIDE.test(char) ? 2 : 1), 0)
 
 function printTable(head: readonly string[], rows: readonly (readonly string[])[], right: readonly boolean[]) {
+  // A control character in a cell — ESC, a C1 byte, BEL or NUL in stored text — never reaches the
+  // terminal as itself, where it would be read as a command: each run of them is one space.
+  const safe = rows.map((row) => row.map((cell) => cell.replace(/\p{Cc}+/gu, " ")))
   // A reduce, not Math.max(...widths): a whole store's sweep has more rows than a call takes arguments.
-  const widths = head.map((label, column) => rows.reduce((width, row) => Math.max(width, displayWidth(row[column]!)), displayWidth(label)))
+  const widths = head.map((label, column) => safe.reduce((width, row) => Math.max(width, displayWidth(row[column]!)), displayWidth(label)))
   const line = (row: readonly string[]) =>
     row.map((cell, column) => {
       const fill = " ".repeat(Math.max(0, widths[column]! - displayWidth(cell)))
       return right[column] ? fill + cell : cell + fill
     }).join("  ")
   console.log(line(head))
-  for (const row of rows) console.log(line(row))
+  for (const row of safe) console.log(line(row))
 }
 
 // --- database ------------------------------------------------------------------
@@ -944,12 +948,14 @@ function hitsCommand(args: readonly string[], options: Options, database: Databa
   if (every && value(options, "seq") !== undefined) fail("--seq numbers one session's rows and cannot narrow hits all — name the session instead")
   if (options.count === true && options.limit !== undefined) fail("--count counts every row, so --limit is refused here")
   // One phrase per --find, as grep takes each -e: a phrase may hold commas, spaces and a line's words.
-  // Of two spellings that differ in case alone the first is kept: both would find the same rows.
-  const words: string[] = []
+  // Of two spellings that would find the same rows — they differ in case or in whitespace alone, which
+  // the pattern folds both — the first is kept.
+  const words: string[] = [], patterns = new Set<string>()
   for (const given of repeated.find ?? []) {
     const word = given.trim()
     if (!word) fail("--find expects a phrase that is not blank")
-    if (!words.some((kept) => kept.toLowerCase() === word.toLowerCase())) words.push(word)
+    const pattern = phrasePattern(word).toLowerCase()
+    if (!patterns.has(pattern)) { patterns.add(pattern); words.push(word) }
   }
   if (!words.length) fail("hits needs a phrase: pass --find TEXT, once per phrase")
   const kinds = list(options, "in") ?? [...KINDS]
@@ -997,17 +1003,23 @@ function hitsCommand(args: readonly string[], options: Options, database: Databa
     // a row of a session nothing forked from always stands, so two sessions that merely hold the same
     // words at the same instant keep them both.
     const levels = every ? forkLevels(database) : [], forked = new Set(levels.flat())
+    // A digest is worth taking only where a copy can meet the row it repeats: in a forked session, and
+    // in one a fork repeats. In every other session, nearly all of a store's, no row is compared.
+    const digested = new Set(every ? [...forked, ...forkParents(database).values()] : [])
+    // A count needs where each occurrence lies no more than it needs the text.
+    const counting = options.count === true
     const take = (row: HitSource) => {
       const text = row.text
       if (typeof text !== "string" || !any.test(text)) return
       const found: { word: string; matches: number; context: string }[] = []
       for (const { word, find } of finds) {
         const occurrences: { at: number; matched: string }[] = []
-        for (const match of text.matchAll(find)) occurrences.push({ at: match.index!, matched: match[0] })
-        if (occurrences.length) found.push({ word, matches: occurrences.length, context: excerpt(text, occurrences, around) })
+        let matches = 0
+        for (const match of text.matchAll(find)) { matches++; if (!counting) occurrences.push({ at: match.index!, matched: match[0] }) }
+        if (matches) found.push({ word, matches, context: counting ? "" : excerpt(text, occurrences, around) })
       }
       if (!found.length) return
-      if (forked.size) {
+      if (digested.has(row.session_id)) {
         const key = `${row.kind}\0${row.created}\0${createHash("sha1").update(text).digest("base64")}`
         if (forked.has(row.session_id) && seen.has(key)) return
         seen.add(key)
@@ -1513,15 +1525,17 @@ function forkRoots(database: Database): Map<string, string> {
 /** The forked sessions by how many forks deep they sit, the shallowest level first and by id within
  *  a level: a fork of a fork repeats the rows of the fork it came from, which is to be read first. */
 function forkLevels(database: Database): string[][] {
-  const parents = forkParents(database), levels: string[][] = []
+  const parents = forkParents(database), byDepth = new Map<number, string[]>()
   for (const id of parents.keys()) {
     const walked = new Set([id])
     let depth = 1, parent = parents.get(id)!
     while (parents.has(parent) && !walked.has(parent)) { walked.add(parent); depth++; parent = parents.get(parent)! }
-    const level = (levels[depth - 1] ??= [])
-    level.push(id)
+    const level = byDepth.get(depth)
+    if (level) level.push(id)
+    else byDepth.set(depth, [id])
   }
-  return levels.map((level) => level.sort())
+  // By depth with none skipped: where the only forks form a cycle, a malformed store, the first is deeper than one.
+  return [...byDepth].sort(([one], [other]) => one - other).map(([, level]) => level.sort())
 }
 
 /** A session's root — itself, or the first session whose rows a fork of it repeats — as `fold` names a row's. */

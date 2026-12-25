@@ -1781,18 +1781,22 @@ the text a session holds — a user message's, an assistant's text parts and
 their reasoning, over both storage eras — or in every session's. Every row is
 read in one pass and matched in memory, because `session_part` has no time
 index: an `ORDER BY` there copies the whole text out first (half a gigabyte of
-reasoning alone), and one SQL `LIKE` over all text takes six to eight seconds
-on the live store against four and a half for this. Each text is gated by one
-case-insensitive test over it as stored — a text holding no phrase, nearly
-every text, costs that one pass — and only then sought per phrase, counting
-non-overlapping occurrences as `grep -o` does. The pattern carries the folding:
-the `i` flag, and a phrase's whitespace as `\s+`, so a phrase typed on one line
-finds itself across a line break. Nothing is indexed into a lowercased copy of
-the text: flattening every row cost three times as much there, and a copy's
-index is not the stored text's where a character's lowercase has another
-length. One phrase per `--find`, repeated as `grep` takes `-e`, because
-`calls` and `sessions` read one string after `--grep` and a comma list would
-cut a phrase at its commas. The context is cut around the first occurrence,
+reasoning alone). What the pass costs is the read — 570 million characters,
+about four seconds on the live store — whatever the phrase. Each text is gated
+by one case-insensitive test over it as stored; only a text holding a phrase —
+nearly none, for a phrase worth searching — is then sought per phrase, counting
+non-overlapping occurrences as `grep -o` does. A word that occurs millions of
+times is the other regime, where those passes alone set the time (`the`: five
+seconds and 6.6 million matches; `the a I you`: nine and 59 million). The
+pattern carries the folding: the `i` flag, and a phrase's whitespace as `\s+`,
+so a phrase typed on one line finds itself across a line break. Nothing is
+indexed into a lowercased copy of the text: flattening every row cost three
+times as much there, and a copy's index is not the stored text's where a
+character's lowercase has another length. One phrase per `--find`, repeated as
+`grep` takes `-e`, because `calls` and `sessions` read one string after
+`--grep` and a comma list would cut a phrase at its commas; of two spellings
+one pattern finds the same rows by — they differ in case or in whitespace
+alone — the first is kept. The context is cut around the first occurrence,
 its edges moved out of a surrogate pair rather than through one, with every
 occurrence inside it marked — so a row's `MATCHES` is visible in what it
 shows. A forked session's repeated rows are folded by content — kind, time and
@@ -1801,14 +1805,25 @@ tool parts do), and a positional key would take a fork's own row for the
 root's row it is numbered like past the fork. The sessions nothing forked from
 are read first and each level of forks after, so a copy is always read behind
 what it repeats, while two sessions that merely hold the same words keep them
-both. `--count` reports rows and occurrences both — one part holding a phrase
-twice is one row and two hits — and takes no `--limit`, a count of a part
-being no count. Not taken: word boundaries and regular expressions (a phrase
-with a comma in it is the case a literal serves, and a substring's noise is
-narrowed by typing more of the phrase); session titles (`sessions --grep`
-reads them); context across parts (`show <session> <seq>` opens the whole
-message); leaving subagent children out (they are sessions; `--in` narrows by
-kind).
+both; a digest is taken only of a forked session's rows and of a session a
+fork repeats — nearly none of a store's. `--count` reports rows and
+occurrences both — one part holding a phrase twice is one row and two hits —
+and takes no `--limit`, a count of a part being no count; it seeks no excerpt.
+Not taken: a SQL `LIKE` gate before the read, which would spare the text of
+the rows without a phrase (a rare one: about three seconds against four) —
+`LIKE` stops at a NUL and folds case for ASCII alone, so staying exact takes
+an `instr` guard on every row and a bypass for a non-ASCII phrase, and four
+common words pay 1.4 seconds more; a search engine over the text (nothing
+less answers a store several times this size); word boundaries and regular
+expressions (a phrase with a comma in it is the case a literal serves, and a
+substring's noise is narrowed by typing more of the phrase); session titles
+(`sessions --grep` reads them); context across parts (`show <session> <seq>`
+opens the whole message); leaving subagent children out (they are sessions;
+`--in` narrows by kind).
+
+A table's cell never carries a control character as stored — an escape
+sequence, a C1 byte, BEL or NUL in a text would be read by the terminal as a
+command — but a space in its place; `--json` keeps them, escaped.
 
 A session's `state` opens the checkpoint chain behind the head: `--limit N`
 keeps the latest N records and `--all` the whole chain, oldest first, each

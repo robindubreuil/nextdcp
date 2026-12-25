@@ -917,12 +917,55 @@ test("hits refuses what it cannot read, naming what it needs", async (t) => {
     [["calls", "ses_hit0006", "--find", "x"], /--find is not valid for calls/],
     [["messages", "ses_hit0006", "--around", "3"], /--around is not valid for messages/],
     [["census", "--count"], /--count is not valid for census/],
+    [["hits", "ses_hit0006", "--find", "x", "--around", ""], /--around expects a non-negative integer, got ""/],
+    [["hits", "ses_hit0006", "--find", "x", "--seq", ""], /--seq expects A, A:B, :B or A:, got ""/],
   ]) {
     const outcome = run(db, ...args)
     assert.equal(outcome.status, 1, args.join(" "))
     assert.match(outcome.err, message, args.join(" "))
     assert.equal(outcome.out, "", "nothing is printed of a refused read")
   }
+})
+
+test("hits keeps the first of two phrases that differ in whitespace alone, as of two that differ in case", async (t) => {
+  const db = await hitStore(t)
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find", "mistake  here", "--find", "MISTAKE\there").map((hit) => [hit.word, hit.seq]), [["mistake  here", 0], ["mistake  here", 1]], "one phrase, its rows once")
+  assert.deepEqual(json(db, "hits", "ses_hit0006", "--find", "mistake  here", "--find", "MISTAKE\there", "--count"), [{ word: "mistake  here", user: 1, text: 1, reasoning: 0, rows: 2, matches: 2 }])
+})
+
+test("a table cell carries no control character as itself; the JSON view keeps it", async (t) => {
+  const db = await hitStore(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  const store = new DatabaseSync(db)
+  store.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run("ses_hitc000a", null, null, "hit-controls", "Hit controls", "/w", 0, 0, 0, 0, 0, 0, 1000, 1000)
+  const text = "an\x1b[31m alarm\x07here, then\x9ban alarm again"
+  store.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)").run("msg_hc0", "ses_hitc000a", "user", 0, 1000, 1000, JSON.stringify({ text, time: { created: 1000 } }))
+  store.close()
+  const table = run(db, "hits", "ses_hitc000a", "--find", "alarm").out
+  // Every control character but the line's own end.
+  assert.doesNotMatch(table, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/, "no escape sequence, BEL or C1 byte reaches the terminal")
+  assert.deepEqual(lines(table).map(cells), [
+    ["SEQ", "ORD", "IN", "WORD", "MATCHES", "CONTEXT"],
+    ["0", "-", "user", "alarm", "2", "an [31m »alarm« here, then an »alarm« again"],
+  ], "each run of them is one space")
+  assert.equal(json(db, "hits", "ses_hitc000a", "--find", "alarm")[0].context, "an\x1b[31m »alarm«\x07here, then\x9ban »alarm« again")
+})
+
+test("hits all reads a store whose only forks form a cycle", async (t) => {
+  const { db } = await fixture(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  const store = new DatabaseSync(db)
+  const session = store.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+  // Each forked from the other: a malformed relation, which reads as two forks of one level.
+  session.run("ses_cyc00001", null, "ses_cyc00002", "cycle-one", "Cycle one", "/w", 0, 0, 0, 0, 0, 0, 1000, 1000)
+  session.run("ses_cyc00002", null, "ses_cyc00001", "cycle-two", "Cycle two", "/w", 0, 0, 0, 0, 0, 0, 1000, 1000)
+  for (const id of ["ses_cyc00001", "ses_cyc00002"]) {
+    store.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)").run(`msg_${id}`, id, "user", 0, 1000, 1000, JSON.stringify({ text: "a cycleword", time: { created: 1000 } }))
+  }
+  store.close()
+  const found = run(db, "hits", "all", "--find", "cycleword", "--json", "--all")
+  assert.equal(found.status, 0, found.err)
+  assert.deepEqual(JSON.parse(found.out).map((hit) => [hit.session, hit.seq]), [["ses_cyc00001", 0]], "the row stands once, by the session read first")
 })
 
 test("cuts name who authored every compaction row", async (t) => {

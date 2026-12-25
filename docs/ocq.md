@@ -99,11 +99,13 @@ the plugin. `--db PATH` inspects another database.
 `ocq hits` finds where phrases occur in the text a session holds — a user
 message's, an assistant's text parts and their reasoning, over both storage
 eras — or, with `all`, in every session's, newest first: `ocq hits all
---find "my fault" --count` answers in about five seconds over a 5 GB
-database. One phrase per `--find`, repeated as `grep` takes `-e`, since a
+--find "my fault" --count` answers in about four seconds over a 5 GB
+database, and longer only for a word that occurs millions of times (`the`
+alone: five). One phrase per `--find`, repeated as `grep` takes `-e`, since a
 phrase may hold commas. A phrase is read without regard to case, its
 characters literally, and a run of whitespace in it matches any run of
-whitespace, so it finds itself across a line break. A row is one phrase in
+whitespace, so it finds itself across a line break; two phrases that differ
+in case or whitespace alone are one. A row is one phrase in
 one part: `IN` is the kind it sits in (`--in user,text,reasoning` keeps the
 kinds named), `MATCHES` the times it occurs there, and `CONTEXT` the text
 around its first occurrence, each occurrence inside it between `»` and `«`,
@@ -113,7 +115,9 @@ Every row is read in one pass and matched in memory, since sorting the
 parts in SQL would copy their whole text out first. A session forked from
 another repeats that session's rows, so a repeated row is listed once.
 `--count` gives, per phrase, the rows holding it by kind, the rows and the
-occurrences, instead of the rows themselves, and takes no `--limit`.
+occurrences, instead of the rows themselves, and takes no `--limit`. A table
+prints a control character stored in text — an escape sequence, a NUL — as a
+space, never as itself; `--json` keeps it, escaped.
 
 Since 2026-11-25 OpenCode stores an assistant message's parts as
 `session_part` rows; older messages keep them inline in the message JSON.
