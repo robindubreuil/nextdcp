@@ -50,8 +50,10 @@ test("always-present tool instructions stay small without hiding recall addressi
   // to teach before use what the result teaches at use; 1,415 measured, the cap itself.
   // 0.55.0: likewise the page's shape — its own header says that lines shorten by rank and
   // that each id fetches its whole page, on the pages that shorten one; 1,415 measured, unchanged.
+  // 0.58.0: a step waiting on a subagent or background job names its id and what its result
+  // decides — 22 more, 1,437 measured; the cap moves to 1,440.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) + tokens(JSON.stringify(RECALL_INPUT))
-  assert.ok(total <= 1420, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1440, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000", "page map", "page 2-6"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -66,6 +68,10 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /A later call in the same round continues on the earlier edit, a size-refused one too\./)
   assert.match(CHECKPOINT_NOW_DESCRIPTION, /never truncating essentials: no history/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /Executable steps at named places, never an unanalysed design/)
+  // 0.58.0: the id and the decision travel with the step, flag or no flag; the host renders its
+  // own in-flight lists, so the schema never asks for a no-copy guard.
+  assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /waiting on a subagent or background job names its id and what its result decides\.$/)
+  assert.doesNotMatch(CHECKPOINT_INPUT.properties.working.properties.next.description, /<subagents>/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
   assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state.")
   // 0.34.4: the user's language, when not English, is one field — the main model's like the objective.
@@ -143,7 +149,9 @@ test("the compactor is asked for continuation state and written conclusions, nev
   // cost nothing until a cut; the cap guards against runaway growth, not against a needed sentence.
   // 0.34.4: the English rule and the replyLanguage semantics cost 77 more (948 measured against
   // 871 at 0.34.3); the cap moves to 950.
-  assert.ok(tokens(WORKING_PROMPT) <= 950)
+  // 0.58.0: a waiting step names its id and what the result decides, and the in-flight lines the
+  // host renders are not restated — 63 more (1,011 measured against 948); the cap moves to 1,020.
+  assert.ok(tokens(WORKING_PROMPT) <= 1020)
   // A rule is the author's formulation; the quote locates the user's words, archived or new. The
   // compactor proposes, never rewrites: a restatement is skipped, a gather refused by name.
   // 0.30.0: the quote is verbatim from one message or question answer and owed by every entry —
@@ -168,6 +176,8 @@ test("the compactor is asked for continuation state and written conclusions, nev
   assert.doesNotMatch(WORKING_PROMPT, /"replyLanguage"/, "the compactor learns the field from the sentence, never from a placeholder it could copy")
   assert.match(WORKING_PROMPT, /"objective":"Current objective, or no active task","lanes":\[\],"constraints":\[\]/)
   assert.match(WORKING_PROMPT, /unsettled approach is state marked UNVERIFIED, its check the first next step/)
+  assert.match(WORKING_PROMPT, /waiting on a subagent or background job names its id and what its result decides/)
+  assert.match(WORKING_PROMPT, /<subagents> and <background-work> lines, when present, are not restated in state, next or the archive, though a state item may tie an id to its purpose/)
   assert.match(WORKING_PROMPT, /Reference detail .* is its path, not a copy/)
   assert.match(WORKING_PROMPT, /archived ones too/)
   // The compactor never sees raw thinking: it continues the main model's written conclusions instead.

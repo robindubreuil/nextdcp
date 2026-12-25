@@ -63,6 +63,20 @@ The obsolete `experimental.background_compaction` key is not a substitute. See
 the current [compaction guide](https://opencode.ai/docs/compaction) and
 [server hook contract](https://opencode.ai/docs/build/plugins/server).
 
+**Recommend `experimental.compaction_jobs: true`.** What is still running at a
+cut is the host's to list and the author's to act on. With the flag the host
+stores on the checkpoint row the session's direct subagent sessions and its
+background jobs still running, as they stood at the cut, and renders them after
+the checkpoint in its own line formats — newer than the summary where the two
+disagree; a result arrives as a `<background-result>` message either way.
+nextdcp keeps no record of its own. The schema's `next` asks a step that waits
+on a job to name its id and what its result decides, always — with the flag off
+(the release default) that id is all that carries; the compactor is told, at the
+cut, not to restate the two lists; and `ocq show` prints a row's lists in the
+host's lines. Not built: recalling a cut row's lists, stale by the time recall
+is used and in context until the next cut anyway, and masking them in `ocq
+show`, where nothing is masked and `--json` is raw by design.
+
 ## Durable state and ownership
 
 OpenCode storage is scoped to the **plugin**, not automatically to a project.

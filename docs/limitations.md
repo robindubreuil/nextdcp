@@ -7,6 +7,17 @@ Reference for nextdcp; the overview is in the [README](../README.md).
 - Require `compaction.background: false` (OpenCode's default is `true`).
   Unsupported background preparation is refused with an explicit warning; a
   later native checkpoint adopted without an archived cut discloses a recall gap.
+- What was in flight at a cut is the host's to carry, and only with
+  `experimental.compaction_jobs` (recommended; off in release builds). Without it
+  a checkpoint keeps no list of the subagent sessions and background jobs still
+  running: a working state's step naming the id it waits on and what its result
+  decides is all that carries. With it the host stores both lists on the
+  checkpoint row as they stood at the cut and renders them after the summary —
+  running first and newest first, at most ten idle subagent sessions and twenty
+  in all, at most twenty background jobs. A status there is frozen at the cut: a
+  result or a cancel since is the newer fact. A stored title is cut to 120
+  characters and a shell command to 200, unmasked. The lists are not recalled
+  with a cut row, which returns its summary; `ocq show` prints them.
 - Individual archive failures are logged and skipped; other items are saved
   and the episode is marked with a recall gap. A kept-tail row missing from
   the archive stays in the next episode's rows and is disclosed the same way.

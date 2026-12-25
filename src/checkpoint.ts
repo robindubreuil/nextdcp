@@ -226,7 +226,7 @@ export const CHECKPOINT_INPUT = {
           replaces: { ...list, description: "Exact standing rules it gathers." },
         }), { type: "string", description: "The user's own words copied from one user message, never a formulation — what it locates becomes the rule." }] } },
       state: { ...list, description: "Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
-      next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first." },
+      next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first; a step waiting on a subagent or background job names its id and what its result decides." },
       references: { type: "array", maxItems: 3, description: "Episode IDs such as E12, never paths, URLs or call ids.", items: entry(["id", "why"], { id: text, why: text }) },
     } },
     retire: { type: "array", description: "New-user withdrawal of a standing rule: exact old rule plus verbatim user quote.",

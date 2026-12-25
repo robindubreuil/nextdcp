@@ -38,6 +38,23 @@ const EDIT_B1 = tool("call_e1", "edit", { status: "completed", input: { path: "b
 const READ_B2 = tool("call_r4", "read", { status: "completed", input: { path: "c.ts" }, metadata: {}, content: [{ type: "text", text: "c body" }] })
 /** A staged checkpoint call's result, as the runtime writes it. */
 const STAGED = "Prepared: the compact state is staged at this step boundary. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Continue with your next tool call: the cut lands there and newer work stays live."
+/** What was in flight at a checkpoint, as the host stores it on the row under its
+ *  compaction_jobs flag: the lines ocq show prints follow it one entry to one line. */
+const INFLIGHT = {
+  subagents: [
+    { id: "ses_child01", agent: "general", title: "Review: a  b", status: "idle" },
+    { id: "ses_child02", status: "running" },
+    "not a session",
+  ],
+  background: [
+    { kind: "shell", sessionID: "ses_alpha0001", shellID: "sh_1", command: "sleep 900; echo \"done\"" },
+    { kind: "codemode", sessionID: "ses_alpha0001", jobID: "job_1" },
+    { kind: "image", sessionID: "ses_alpha0001", path: "/tmp/a.png", model: "m" },
+    { kind: "video", sessionID: "ses_alpha0001", path: "/tmp/a.mp4" },
+    { kind: "subagent", sessionID: "ses_alpha0001", childSessionID: "ses_child02", agent: "general", description: "Look  into\nit" },
+    { kind: "linter", id: "l_1" },
+  ],
+}
 
 // Two sessions share an id prefix (ses_alpha0…) so ambiguity is reachable; one
 // session has no messages; token and cost orders intentionally disagree.
@@ -93,7 +110,7 @@ async function fixture(t) {
   attach("msg_a1", "ses_alpha0001", 3, READ_B, 2760, 2810)
   attach("msg_a1", "ses_alpha0001", 4, SHELL_ERR, 2810, 2900)
   message.run("msg_a2", "ses_alpha0001", "compaction", 2, 4000, 4000, JSON.stringify({
-    summary: "sum", metadata: { recent: "rec" }, time: { created: 4000 },
+    summary: "sum", time: { created: 4000 }, metadata: { recent: "rec", ...INFLIGHT },
   }))
 
   message.run("msg_b0", "ses_beta0002", "user", 0, 1000, 1000, JSON.stringify({ text: "legacy question", time: { created: 1000 } }))
@@ -385,6 +402,31 @@ test("show renders re-attached parts, clips, and prints raw JSON on demand", asy
   assert.equal(last.status, 0)
   assert.match(last.out.split("\n")[0], /ses_alpha0001\s+#2\s+compaction.*est 2/)
   assert.ok(last.out.includes("summary") && last.out.includes("recent"), "compaction blocks")
+  // What was in flight prints in the host's own line formats, between summary and recent.
+  assert.ok(last.out.includes([
+    "summary", "  sum",
+    "subagents (3)",
+    "  - ses_child01 (general, idle): Review: a  b",
+    "  - ses_child02 (running)",
+    '  "not a session"',
+    "background (6)",
+    '  - shell (sh_1): sleep 900; echo "done"',
+    "  - Code Mode script (job_1)",
+    "  - image (m): /tmp/a.png",
+    "  - video (/tmp/a.mp4)",
+    "  - subagent (general, sessionID: ses_child02): Look into it",
+    '  {"kind":"linter","id":"l_1"}',
+    "recent", "  rec",
+  ].join("\n")), "in-flight lists, line for line")
+  // With nothing in flight the host leaves each list empty or out: no block prints.
+  const { DatabaseSync } = await import("node:sqlite")
+  const writer = new DatabaseSync(db)
+  writer.prepare(`INSERT INTO session_message VALUES ('msg_x1', 'ses_alpha0002', 'compaction', 3, 9500, 9500, ?)`).run(JSON.stringify({
+    summary: "quiet", metadata: { subagents: [], background: [] }, time: { created: 9500 },
+  }))
+  writer.close()
+  const quiet = run(db, "show", "alpha-two", "3")
+  assert.ok(quiet.out.includes("summary\n  quiet\n") && !/subagents|background/.test(quiet.out), "no list, no block")
   const picked = run(db, "show", "alpha-one", "1")
   assert.match(picked.out.split("\n")[0], /#1\s+assistant\s+build\s+m\s/)
   assert.match(picked.out, /#0 text\n {2}answer body/)

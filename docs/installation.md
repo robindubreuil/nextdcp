@@ -35,11 +35,16 @@ preserving the other settings:
 {
   "$schema": "https://opencode.ai/config.json",
   "compaction": { "background": false },
+  "experimental": { "compaction_jobs": true },
   "plugins": [
     { "package": "file:///path/to/opencode/nextdcp/releases/<version>-<digest>", "options": {} }
   ]
 }
 ```
+
+`compaction.background: false` is required; `experimental.compaction_jobs: true`
+is recommended, so the host carries what was in flight across a cut (the
+[README](../README.md#install) says how the flag is read).
 
 Use the actual URI printed by the release script, not the example digest. Do
 not run nextdcp alongside another context-management plugin (such as

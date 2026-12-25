@@ -151,7 +151,12 @@ state). A staged checkpoint applied at its call-time boundary instead keeps any
 newer work live beside the summary: the cut archives it and names it as `kept`
 on its pending and its record, and the next episode opens with it. A staged
 cut from before 0.35.3 archived no tail, so the episode after it declares a
-recall gap. Native fallbacks keep OpenCode's tail.
+recall gap. Native fallbacks keep OpenCode's tail. What was in flight is the
+host's to carry: under `experimental.compaction_jobs` it stores the session's
+subagent sessions and running background jobs on the checkpoint row's metadata
+(`subagents`, `background`) and renders them after the summary itself; nextdcp
+neither writes, restates nor recalls those lists, and `ocq show` prints them as
+the host's lines.
 
 Ending a successful turn counts the final retained assistant reply, reasoning
 and tool data,

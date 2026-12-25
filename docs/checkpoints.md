@@ -70,8 +70,11 @@ checkpoint_now({
   omitted, filled only when unset, replaced by an edit, cleared by a blank or
   `english`, and read under the objective by the next context and by `ocq state`. `next` holds executable steps at named places, never an
   unanalysed design: an unsettled approach is a `state` item marked `UNVERIFIED`, with
-  the check that would settle it as the first `next` step. Reference detail that lives
-  in a file (tables, payloads, geometry) is kept as its path, not copied.
+  the check that would settle it as the first `next` step. A step waiting on a
+  subagent or background job names its id and what its result decides: which ones
+  are running is the host's to list (below), never restated in `next`. Reference
+  detail that lives in a file (tables, payloads, geometry) is kept as its path, not
+  copied.
 - `lanes` keeps the broader goal in view across cuts: the work streams toward the
   objective — a phase, a deliverable that takes several steps, a queued request —
   each `{ lane, status, doneWhen?, evidence? }`, `status` being `pending`, `active`
@@ -388,6 +391,16 @@ proposed: "…" — stage an edit if the user changed the goal.`), a
 staged edit left unused and replaced by generation, a note reduced to its episode
 name. It is stored with the checkpoint and reaches the next model with the
 summary, where a warning row never does.
+
+**What was in flight is the host's to carry.** With OpenCode's
+`experimental.compaction_jobs` flag on (recommended; see
+[Install](../README.md#install)) it renders after the summary its own two lists of
+the session's direct subagent sessions and background jobs still running at the cut
+— `<subagents>` and `<background-work>`, newer than the summary where the two
+disagree — and nextdcp keeps no list of its own: the compactor is told not to
+restate them, and an author's `next` names an id where a step waits on one. Without
+the flag (the release default) that named id is all that carries. A result arrives
+as a `<background-result>` message either way; `ocq show` prints a cut row's lists.
 
 **Admission is not completion.** The tool reports **Prepared**, **Already pending**,
 **Not admitted**, or **Failed**. Prepared means the cut is **staged at this step

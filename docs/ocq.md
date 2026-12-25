@@ -91,8 +91,11 @@ and narrows before `--limit` cuts, so `ocq calls all --build 0.45.1
 --limit 5` reports the build's count, not the store's.
 `show <session> <seq> --part N` then prints one call's
 full input and output. `show` prints a message as labeled blocks (text,
-reasoning, tool input/output, compaction summary and recent transcript) with
-`--max-chars` clipping, or a single part with `--part N`; `--json` returns
+reasoning, tool input/output, compaction summary, the `subagents (N)` and
+`background (N)` lists the host stores on a checkpoint row under its
+`experimental.compaction_jobs` flag — one entry to a line, in the host's own
+line formats — and recent transcript) with `--max-chars` clipping, so raise it
+to read a long list whole, or a single part with `--part N`; `--json` returns
 the message's stored JSON with its parts attached — the shape the host hands
 the plugin. `--db PATH` inspects another database.
 

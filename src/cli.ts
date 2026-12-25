@@ -56,6 +56,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, writeSync } from "node:fs"
 import { object } from "./guards.ts"
+import { inflightBlocks } from "./inflight.ts"
 import { WORKING_FIELDS, laneLine } from "./working.ts"
 import { durableTokens } from "./estimate.ts"
 import { partTokens, tokens, type Part } from "./tokens.ts"
@@ -1120,6 +1121,7 @@ function blocksFor(message: Message): Block[] {
   else if (typeof data.text === "string") blocks.push({ label: "text", body: data.text })
   if (typeof data.summary === "string") blocks.push({ label: "summary", body: data.summary })
   const metadata = object(data.metadata) ? data.metadata : undefined
+  blocks.push(...inflightBlocks(metadata))
   if (metadata !== undefined && typeof metadata.recent === "string") blocks.push({ label: "recent", body: metadata.recent })
   if (!blocks.length) blocks.push({ label: "data", body: compactJson(data) })
   return blocks

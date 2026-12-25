@@ -52,6 +52,12 @@ so omitted details return through `recall`.
   relevant verified state, unfinished work, at most three evidence references,
   and the last cut's written conclusions. Completed work is archived, not
   appended to the handoff.
+- **What was in flight.** With OpenCode's `experimental.compaction_jobs` flag on
+  (recommended; see [Install](#install)), the host itself lists after each cut
+  the subagent sessions and background jobs still running — read from the
+  checkpoint row, not from the working state — and a step that waits on one
+  names its id and what its result decides. Results arrive as
+  `<background-result>` messages, with or without the plugin.
 - **When a cut lands.** Complete-request capacity is checked first on every
   build. Otherwise a turn ending at or above the threshold only records that
   compaction is due; it runs before the next message is admitted, and that
@@ -106,6 +112,7 @@ compaction option described below, so complete the configuration by hand:
 {
   "$schema": "https://opencode.ai/config.json",
   "compaction": { "background": false },
+  "experimental": { "compaction_jobs": true },
   "plugins": ["github:robindubreuil/nextdcp#semver:>=0.27.0"]
 }
 ```
@@ -117,6 +124,14 @@ to the spec instead of adding a second one.
 **`compaction.background: false` is required.** Current OpenCode enables background
 compaction by default; its held-summary path does not provide the durable cut this
 plugin needs. The obsolete `experimental.background_compaction` key is not a substitute.
+
+**`experimental.compaction_jobs: true` is recommended.** It lets the host carry
+what was in flight across a cut (see **What was in flight** above); without it a
+step's named id is all that carries. The flag exists since OpenCode 2.4.2 and is
+read as described here in 2.6.7; release builds have it off, so it is set here or
+with `OPENCODE_FLAGS=compaction_jobs`. Set the whole `experimental` object in one
+place: a project `opencode.json` holding an `experimental` key replaces the
+global one, key for key, so a flag set only globally is off in that project.
 
 Add the working rules in `examples/AGENTS.md` to your global
 `~/.config/opencode/AGENTS.md` or a project's `AGENTS.md`: they have the model
