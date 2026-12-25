@@ -87,6 +87,12 @@ test("read: the notes a staged result carries, and what they blame", () => {
     why: ["dropped: constraint: not a quote from a user message", "dropped: constraint: retired on the user's words", "dropped: retirement: quote not found in a user message of this cut", "dropped: reference: not an archived episode id"],
   }, "each entry once, by the fixed part of its reason; the archive note after them is not theirs")
   assert.deepEqual(staged(" Dropped from the edit: ."), { class: "staged", notes: ["dropped"], why: ["dropped: unreadable"] })
+  // 0.59.0: a blank stray key reads like any dropped entry, and the one refusal whose repair is
+  // the resend itself ends without a tail — which, like the tails before it, is no reason.
+  assert.deepEqual(staged(" Dropped from the edit: key \"working.lannes\" (blank: says nothing, and was not read as a field)."),
+    { class: "staged", notes: ["dropped"], why: ["dropped: key: blank"] })
+  assert.deepEqual(read("Not admitted: Invalid checkpoint edit schema: working.objective is required because no prior working state can supply it: add working.objective to this edit and send it again — the user's goal in one sentence; or send {} for compactor generation. Nothing of this edit was kept.", "completed"),
+    { class: "refused", notes: [], why: ["refused: Invalid checkpoint edit schema"] })
 })
 
 test("read: a kept working's three notes — composed, lost with an edit that staged nothing, outlived — and what tells what was kept is never a refusal's reason", () => {
@@ -146,6 +152,9 @@ test("dropped: the entries of a drop note, whatever a value holds", () => {
   ])
   assert.deepEqual(dropped("constraint \"a); lane \"x\" (no quote: send the user's words)"), [{ kind: "constraint", reason: "no quote: send the user's words" }])
   assert.deepEqual(dropped(""), [])
+  // 0.59.0: an edit's unknown key that said nothing is an entry like the others.
+  assert.deepEqual(dropped("key \"working.lannes\" (blank: says nothing, and was not read as a field)"), [{ kind: "key", reason: "blank: says nothing, and was not read as a field" }])
+  assert.equal(dropReason("key", "blank: says nothing, and was not read as a field"), "blank")
 })
 
 test("dropReason: the fixed part of a reason, or the head of one this reader does not know", () => {

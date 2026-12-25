@@ -32,8 +32,11 @@ checkpoint_now({
   forward, and a changed list replaces the old list rather than appending to it.
   With no prior state, supply `objective`; the other fields then start empty. A
   blank objective counts as an omitted one — carried from the prior state — and at
-  a first state its refusal ends `: send {"working":{"objective":"…"}} or {} for
-  compactor generation`.
+  a first state its refusal ends `: add working.objective to this edit and send it
+  again — the user's goal in one sentence; or send {} for compactor generation.
+  Nothing of this edit was kept.` (Since 0.59.0 that refusal alone lacks the
+  `send it whole again` tail: its repair is the re-send itself, and the tail sent
+  the same edit back.)
 - **A key near its field's name is read as that field, and the read is reported**
   (since 0.52.0): itself past case and blank space (`Objective`, ` Replylanguage `),
   or the one key within two edits of a field the handoff does not also send — `stte`
@@ -43,8 +46,23 @@ checkpoint_now({
   misspelling costs no round trip. A value that is not the field's own shape, a key
   as near two fields, or a field sent under both spellings is left for the refusal
   below to name.
+- **A working field sent at the root is read under `working`, and the read is
+  reported** (since 0.59.0): `{archive, state, next}` is the edit
+  `{archive, working: {state, next}}` — the model filling the top-level object put
+  the fields beside `archive` — and the result says `Keys read as their fields:
+  next as working.next`. A field that `working` holds as well stays where it is,
+  for the refusal that names both places (below).
+- **An unknown key that says nothing is dropped, and named** (since 0.59.0):
+  `null`, blank or `[]`, at the root, under `working` or in any entry — `Dropped
+  from the edit: key "working.lannes" (blank: says nothing, and was not read as a
+  field)` — and never read as the field it sits near: `lannes: []` read as `lanes`
+  would clear the lanes, since an edit replaces a list. A stray with a value still
+  refuses the whole edit.
 - **A key the edit does not take refuses the whole edit, named with its repair**: a
-  working field sent at the root (`state is a working field: send it under working`), a
+  working field sent at the root beside a `working` that is no object (`state is a
+  working field: send it under working; working must be an object`) or one that
+  `working` holds as well (`state is sent at the root and under working: send it
+  once, under working`), a
   root key sent under `working` (`archive is a root key: send it beside working, not
   under it` — unless it is the archive note, sent as `working.archive` while the
   root sends none: since 0.56.0 that is read as the root `archive` and reported
@@ -86,7 +104,11 @@ checkpoint_now({
   own: a status is read past case, separators and the usual synonyms (`completed`,
   `in_progress`, …), and one the validator does not know is pending — the safer
   error, since a lane shown done skips work; an entry without a readable name, or a
-  second for one lane, is dropped and named like an unproven rule. The tool's schema
+  second for one lane, is dropped and named like an unproven rule. An authored edit
+  says each entry's status by name (since 0.59.0): one left out or one no table
+  knows refuses the whole edit at its place (`working.lanes[0]: status is missing;
+  expect pending, active or done`), never read as pending — the author is held to
+  what it judged. The tool's schema
   takes objects only — a bare string is refused by the host as `Expected object` —
   while the compactor's handoff, which no schema guards, still reads one as a pending
   lane. A lane sent without `doneWhen` keeps the one it was opened with
@@ -203,15 +225,19 @@ checkpoint_now({
   its intent; the author must distinguish instructions from quotations and
   temporary requirements.
 - `references` keeps at most three existing episode IDs (`E12`), each with a reason.
-  An unknown or surplus ID is dropped and named like an unproven rule; paths, URLs
-  and call IDs belong in the archive note.
+  An unknown or surplus ID is dropped and named like an unproven rule — since
+  0.59.0 a longer list is not refused by the tool's schema, so the three kept
+  stand; paths, URLs and call IDs belong in the archive note.
 - The `archive` note is **required**: it is the cut's written conclusions — shown
   with the working state in the next context, search evidence afterwards — not a
   second copy of the working state — a
   `Title: <episode name>` first line (`标题` and either colon read the same), then
   150 words as the target on what you concluded and why, what you ruled out, and
-  what is still unsure, with distinctive paths and symbols as search cues. The
-  target is not a limit: a note of 300 words or more is told its count in the
+  what is still unsure, with distinctive paths and symbols as search cues. A note
+  written with a literal `\n` and no line break of its own is read with line
+  breaks and reported (`Keys read as their fields: \n in the archive as line
+  breaks`, since 0.59.0); a note with a line break of its own stays as written.
+  The target is not a limit: a note of 300 words or more is told its count in the
   tool's result (`Archive note: 412 words, at least twice the 150-word target …`),
   where you can cut it and re-send in the same step, and nothing is refused. Your reasoning
   is not replayed after the cut, and only its settled tails are searchable —

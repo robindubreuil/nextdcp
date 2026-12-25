@@ -3523,7 +3523,7 @@ test("malformed edits are refused before admission, and a first seed needs the o
   for (const [input, problem] of [
     [{ keep: "obsolete API" }, /unknown keep; expect archive, working, retire/],
     // A first seed's missing objective carries its repair for the author, who reads a refusal once.
-    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing of this edit was kept: send it whole again\.$/],
+    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation\. Nothing of this edit was kept\.$/],
     [edit({ ...h.state.handoff.working, state: "not a list" }), /state must be a string list/],
     [{ ...edit(h.state.handoff.working), retire: "no" }, /retire must be an array/],
   ]) {
@@ -3636,17 +3636,21 @@ test("an archive nested under working is lifted to the root before anything comp
       new RegExp(`^${COMPOSED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\. ${READ} Continue with`))
   }
   {
-    // The root's own note stands and the nested key is refused by name; a value that is no note lifts nothing, and is refused the same.
+    // The root's own note stands and a nested key that says something is refused by name; a value that is
+    // no note lifts nothing, and is refused the same. A blank one is a stray key that says nothing (0.59.0): dropped and named.
     const h = harness({ idle: false, budget: false })
     h.state.rows = [user("u1", "work")]
     const cases = [
-      ...[NOTE, 5, "Title: Only a title", " "].map((value) => [`"${value}" beside a root archive`, { archive: NOTE, working: { archive: value, next: ["Verify the release"] } }]),
+      ...[NOTE, 5, "Title: Only a title"].map((value) => [`"${value}" beside a root archive`, { archive: NOTE, working: { archive: value, next: ["Verify the release"] } }]),
       ["a number with no root archive", { working: { archive: 5, objective: "Continue current work", next: ["Verify the release"] } }],
     ]
     for (const [at, [nested, input]] of cases.entries()) {
       assert.match((await publishCheckpoint(h, input, true, callAt(at + 3))).output,
         /^Not admitted: Invalid checkpoint edit schema: archive is a root key: send it beside working, not under it/, nested)
     }
+    const blank = await publishCheckpoint(h, { archive: NOTE, working: { archive: " ", objective: "Continue current work", next: ["Verify the release"] } }, true, callAt(7))
+    assert.match(blank.output, /^Prepared:.*edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Dropped from the edit: key "working\.archive" \(blank: says nothing, and was not read as a field\)\. Continue with/,
+      "the root's note stands; the blank nested key costs no round")
   }
 })
 
@@ -5155,6 +5159,19 @@ test("a {} call over a staged edit is refused before anything is touched, and th
   assert.match(cut.summary, /STAGED_EDIT/)
 })
 
+test("a working field sent at the root is read under working and a blank stray key dropped, each said in the staged result; the cut carries both as meant", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  // 0.59.0: the corpus's two refusals that each cost a round — `next` sent at the root, `lannes: []` beside `lanes`.
+  const { next: _next, ...held } = h.state.handoff.working
+  const staged = await publishCheckpoint(h, { ...edit({ ...held, lanes: [{ lane: "fix", status: "active" }], lannes: [] }), next: ["Run the suite"] })
+  assert.match(staged.output, /^Prepared:.*Validated working-state edit staged — Merged state: 0 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Lanes: 1 \(1 active\)\. Keys read as their fields: next as working\.next\. Dropped from the edit: key "working\.lannes" \(blank: says nothing, and was not read as a field\)\. Continue with your next tool call/)
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(cut.metadata.nextdcp.author, "main", "the staged edit lands its cut")
+  const kept = (await h.store.getCheckpoint("c1")).working
+  assert.deepEqual([kept.next, kept.lanes], [["Run the suite"], [{ lane: "fix", status: "active" }]], "the root's next replaced the list; the blank stray cleared nothing")
+})
+
 test("a refused validation keeps nothing and says so; over a staged edit, that edit still lands its cut", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
@@ -5544,7 +5561,7 @@ test("a spilled batch of a staged edit that gave way is named in the note, one b
 })
 
 test("a blank objective is not sent: over a prior state it carries like an omitted one, and at a first seed it is the objective refusal with its repair", async () => {
-  const repair = /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation\. Nothing of this edit was kept: send it whole again\.$/
+  const repair = /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation\. Nothing of this edit was kept\.$/
   const first = harness({ idle: false, budget: false })
   first.state.rows = [user("u1", "work")]
   for (const blank of ["", " ", "\n\t"]) {

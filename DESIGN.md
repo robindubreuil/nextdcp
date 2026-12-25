@@ -246,8 +246,10 @@ Validate the merged edit before admission. Without structured prior state, only
 the objective is required; the other fields start empty, or `{}` requests
 compactor seeding. `{}` always chooses generation. A blank objective counts as an
 omitted one — carried from the prior state — and at a first state its refusal
-ends with the repair: `send {"working":{"objective":"…"}} or {} for compactor
-generation`. No obsolete `keep` input or
+ends with the repair: `add working.objective to this edit and send it again — the
+user's goal in one sentence; or send {} for compactor generation`, with nothing
+of the edit kept and — alone of refusals, since 0.59.0 — no `send it whole
+again` tail, which sent the same edit back. No obsolete `keep` input or
 once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the state its
 author writes is measured — the kept rules apart, since they ride every cut
@@ -489,6 +491,19 @@ lift runs on the raw input, before a base or an aside lends the root its own
 archive, so a retry lifts as the first call did. A root archive beside it, or a
 value that is no note, keeps the named refusal; the compactor's own nesting is
 not lifted, since its repair prompt reads the refusal and it repairs itself.
+Since 0.59.0 the same reads hold for the edit misplaced a level apart — a
+working field sent at the root (`{archive, state, next}`), read under `working`
+when it lacks the field and reported `next as working.next`; one that `working`
+holds as well keeps the refusal that names both places — and for an unknown key
+that says nothing (`summary: null`, `lannes: []` beside `lanes`): dropped at
+any level and named among the dropped (`Dropped from the edit: key
+"working.lannes" (blank: …)`), never read as the field it sits near, since
+`lannes` read as `lanes` would clear the lanes. A stray with a value keeps the
+refusal: what it meant to say is lost on admission. An entry's status, which the
+tool's schema no longer has the host ask for, is refused by name when an edit
+leaves it out or sends one no table knows — the author is held to what it
+judged, where generation still reads the safer pending. A note written with a
+literal `\n` and no line break of its own is read with line breaks and reported.
 
 - **Archive note.** The cut's written conclusions: an explicit `Title:` line —
   `标题` and either colon read the same, in any casing — is canonicalized to

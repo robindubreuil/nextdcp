@@ -28,6 +28,8 @@ export const TEXT = {
   stands: " The earlier staged edit stands and its cut lands at your next step.",
   /** The base a refusal kept is spent: its round ended or a cut landed. */
   dead: " Nothing carries from the edit refused earlier: its round ended or a cut landed.",
+  /** The one refusal whose repair is the resend — a first seed without an objective: to say "whole again" sent the same edit back. */
+  keptNothing: ". Nothing of this edit was kept.",
   resent: " re-sent — already kept",
   restaged: " Re-staged over the earlier call of this round",
   builtOver: " Built over the refused edit of this round",
@@ -70,6 +72,8 @@ export const WHY = {
   laneTwice: "a second entry for the same lane",
   notEpisode: "not an archived episode id",
   beyondThree: "beyond the three references kept",
+  /** An edit's unknown key whose value says nothing: dropped, never taken for the field it sits near. */
+  blank: "blank: says nothing, and was not read as a field",
 } as const
 
 /** Which reasons drop entries of which kind. */
@@ -79,9 +83,11 @@ const HEADS: Readonly<Record<string, readonly string[]>> = {
   retirement: [WHY.quoteNotFoundCut, WHY.malformed, WHY.namesSeveral, WHY.notStanding, WHY.retiredTwice, QUEUED],
   lane: [WHY.laneUnnamed, WHY.laneTwice],
   reference: [WHY.notEpisode, WHY.beyondThree],
+  /** The fixed part of the blank-key reason: every such key is one row of a health table. */
+  key: ["blank"],
 }
 
-export const DROPPED_KINDS = ["constraint", "reference", "retirement", "lane"] as const
+export const DROPPED_KINDS = ["constraint", "reference", "retirement", "lane", "key"] as const
 export type DroppedKind = (typeof DROPPED_KINDS)[number]
 
 /** One dropped entry, as a result prints it. */
@@ -124,7 +130,7 @@ export function head(text: string, max = 72): string {
   return `${body.slice(0, at > max / 2 ? at : max - 1)}…`
 }
 
-const ENTRY = /^(constraint|reference|retirement|lane) "([\s\S]*)$/
+const ENTRY = /^(constraint|reference|retirement|lane|key) "([\s\S]*)$/
 
 /** An entry's tail: its reason closes the entry, and nothing follows it in the piece. */
 const CLOSED = /" \([^]*\)$/
@@ -136,7 +142,7 @@ const CLOSED = /" \([^]*\)$/
  *  two: the note's shape cannot tell them apart. */
 export function dropped(note: string): { kind: string; reason: string }[] {
   const entries: string[] = []
-  for (const piece of note.split(/(?:^|; )(?=(?:constraint|reference|retirement|lane) ")/)) {
+  for (const piece of note.split(/(?:^|; )(?=(?:constraint|reference|retirement|lane|key) ")/)) {
     const open = entries.at(-1)
     if (open !== undefined && !CLOSED.test(open)) entries[entries.length - 1] = `${open}; ${piece}`
     else entries.push(piece)
@@ -251,7 +257,7 @@ export function read(result: unknown, status: unknown, errorType: unknown = null
   const rest = (opening: string) => {
     const said = text.slice(opening.length), gone = said.indexOf(TEXT.asideGone)
     const body = gone === -1 ? said : said.slice(0, gone) + said.slice(said.indexOf(TEXT.asideRepair, gone) + TEXT.asideRepair.length)
-    return [TEXT.untouched, TEXT.editRefusedOver, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent].reduce((left, tail) => left.replace(tail, ""), body)
+    return [TEXT.keptNothing, TEXT.untouched, TEXT.editRefusedOver, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent].reduce((left, tail) => left.replace(tail, ""), body)
   }
   if (text.startsWith(OPEN.refused)) {
     return rest(OPEN.refused).includes(TEXT.size) ? { class: "size", notes, why: [] }

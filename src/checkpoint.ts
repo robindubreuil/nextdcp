@@ -2,7 +2,9 @@ import { createHash } from "node:crypto"
 import { object } from "./guards.ts"
 import type { Row } from "./memory.ts"
 import { questionSource } from "./user-sources.ts"
-import { HandoffError, HANDOFF_SCHEMA, isAuthorField, OBJECTIVE_REQUIRED, parseHandoff, readNear, ROOT_CHECKS, type Handoff, type HandoffBase, type ReadAs, type RuleInput, type WorkingMemory } from "./working.ts"
+import { WHY } from "./outcome.ts"
+import { HandoffError, HANDOFF_SCHEMA, isAuthorField, LANE_KEYS, OBJECTIVE_REQUIRED, parseHandoff, readNear, REF_KEYS, ROOT_CHECKS, RULES_FIELD, RULES_FIELD_ALIAS, RULE_KEYS, says,
+  type Handoff, type HandoffBase, type ReadAs, type Refused, type RuleInput, type WorkingMemory } from "./working.ts"
 
 export type CheckpointInput = {
   readonly archive?: string
@@ -27,6 +29,9 @@ const ROOT_KEYS: readonly string[] = ["archive", "working", "retire"]
 export const CONCLUSIONS_REQUIRED = "an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure"
 /** Its repair, as the parse refuses: the runtime replaces it when the edit's working is kept for the round. */
 export const CONCLUSIONS_REPAIR = "; re-send with archive, or send {} for compactor generation"
+/** The repair of the one refusal a first seed meets — a working with no objective: the edit
+ *  again, with the field added. Never "whole again": that tail sent the same edit back. */
+export const OBJECTIVE_REPAIR = "add working.objective to this edit and send it again — the user's goal in one sentence; or send {} for compactor generation"
 
 /** What a note says beyond its Title line: a title alone names the episode and
  *  concludes nothing. */
@@ -42,6 +47,55 @@ export function liftArchive(input: CheckpointInput): { readonly input: Checkpoin
   if (input.archive !== undefined || typeof nested !== "string" || !conclusions(nested.trim())) return { input }
   const { archive: _nested, ...working } = input.working as Record<string, unknown>
   return { input: { ...input, archive: nested, working: working as CheckpointInput["working"] }, readAs: ["working.archive", "archive"] }
+}
+
+/** Whether working holds a field — the rules under either of their names. */
+const heldIn = (working: Record<string, unknown> | undefined, key: string): boolean => working !== undefined &&
+  (key in working || (key === RULES_FIELD ? RULES_FIELD_ALIAS in working : key === RULES_FIELD_ALIAS && RULES_FIELD in working))
+
+/** A working field sent at the root — `{archive, working, state, next}` — read under working when
+ *  working lacks it (a missing or null one is created), and reported; the mirror of liftArchive,
+ *  on the raw input for its reasons. A field working already holds stays at the root, for the
+ *  refusal that names it twice; a working that is no object, for the refusal that says so. */
+export function placeWorking(sent: CheckpointInput): { readonly input: CheckpointInput; readonly readAs?: readonly ReadAs[] } {
+  const root = Object.keys(sent).filter(isAuthorField)
+  const held = sent.working == null ? {} : object(sent.working) ? sent.working as Record<string, unknown> : undefined
+  const moves = held ? root.filter((key) => !heldIn(held, key)) : []
+  if (!moves.length) return { input: sent }
+  const moved = new Set(moves)
+  const rest = Object.fromEntries(Object.entries(sent).filter(([key]) => key !== "working" && !moved.has(key)))
+  return { input: { ...rest, working: { ...held, ...Object.fromEntries(moves.map((key) => [key, (sent as Record<string, unknown>)[key]])) } } as CheckpointInput,
+    readAs: moves.map((key) => [key, `working.${key}`] as const) }
+}
+
+const RETIRE_KEYS = ["constraint", "quote", "messageID"] as const
+/** The keys an entry takes, by the field that holds it. */
+const ENTRY_KEYS: Readonly<Record<string, readonly string[]>> = { [RULES_FIELD]: RULE_KEYS, [RULES_FIELD_ALIAS]: RULE_KEYS, lanes: LANE_KEYS, references: REF_KEYS, retire: RETIRE_KEYS }
+/** An unknown key whose value says nothing — null, blank or [] — at any level of an edit, the
+ *  root and `working` first of all: dropped and named among the refused, in the order sent, never
+ *  read as the field it sits near (`lannes: []` read as `lanes` would clear them: an edit replaces
+ *  a list). A stray with a value keeps the refusal: what it meant to say is lost on admission. On
+ *  the raw input, like liftArchive, so a retry and a composed edit sweep as the first call did. */
+export function dropBlankStrays(sent: CheckpointInput): { readonly input: CheckpointInput; readonly dropped: Refused[] } {
+  const dropped: Refused[] = []
+  const sweep = (holder: Record<string, unknown>, allowed: (key: string) => boolean, place: string): Record<string, unknown> => Object.fromEntries(Object.entries(holder).flatMap(([key, value]) => {
+    if (allowed(key) || says(value)) return [[key, value]]
+    dropped.push({ kind: "key", value: place + key, reason: WHY.blank })
+    return []
+  }))
+  const named = (keys: readonly string[]) => (key: string) => keys.includes(key)
+  /** A level's own unknown keys, then its lists' entries, each swept where it is an object. */
+  const level = (holder: Record<string, unknown>, allowed: (key: string) => boolean, place: string): Record<string, unknown> => {
+    const swept = sweep(holder, allowed, place)
+    for (const [key, value] of Object.entries(swept)) {
+      const takes = allowed(key) ? ENTRY_KEYS[key] : undefined
+      if (takes && Array.isArray(value)) swept[key] = value.map((item, at) => object(item) ? sweep(item, named(takes), `${place}${key}[${at}].`) : item)
+    }
+    return swept
+  }
+  const input = level(sent as Record<string, unknown>, named(ROOT_KEYS), "") as CheckpointInput
+  if (object(sent.working)) (input as Record<string, unknown>).working = level(sent.working as Record<string, unknown>, isAuthorField, "working.")
+  return { input, dropped }
 }
 
 /** The words the target counts: a note's body past its Title line, whitespace words. */
@@ -64,10 +118,14 @@ export function parseCheckpoint(sent: CheckpointInput, base: HandoffBase | undef
   // A key near a root key is read as it first, when its value is the key's own shape; the read is the handoff's to report.
   const read = readNear(sent, ROOT_CHECKS), input = read.fields as CheckpointInput
   // A working field sent at the root is the edit misplaced, said with its repair; anything else is unknown.
+  // A working that is no object is named in the same refusal: the field sent under it would be refused again.
   const root = Object.keys(input).filter((key) => !ROOT_KEYS.includes(key))
   const misplaced = root.filter(isAuthorField), unknown = root.filter((key) => !isAuthorField(key))
+  const held = object(input.working) ? input.working as Record<string, unknown> : undefined
   if (root.length) throw new HandoffError(EDIT_SCHEMA + [
-    ...misplaced.map((key) => `${key} is a working field: send it under working`),
+    ...misplaced.map((key) => heldIn(held, key)
+      ? `${key} is sent at the root and under working: send it once, under working` : `${key} is a working field: send it under working`),
+    ...(input.working != null && !held ? ["working must be an object"] : []),
     ...(unknown.length ? [`unknown ${unknown.join(", ")}; expect archive, working, retire`] : []),
   ].join("; "))
   if (input.retire !== undefined && !Array.isArray(input.retire)) throw new HandoffError(`${EDIT_SCHEMA}retire must be an array of {constraint, quote}`)
@@ -77,7 +135,11 @@ export function parseCheckpoint(sent: CheckpointInput, base: HandoffBase | undef
   const under = Object.keys(input.working ?? {}), atRoot = under.find((key) => ROOT_KEYS.includes(key))
   if (atRoot) throw new HandoffError(`${EDIT_SCHEMA}${atRoot} is a root key: send it beside working, not under it`)
   if (under.includes("spilled")) throw new HandoffError(`${EDIT_SCHEMA}working.spilled is the tool's own, carried from the base: send the edit without it`)
-  const note = (input.archive ?? "").trim()
+  // A note written with a literal `\n` and no line break of its own: the two characters read as
+  // the breaks they name, and the read is reported — else its Title line runs the whole note,
+  // which then concludes nothing.
+  const written = (input.archive ?? "").trim(), literal = !/[\r\n]/.test(written) && written.includes("\\n") ? ["\\n in the archive", "line breaks"] as const : undefined
+  const note = literal ? written.replace(/\\n/g, "\n") : written
   if (!conclusions(note)) throw new HandoffError(CONCLUSIONS_REQUIRED + CONCLUSIONS_REPAIR)
   // A first seed needs only the objective: the other fields start empty, and models
   // habitually omit an empty list. A main model's edit may gather standing rules.
@@ -87,11 +149,12 @@ export function parseCheckpoint(sent: CheckpointInput, base: HandoffBase | undef
   const working = input.working && typeof input.working.objective === "string" && !input.working.objective.trim() ? { ...input.working, objective: undefined } : input.working
   try {
     const handoff = parseHandoff(JSON.stringify({ archive: note, working: working ?? {}, retiredConstraints: input.retire ?? [] }), base, users, ids, archived, true)
-    return read.readAs ? { ...handoff, readAs: [...read.readAs, ...(handoff.readAs ?? [])] } : handoff
+    const readAs = [...(read.readAs ?? []), ...(handoff.readAs ?? []), ...(literal ? [literal] : [])]
+    return readAs.length ? { ...handoff, readAs } : handoff
   } catch (error) {
     if (!(error instanceof HandoffError)) throw error
     const message = error.message.startsWith(HANDOFF_SCHEMA) ? EDIT_SCHEMA + error.message.slice(HANDOFF_SCHEMA.length) : error.message
-    throw new HandoffError(message.endsWith(OBJECTIVE_REQUIRED) ? `${message}: send {"working":{"objective":"…"}} or {} for compactor generation` : message)
+    throw new HandoffError(message.endsWith(OBJECTIVE_REQUIRED) ? `${message}: ${OBJECTIVE_REPAIR}` : message)
   }
 }
 
@@ -218,7 +281,8 @@ export const CHECKPOINT_INPUT = {
       objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
-        items: entry(["lane", "status"], { lane: text, status: text, doneWhen: text, evidence: text }) },
+        // Only the name is asked of the host: a status left out, or one no table knows, is refused by name at the parse, so a misspelled key reaches that read.
+        items: entry(["lane"], { lane: text, status: text, doneWhen: text, evidence: text }) },
       addRules: { type: "array", description: "New standing user rules only — ones the user stated that are not kept yet; kept rules carry over unsent, so leave them out; task steps, facts and one-off feedback go in state/next.",
         items: { anyOf: [entry(["rule"], {
           rule: { ...text, description: "Your formulation: one imperative of at most ~20 words, self-contained." },
@@ -227,7 +291,7 @@ export const CHECKPOINT_INPUT = {
         }), { type: "string", description: "The user's own words copied from one user message, never a formulation — what it locates becomes the rule." }] } },
       state: { ...list, description: "Verified facts; label an unverified claim or unsettled approach UNVERIFIED, with the check that settles it. Reference detail (tables, payloads, geometry) lives in a file: keep its path." },
       next: { ...list, description: "Executable steps at named places, never an unanalysed design; an UNVERIFIED item's check comes first; a step waiting on a subagent or background job names its id and what its result decides." },
-      references: { type: "array", maxItems: 3, description: "Episode IDs such as E12, never paths, URLs or call ids.", items: entry(["id", "why"], { id: text, why: text }) },
+      references: { type: "array", description: "Episode IDs such as E12, never paths, URLs or call ids; at most three are kept.", items: entry(["id", "why"], { id: text, why: text }) },
     } },
     retire: { type: "array", description: "New-user withdrawal of a standing rule: exact old rule plus verbatim user quote.",
       items: entry(["constraint", "quote"], { constraint: text, quote: text }) },

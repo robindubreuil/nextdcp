@@ -21,7 +21,7 @@ import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
-import { AGAIN, CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, CHECKPOINT_INPUT, liftArchive, noteWords, parseCheckpoint, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
+import { AGAIN, CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, CHECKPOINT_INPUT, dropBlankStrays, liftArchive, noteWords, OBJECTIVE_REPAIR, parseCheckpoint, placeWorking, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
 import { freshEvidence, liveBudget, NEAR_SHARE, pause, reminderFor, type Reminder } from "./safeguard.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
@@ -1897,8 +1897,9 @@ export function createController(context: Plugin.Context) {
     if (!object(input)) return `${OPEN.refused} provide a working-state edit object, or {} for compactor generation.`
     const edited = Object.keys(input).length > 0
     // An archive nested under working is read as the root's, before a base or an aside lends the root its own.
-    const lifted = liftArchive(input)
-    input = lifted.input
+    // So are the working fields sent at the root, and the unknown keys that say nothing dropped.
+    const lifted = liftArchive(input), swept = dropBlankStrays(lifted.input), placed = placeWorking(swept.input)
+    input = placed.input
     let info: SessionInfo, rows: readonly Row[]
     try {
       [info, rows] = await Promise.all([sessionInfo(sessionID), ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) })])
@@ -2014,7 +2015,8 @@ export function createController(context: Plugin.Context) {
       try {
         parsed = anchored(await parseArchived(sessionID, existing, (archived) => parseCheckpoint(incoming, base ?? existing, rows.slice(index + 1),
           new Set(existing.catalog.keys()), archived)))
-        if (lifted.readAs) parsed = { ...parsed, readAs: [...(parsed.readAs ?? []), lifted.readAs] }
+        const readAs = [...(parsed.readAs ?? []), ...(lifted.readAs ? [lifted.readAs] : []), ...(placed.readAs ?? [])]
+        if (readAs.length || swept.dropped.length) parsed = { ...parsed, refused: [...parsed.refused, ...swept.dropped], ...(readAs.length ? { readAs } : {}) }
       } catch (error) { throw error instanceof HandoffError ? new EditRefused(error.message) : error }
       // Over a refused base, the handoff that stands tells what that edit dropped: its
       // refusal returned no digest. Size, notes and proposal all read the composed handoff,
@@ -2103,8 +2105,10 @@ export function createController(context: Plugin.Context) {
       }
       // A refused validation kept nothing of the edit — no base, as the ceiling's refusal does —
       // so it is sent whole; over a staged edit that edit still lands its cut at the next step,
-      // and over a kept base that base still stands, so the re-send may come in part.
-      const kept = error instanceof EditRefused ? `${entry.refused !== undefined ? TEXT.editRefusedOver : TEXT.editRefused}${staged?.proposal ? TEXT.stands : ""}` : TEXT.untouched
+      // and over a kept base that base still stands, so the re-send may come in part. The one
+      // refusal whose repair is the re-send itself needs no "whole again" over no base.
+      const repaired = error instanceof EditRefused && entry.refused === undefined && error.message.endsWith(OBJECTIVE_REPAIR)
+      const kept = error instanceof EditRefused ? `${repaired ? TEXT.keptNothing : entry.refused !== undefined ? TEXT.editRefusedOver : TEXT.editRefused}${staged?.proposal ? TEXT.stands : ""}` : TEXT.untouched
       return error instanceof HandoffError ? `${OPEN.refused} ${error.message}${kept}${dead}${spent()}${gone}`
         : `Failed: the working-state edit could not be validated, so no checkpoint was requested.${spent()}${gone}`
     }

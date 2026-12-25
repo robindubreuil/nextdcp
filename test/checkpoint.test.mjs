@@ -3,7 +3,8 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { anchored, LANGUAGE_FAILURE } from "../src/working.ts"
-import { CONCLUSIONS_REQUIRED, CONCLUSIONS_REPAIR, captureEvidence, changedEvidence, parseCheckpoint, stagedStep, stepFailure } from "../src/checkpoint.ts"
+import { CONCLUSIONS_REQUIRED, CONCLUSIONS_REPAIR, captureEvidence, changedEvidence, dropBlankStrays, parseCheckpoint, placeWorking, stagedStep, stepFailure } from "../src/checkpoint.ts"
+import { WHY } from "../src/outcome.ts"
 import { questionRow } from "./support/question.ts"
 
 const working = { objective: "Ship canonical working-state edits", constraints: ["Preserve local changes."],
@@ -22,7 +23,8 @@ const lost = (kind, value, reason) => ({ ...refusal(kind, value, reason), lost: 
 const UNQUOTED = "not a quote from a user message, and no standing rule matches it: send a rule in your own words as {rule, quote}"
 const NOT_FOUND = "quote not found in a user message of this cut"
 /** The author's refusal carries its repair; parseHandoff alone throws it bare (working.test.mjs). */
-const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it: send \{"working":\{"objective":"…"\}\} or \{\} for compactor generation$/
+// The repair names the resend itself, so no tail says "whole again": that tail sent the same edit back (0.59.0).
+const OBJECTIVE_REQUIRED = /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation$/
 const pub = { messageID: "a2", id: "checkpoint-1" }
 const own = () => ({ id: pub.messageID, type: "assistant", content: [{ type: "text", text: "At a safe boundary." },
   { type: "tool", id: pub.id, name: "checkpoint_now", state: { status: "completed", input: edit(), content: [{ type: "text", text: "Requested" }] } }] })
@@ -101,6 +103,72 @@ test("a root key near its name is read as it, and under working too, each read r
   refuses({ archive: note, retiredConstraints: [] }, "unknown retiredConstraints; expect archive, working, retire")
   refuses({ archive: note, state: ["Misplaced"] }, "state is a working field: send it under working")
   refuses({ archive: note, summary: "x" }, "unknown summary; expect archive, working, retire")
+})
+
+test("a working field sent at the root is placed under working and reported; one that working holds stays at the root, for the refusal that names both places", () => {
+  const note = edit().archive, rule = "Never force-push the main branch."
+  // The runtime places on the raw input, before the parse: a missing or null working is created.
+  const placed = placeWorking({ archive: note, state: ["Placed"], next: [] })
+  assert.deepEqual(placed, { input: { archive: note, working: { state: ["Placed"], next: [] } }, readAs: [["state", "working.state"], ["next", "working.next"]] })
+  assert.deepEqual(placeWorking({ archive: note, working: null, next: ["Run"] }).input, { archive: note, working: { next: ["Run"] } })
+  assert.deepEqual(placeWorking({ archive: note, working: { objective: "Ship" }, addRules: [rule] }).readAs, [["addRules", "working.addRules"]])
+  assert.deepEqual(placeWorking({ archive: note, working: { objective: "Ship" }, constraints: [rule] }).readAs, [["constraints", "working.constraints"]], "under the alias as under the name")
+  const twice = { ...edit({ state: ["Held"] }), state: ["Twice"] }
+  assert.equal(placeWorking(twice).input, twice, "a field working already holds is not moved")
+  assert.equal(placeWorking({ ...edit(working), constraints: [], addRules: [rule] }).readAs, undefined, "nor the rules under the name working holds")
+  assert.equal(placeWorking({ ...edit(), working: "text", state: ["x"] }).readAs, undefined, "nor over a working that is no object")
+  assert.deepEqual(parseCheckpoint(placed.input, base, [], ids).working.state, ["Placed"], "placed, the edit parses as if sent right")
+  const twiceSent = "is sent at the root and under working: send it once, under working"
+  for (const [input, problem] of [[twice, `state ${twiceSent}`], [{ ...edit(working), addRules: [rule] }, `addRules ${twiceSent}`],
+    [{ ...edit(), working: "text", state: ["x"] }, "state is a working field: send it under working; working must be an object"]]) {
+    assert.throws(() => parseCheckpoint(input, base, [], ids), (error) => error.message === `Invalid checkpoint edit schema: ${problem}`, problem)
+  }
+})
+
+test("an unknown key that says nothing is dropped at every level of an edit and named; one with a value still refuses the whole edit", () => {
+  const note = edit().archive, rule = "Never force-push the main branch."
+  const sent = { archive: note, summary: null, working: { ...working, lannes: [], lanes: [{ lane: "review", status: "done", evidence: "E12", determined: [] }],
+    constraints: [{ rule, quote: rule, replacs: null }], references: [...working.references, { id: "E2", why: "More", becaus: " " }] },
+    retire: [{ constraint: "Never push.", quote: "some user words", mesageID: null }] }
+  const swept = dropBlankStrays(sent)
+  assert.deepEqual(swept.dropped, ["summary", "retire[0].mesageID", "working.lannes", "working.constraints[0].replacs", "working.references[1].becaus", "working.lanes[0].determined"]
+    .map((place) => refusal("key", place, WHY.blank)), "the root, then working: each its own keys, then its entries")
+  assert.deepEqual(swept.input, { archive: note, working: { objective: working.objective, state: working.state, next: working.next,
+    lanes: [{ lane: "review", status: "done", evidence: "E12" }], constraints: [{ rule, quote: rule }], references: [...working.references, { id: "E2", why: "More" }] },
+    retire: [{ constraint: "Never push.", quote: "some user words" }] })
+  const parsed = parseCheckpoint(swept.input, base, [user("u1", rule)], ids)
+  assert.deepEqual([parsed.working.lanes, parsed.working.constraints, parsed.working.references],
+    [[{ lane: "review", status: "done", evidence: "E12" }], [...standing, stored(rule, "u1")], [...working.references, { id: "E2", why: "More" }]], "the edit is admitted without them")
+  assert.deepEqual(parsed.refused.filter((item) => item.kind !== "retirement"), [], "what the sweep dropped is the caller's to name: the runtime's report")
+  assert.deepEqual(dropBlankStrays(edit()).dropped, [], "nothing that says nothing, nothing dropped")
+  assert.deepEqual(dropBlankStrays({ ...edit(), retire: null }), { input: { ...edit(), retire: null }, dropped: [] }, "a known key is no stray: a null retire is the parse's to refuse")
+  assert.throws(() => parseCheckpoint({ ...swept.input, working: { ...swept.input.working, lannes: [{ lane: "review" }] } }, base, [user("u1", rule)], ids),
+    (error) => error.message === "Invalid checkpoint edit schema: unknown field lannes; working takes objective, replyLanguage, addRules (alias constraints), lanes, state, next, references",
+    "a stray with a value is lost on admission, so the edit is refused")
+})
+
+test("a lane entry says its status by name: one left out, or one no table knows, is refused at its place; a misspelled key is named first, a synonym reads, a bare name stays pending", () => {
+  const entry = (lane) => edit({ ...working, lanes: [{ lane: "review", ...lane }] })
+  for (const [lane, problem] of [[{}, "status is missing"], [{ doneWhen: "agreed" }, "status is missing"], [{ status: null }, "status null is no status"],
+    [{ status: " " }, 'status " " is no status'], [{ status: "archived" }, 'status "archived" is no status']]) {
+    assert.throws(() => parseCheckpoint(entry(lane), base, [], ids),
+      (error) => error.message === `Invalid checkpoint edit schema: working.lanes[0]: ${problem}; expect pending, active or done`, JSON.stringify(lane))
+  }
+  // A key near a lane's field is read as it and reported, as ever — the reason the host asks only for the name.
+  const read = parseCheckpoint(entry({ staus: "done" }), base, [], ids)
+  assert.deepEqual(read.working.lanes, [{ lane: "review", status: "done" }])
+  assert.match(JSON.stringify(read.readAs), /^\[\["lanes\[0\]\.staus","status"\]\]$/)
+  assert.deepEqual(parseCheckpoint(edit({ ...working, lanes: [{ lane: "review", status: "Completed", evidence: "E12" }, "polish"] }), base, [], ids).working.lanes,
+    [{ lane: "review", status: "done", evidence: "E12" }, { lane: "polish", status: "pending" }])
+})
+
+test("a note written with a literal \\n and no line break of its own is read with line breaks, and the read is reported; a note with a line break of its own is kept as written", () => {
+  const state = { working: { state: ["Sealed"] } }
+  const read = parseCheckpoint({ archive: "Title: Literal breaks\\nConcluded: the sweep drops a blank stray.", ...state }, base, [], ids)
+  assert.equal(read.archive, "Title: Literal breaks\nConcluded: the sweep drops a blank stray.")
+  assert.deepEqual(read.readAs, [["\\n in the archive", "line breaks"]])
+  const mixed = "Title: Mixed\\nSecond\\nThird\nA real break.", kept = parseCheckpoint({ archive: mixed, ...state }, base, [], ids)
+  assert.deepEqual([kept.archive, kept.readAs], [mixed, undefined])
 })
 
 test("conclusions are required of a main author: no note or a bare title is refused by name, a one-line note is not", () => {

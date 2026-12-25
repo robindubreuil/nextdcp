@@ -108,10 +108,11 @@ export type Handoff = {
   readonly merged?: readonly (readonly [string, string])[]
   /** Entries the author sent that were not admitted. An unprovable rule, a
    *  retirement without its proof, an unknown reference or an unreadable lane is
-   *  dropped and named here; it never fails the handoff. */
+   *  dropped and named here; it never fails the handoff. An edit's unknown key that says
+   *  nothing is one too, of the kind `key`. */
   readonly refused: readonly Refused[]
   /** Keys read as their fields: what was sent, and the field it is — a lane entry's by its
-   *  place. Absent when nothing was. */
+   *  place; an edit's archive, its literal `\n` as line breaks. Absent when nothing was. */
   readonly readAs?: readonly ReadAs[]
   /** The archive note is not in English. The rest of the handoff stands: a
    *  main-authored edit is refused for it, a generated one loses only its note. */
@@ -196,7 +197,7 @@ const stray = (value: Record<string, unknown>, allowed: readonly string[]): stri
   const unknown = Object.keys(value).filter((key) => !allowed.includes(key))
   return unknown.length ? `unknown ${unknown.join(", ")}` : undefined
 }
-const RULE_KEYS = ["rule", "quote", "replaces", "messageID", "sources"] as const
+export const RULE_KEYS = ["rule", "quote", "replaces", "messageID", "sources"] as const
 const RULE_SHAPE = "{rule, quote?, replaces?, messageID?, sources?}"
 /** One entry as an author sends it — a quote alone, or a formulated rule with the user's words
  *  behind it and the standing rules it gathers — and its defect, named key by key: a list
@@ -209,8 +210,9 @@ const ruleProblem = (value: unknown): string | undefined => {
     : replaces !== undefined && !list(replaces) ? "replaces must be a string list" : messageID !== undefined && typeof messageID !== "string" ? "messageID must be text"
     : sources !== undefined && !(Array.isArray(sources) && sources.every(source)) ? "sources must be a list of {id, text}" : undefined)
 }
+export const REF_KEYS = ["id", "why"] as const
 const refProblem = (value: unknown): string | undefined => !object(value) ? "must be {id, why}"
-  : stray(value, ["id", "why"]) ?? (!text(value.id) ? "id must be text" : !text(value.why) ? "why must be text" : undefined)
+  : stray(value, REF_KEYS) ?? (!text(value.id) ? "id must be text" : !text(value.why) ? "why must be text" : undefined)
 
 const validField = {
   objective: (value: unknown): value is string => text(value),
@@ -240,7 +242,7 @@ const AUTHOR_FIELDS: readonly string[] = WORKING_FIELDS.flatMap((key) => key ===
 /** The fields as a refusal lists them: the rules' alias beside their name. */
 const fieldsTaken = AUTHOR_FIELDS.map((key) => key === RULES_FIELD ? `${key} (alias ${RULES_FIELD_ALIAS})` : key).join(", ")
 /** The lanes an entry may hold, beside its place in a refusal. */
-const LANE_KEYS = ["lane", "status", "doneWhen", "evidence"] as const
+export const LANE_KEYS = ["lane", "status", "doneWhen", "evidence"] as const
 
 /** Per-field shape failures, named: the offending key and its accepted shape; a list's first
  *  bad entry by its place and its own defect; an unknown key, and the fields working takes.
@@ -296,7 +298,7 @@ const statusOf = (value: unknown): Lane["status"] => STATUSES[String(value ?? ""
 /** What a near miss is read against: the keys one level takes, and whether a value is the key's
  *  own shape. A list is read only whole and said: an empty one is an omitted field. */
 type Checks = Readonly<Record<string, (value: unknown) => boolean>>
-const says = (value: unknown): boolean => value != null && !(typeof value === "string" && !value.trim()) && !(Array.isArray(value) && !value.length)
+export const says = (value: unknown): boolean => value != null && !(typeof value === "string" && !value.trim()) && !(Array.isArray(value) && !value.length)
 const filled = (value: unknown): value is unknown[] => Array.isArray(value) && value.length > 0
 const rulesOf = (value: unknown): boolean => filled(value) && value.every((item) => ruleProblem(item) === undefined)
 /** An edit's root, a compactor's shell, the working object, a lane entry. */
@@ -397,6 +399,11 @@ const settleLanes = (sent: readonly unknown[] | undefined, prior: readonly Lane[
     if (replace && object(item)) {
       const unknown = stray(item, LANE_KEYS)
       if (unknown) throw new HandoffError(`${HANDOFF_SCHEMA}working.lanes[${at}]: ${unknown}; expect ${LANE_KEYS.join(", ")}`)
+      // Its status is said, by name: the schema no longer has the host ask for it, so an edit
+      // that leaves it out, or sends one no table knows, is refused here, never read as pending —
+      // a bare name is a lane merely listed; an entry is a lane judged.
+      const status = item.status, known = text(status) && STATUSES[status.trim().toLowerCase().replace(/[\s_-]+/g, "")] !== undefined
+      if (!known) throw new HandoffError(`${HANDOFF_SCHEMA}working.lanes[${at}]: ${status === undefined ? "status is missing" : `status ${JSON.stringify(status)} is no status`}; expect pending, active or done`)
     }
     const lane = laneOf(item, refused)
     if (!lane) continue

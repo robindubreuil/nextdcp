@@ -52,6 +52,8 @@ test("always-present tool instructions stay small without hiding recall addressi
   // that each id fetches its whole page, on the pages that shorten one; 1,415 measured, unchanged.
   // 0.58.0: a step waiting on a subagent or background job names its id and what its result
   // decides — 22 more, 1,437 measured; the cap moves to 1,440.
+  // 0.59.0: references lose maxItems and say at most three are kept; the host asks a lane only
+  // for its name — a status left out is refused by name at the parse; 1,438 measured, the cap itself.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) + tokens(JSON.stringify(RECALL_INPUT))
   assert.ok(total <= 1440, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000", "page map", "page 2-6"])
@@ -83,7 +85,9 @@ test("always-present tool instructions stay small without hiding recall addressi
   // normalises every synonym — an enum would turn "completed" into a host refusal and a lost round.
   const lanes = CHECKPOINT_INPUT.properties.working.properties.lanes
   assert.equal(lanes.description, "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.")
-  assert.deepEqual(lanes.items.required, ["lane", "status"], "a lane is named and standing somewhere; doneWhen and evidence are never required of a trimmed resend")
+  // 0.59.0: only the name is asked of the host — a status left out, or one no table knows, is refused
+  // by name at the parse, so a misspelled status key reaches the read that names it.
+  assert.deepEqual(lanes.items.required, ["lane"], "a lane is named; doneWhen and evidence are never required of a trimmed resend")
   assert.deepEqual(Object.keys(lanes.items.properties), ["lane", "status", "doneWhen", "evidence"])
   assert.equal(lanes.items.properties.status.type, "string")
   assert.equal(lanes.items.properties.status.enum, undefined, "a synonym such as completed is normalised by the validator, never refused by the host")
