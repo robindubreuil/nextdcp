@@ -176,6 +176,17 @@ tradeoff is a pause when you resume and possibly a colder provider prompt cache;
 the eventual summary is not guaranteed to have the same cache discount as one
 generated immediately.
 
+The prompt hook also judges the **work method**, once per session and plugin
+load, before anything else and whatever the `idle` option says: a conversation
+with no user row yet gets its instruction entry (`nextdcp.method`) when the
+`method` option is on, and its first build carries one request-scoped tail
+notice asking for the judgment; a subagent session, an existing conversation or
+the option off gets nothing. The entry is the state — no flag is kept — so
+`/method` only puts or removes it (`nextdcp.method` RPC, `toggle({ sessionID
+})`), and a session that carries it stays on after a reload. A failed read or
+write admits the prompt unchanged and is said once in the log. The design is in
+[DESIGN.md](../DESIGN.md#the-work-method).
+
 The separate capacity check measures the **complete hook request projection** on
 every eligible build, reserves explicit requested output (or the model's output limit), honors a
 separate input ceiling, and keeps a 1,024-token estimation margin. It bypasses

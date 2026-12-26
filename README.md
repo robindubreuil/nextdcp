@@ -7,7 +7,9 @@ archives everything the cut elided, so the model brings omitted details back on
 demand with `recall`. The model can author a cut itself with `checkpoint_now`.
 Around those two tools sit timely checkpoint reminders, an adaptive
 overdue-checkpoint safeguard, read-only `/memory` accounting and project-lifetime
-graduated notes.
+graduated notes. An optional **work method** — on for new conversations, toggled
+with `/method` — has a rough prompt reach a finished result: understand, ask what
+only the user can settle, research and plan, finish verified.
 
 The host supplies `@opencode/plugin`; the declared peer range is `>=2.3.2 <3`.
 `@opentui/core` (`>=0.8.4 <1`), an optional peer, draws the `/memory` viewer.
@@ -18,7 +20,7 @@ the `ocq` command-line inspector and for the scripts in a source checkout.
 ## Why it helps
 
 A native compaction summary is lossy, and the next context inherits its wording
-rather than the task's state. nextdcp changes that in four ways:
+rather than the task's state. nextdcp changes that in five ways:
 
 - **Nothing elided is lost.** Original rows and tool calls are archived in
   OpenCode's plugin storage before the summary replaces them, and `recall` brings
@@ -35,6 +37,12 @@ rather than the task's state. nextdcp changes that in four ways:
 - **Memory stays accountable.** `/memory` shows what the context holds and why
   the last scheduling decision was made. Deleting a session graduates its
   episode notes into a project-lifetime archive that a fresh session can recall.
+- **A rough prompt still reaches a finished result.** The work method has the
+  model judge the request first: look at what it touches, ask up to three
+  questions only the user can settle (asking nothing is normal), challenge a
+  worse way once, research before planning and verify before claiming done. It
+  is guidance — your explicit instructions override it — that steps aside for a
+  question or a small fix, never reaches a subagent, and turns off with `/method`.
 
 ## How it works
 
@@ -80,6 +88,10 @@ so omitted details return through `recall`.
   machine's memory: on the largest real archive (197 million characters) the
   first query takes about 8 seconds and later ones under a second at the
   default depth, and a write costs the next query only what it changed.
+- **The work method.** One session instruction entry (`nextdcp.method`),
+  written at a new conversation's first prompt and removed or put again by
+  `/method`; nothing is enforced by code. Its first step carries one
+  request-scoped notice asking for the judgment, and no step after that.
 - **Sessions.** A working state replaces the whole cut, so OpenCode keeps no
   verbatim recent tail beside it. Forks copy their inherited checkpoint chain
   into independent storage; ordinary subagents do not inherit archives.
@@ -149,8 +161,10 @@ publishing a release are in [docs/installation.md](docs/installation.md).
 | `checkpoint_now` | Tool. Stages a cut: a working state replaces the conversation, authored by the main model or written by the compactor. |
 | `/memory` (**Show memory status**) | Command. Read-only snapshot of the context, the threshold, the last provider usage and the last scheduling decision. |
 | `/compact-model` (**Select compaction model**) | Command. Per-session policy for the model that generates a cut. |
+| `/method` (**Toggle work method**) | Command. Turns the work method on or off for the session on screen. On by default for a new conversation; off for existing conversations and subagents. |
 | `ocq` | Command-line inspector. A strictly read-only view of the OpenCode session database: `ocq hits` finds where a phrase occurs in any session's text, and `ocq health` and `ocq census` count the plugin's own calls by build and by day: [docs/ocq.md](docs/ocq.md). |
 | `nextdcp.memory` RPC | `get({ sessionID })` returns the same read-only status as `/memory` for a local API client. |
+| `nextdcp.method` RPC | `toggle({ sessionID })` flips the session's work method and returns `{ enabled }`; a subagent session is refused with a reason. |
 
 ### Your first checkpoint
 
@@ -198,6 +212,7 @@ reported usage when compared against a model's window.
 | `idle` | adaptive baseline (or explicit `budget`) | After a successful turn at or above this threshold with new durable growth, compact on the **next prompt**, not while idle. `false` disables this path. Subagent sessions are ignored. |
 | `budget` | adaptive retained-conversation safeguard | Default: the overdue-checkpoint safeguard plus pause reminders and fresh-evidence room. An explicit positive number instead sets a mid-round **new durable growth** threshold (no reminders or evidence room); `false` disables soft gates and reminders, not capacity safety. |
 | `notice` | `tail` | Placement of gate notices: `tail` appends a request-scoped final message; `system` uses a system part for providers that drop trailing messages and disables optional reminders. |
+| `method` | `true` | The work method for new conversations: one session instruction entry, judged once at a conversation's first prompt. `false` leaves new conversations without it. The option arms new conversations alone — an existing conversation or a subagent is left as it is — and `/method` works whatever the option says. |
 | `memory.budget` | `2000` | Ceiling for the working state the model writes — headings, the last cut's conclusions, references and the spill pointer included; the kept rules are counted apart and kept whole. Constraints are never truncated. |
 | `debug` | `false` | Include debug diagnostics in the server log. Warnings are logged regardless. |
 | `indexCache` | a 32nd of the machine's memory in characters, 160 million at least | How much document text the search corpora of all sessions hold together in memory, a container's limit counting where it is lower. Past it the least recently used session's corpus is rebuilt at its next query, with one warning in the log; the corpus a query is using never leaves. |
@@ -257,4 +272,5 @@ imports `@opentui/core`, which loads FFI. Run one file directly
 | [docs/ocq.md](docs/ocq.md) | The `ocq` command-line inspector |
 | [docs/graduated-notes.md](docs/graduated-notes.md) | Project-lifetime notes that survive session deletion |
 | [docs/internals.md](docs/internals.md) | How it works, in full |
+| [DESIGN.md](DESIGN.md#the-work-method) | The work method: its carrier, arming, `/method`, the text part by part and what it must not do |
 | [docs/limitations.md](docs/limitations.md) | Limitations |

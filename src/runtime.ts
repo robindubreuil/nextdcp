@@ -3,7 +3,7 @@ import type { SessionCompaction, SessionContext, SessionIdle, SessionPrompt } fr
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
-import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RECALL_INPUT, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
+import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, METHOD_NOTICE, RECALL_DESCRIPTION, RECALL_INPUT, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts"
 import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, heaviestLine, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, RULES_FIELD, RULES_FIELD_ALIAS, RULE_LEVERS, rulesOver, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
@@ -19,6 +19,7 @@ import { createLruCache } from "./lru.ts"
 import { addressableMemory } from "./host.ts"
 import { modelLabel, type ModelRef } from "./model-rpc.ts"
 import { memoryRpc, type BudgetScope, type MemoryDecision, type MemoryRequest, type MemoryStatus } from "./memory-rpc.ts"
+import { armMethod, registerMethod } from "./method.ts"
 import { object, positive, modelRef } from "./guards.ts"
 import { DEFAULT_OUTPUT_RESERVE, durableTokens, evidenceTokens, latestProviderUsage, recentDurable, requestParts, retainedTokens, usageScale, REQUEST_MARGIN, type ViewMessage } from "./estimate.ts"
 import { AGAIN, CONCLUSIONS_REQUIRED, captureEvidence, changedEvidence, CHECKPOINT_INPUT, decodeLists, dropBlankStrays, liftArchive, noteWords, OBJECTIVE_REPAIR, parseCheckpoint, placeWorking, stagedStep, stepFailure, type CheckpointInput, type Evidence, type Publication, type Step } from "./checkpoint.ts"
@@ -242,6 +243,9 @@ type SessionState = {
   aside?: Aside
   /** Idle-backstop notices sent in the current execution; each execution starts afresh. */
   resumes?: number
+  /** The work method's entry was put at this session's last prompt hook: its first build asks
+   *  for the judgment once (METHOD_NOTICE), then clears it. Never set by a toggle. */
+  methodFresh?: boolean
   /** The queued message that triggered a deferred-marker compaction; evidence for the
    *  working state, consumed only by whichever generation commits its handoff. Failed
    *  generations keep the signal for their retry; the round's end clears what never ran. */
@@ -341,6 +345,8 @@ export function createController(context: Plugin.Context) {
   // (default) or a system part.
   const noticeInSystem = ctx.options.notice === "system"
   const sessions = new Map<string, SessionState>()
+  /** Sessions whose work method was judged at a prompt hook: once each per plugin lifetime. */
+  const methodJudged = new Set<SessionID>()
   const state = (sessionID: string): SessionState => {
     let entry = sessions.get(sessionID)
     if (entry === undefined) sessions.set(sessionID, entry = {})
@@ -775,6 +781,12 @@ export function createController(context: Plugin.Context) {
         gateStat(event.sessionID, "silent")
         void requestCompact(event.sessionID, checkpoint, growth, automatic ? "Retained conversation exceeds the overdue-checkpoint safeguard without an eligible gate." : "New durable growth exceeds the soft budget without an eligible gate.")
       } finally {
+        // A session the last prompt hook armed is asked for the judgment once, at this its
+        // first build, before the carried state — which stays the last message. Consumed here
+        // whatever came of the build: never after a reload, a toggle or a cut.
+        const armed = entry.methodFresh
+        entry.methodFresh = undefined
+        if (armed && proceeding) appendNotice(METHOD_NOTICE, false, true)
         if (proceeding && checkpoint !== null && nativeRow(rows.find((row) => row.id === checkpoint))) {
           const text = await carriedText(event.sessionID, rows, checkpoint)
           if (text) appendNotice(carriedNotice(text), false, true)
@@ -1408,6 +1420,16 @@ export function createController(context: Plugin.Context) {
     } catch (error) { dropped(sessionID, "idle hook: the continuation notice was not delivered; a later idle of this boundary retries it, and the next prompt continues the work", error) }
   }
   const onPrompt = async (event: SessionPrompt) => {
+    // The work method is judged once per plugin lifetime, before anything else and whatever
+    // the idle option says: the hook runs before the admitted message is stored, so a session
+    // without a user row starts its conversation here. Judged counts a failure too — one
+    // failure costs one warning, and the prompt is admitted unchanged.
+    if (!methodJudged.has(event.sessionID)) {
+      methodJudged.add(event.sessionID)
+      try {
+        if (await armMethod(ctx, event.sessionID, lifecycle.signal(event.sessionID))) state(event.sessionID).methodFresh = true
+      } catch (error) { dropped(event.sessionID, "prompt: the work method was not armed; the prompt is admitted unchanged and the conversation runs without it (/method turns it on)", error) }
+    }
     // A prompt only resumes a deferred compaction: it clears no base refused earlier this round,
     // which lives to the round's end — where the idle hook clears it, as the evidence.
     if (idleOption === Infinity) return
@@ -2290,6 +2312,7 @@ export function createController(context: Plugin.Context) {
     checkpointNow: (input: CheckpointInput, tool: ToolContext) => lifecycle.run(tool.sessionID, () => checkpointNow(input, tool), "Not admitted: session archive is closed."),
     memoryStatus,
     registerMemory: () => ctx.rpc.register(memoryRpc, { get: (input) => memoryStatus((input as { sessionID: SessionID }).sessionID) }),
+    registerMethod: () => registerMethod(ctx),
     registerModels: models.register,
     acceptsEvent,
     async dispose() {
@@ -2299,7 +2322,7 @@ export function createController(context: Plugin.Context) {
       await Promise.allSettled([...deletions])
       // A pass in flight aborts with its session; one still queued finds it closed.
       await sweepTail
-      sessions.clear(); transcripts.clear(); graduatedCache.clear(); indexes.clear(); inflight.clear(); sweeps.clear(); dropWriteJournals()
+      methodJudged.clear(); sessions.clear(); transcripts.clear(); graduatedCache.clear(); indexes.clear(); inflight.clear(); sweeps.clear(); dropWriteJournals()
     },
   }
 }
@@ -2309,6 +2332,7 @@ export async function install(ctx: Plugin.Context) {
   const controller = createController(ctx)
   await controller.registerModels()
   await controller.registerMemory()
+  await controller.registerMethod()
   await ctx.tool.transform((editor) => {
     editor.add({
       name: "recall",

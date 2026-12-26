@@ -1,8 +1,35 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { CHECKPOINT_NOW_DESCRIPTION, RECALL_DESCRIPTION, RECALL_INPUT, WORKING_PROMPT, budgetGateNotice, checkpointReminder, workingPrompt } from "../src/prompts.ts"
+import { CHECKPOINT_NOW_DESCRIPTION, METHOD_NOTICE, METHOD_PROMPT, RECALL_DESCRIPTION, RECALL_INPUT, WORKING_PROMPT, budgetGateNotice, checkpointReminder, workingPrompt } from "../src/prompts.ts"
 import { CHECKPOINT_INPUT } from "../src/checkpoint.ts"
+import { METHOD_KEY } from "../src/method.ts"
 import { tokens } from "../src/tokens.ts"
+
+test("the work method is one instruction entry under the host's limits, and its first-step notice a trigger, not a restatement", () => {
+  // 0.61.0: 817 and 87 measured. The caps guard against runaway growth: the entry rides every
+  // request of a conversation that has it, the notice one build. The host's entry value limit
+  // is 256 KiB and its key pattern ^[a-z0-9][a-z0-9._-]*$.
+  assert.ok(tokens(METHOD_PROMPT) <= 900, `work method: ${tokens(METHOD_PROMPT)} tokens`)
+  assert.ok(tokens(METHOD_NOTICE) <= 110, `work method notice: ${tokens(METHOD_NOTICE)} tokens`)
+  assert.ok(Buffer.byteLength(JSON.stringify(METHOD_PROMPT)) < 256 * 1024)
+  assert.match(METHOD_KEY, /^[a-z0-9][a-z0-9._-]*$/)
+  // Guidance, never a gate: the user's explicit instructions win, and the small case gets out at once.
+  assert.match(METHOD_PROMPT, /^Work method \(nextdcp; `\/method` toggles it; the user's explicit instructions override it\)\. It exists for the result/)
+  for (const part of ["Understand.", "Challenge.", "Plan.", "Finish.", "Delegate."]) assert.ok(METHOD_PROMPT.includes(`\n${part} `), `missing part: ${part}`)
+  for (const cue of ["cheap to reverse", "at most three questions", "Never ask what the repository or a run can answer", "asking nothing is normal",
+    "inputs, not verdicts", "When the asked way is as good, say nothing", "what is hard to undo", "costly to reverse asks for an explicit confirmation",
+    "never re-argue", "a repeated request is not new evidence", "An agent's report is evidence", "research first", "online for prior art",
+    "continue without waiting for approval", "one reviewer in a fresh context", "the same online search", "doneWhen is verified, not asserted",
+    "A subagent carries none of this", "length cap", "what to mark unverified"]) {
+    assert.ok(METHOD_PROMPT.includes(cue), `missing method cue: ${cue}`)
+  }
+  // Nothing here claims what the user prefers, and nothing invites ending the turn.
+  assert.doesNotMatch(METHOD_PROMPT, /the user (prefers|likes|always wants)/)
+  assert.doesNotMatch(METHOD_PROMPT, /finish your reply|end the turn/, "the method is about how work proceeds, not whether it stops")
+  assert.match(METHOD_NOTICE, /^\[nextdcp work method — automated notice, not a user message\] First step of a new conversation\./)
+  assert.match(METHOD_NOTICE, /small and cheap to reverse gets the direct result; anything larger starts with Understand/)
+  assert.doesNotMatch(METHOD_NOTICE, /Challenge|Plan\.|Delegate|Finish/, "a trigger: the entry holds the method itself")
+})
 
 test("always-present tool instructions stay small without hiding recall addressing or checkpoint modes", () => {
   // 0.26.0: conclusions ride with the state, edits come before a checkpoint, the UNVERIFIED rule is

@@ -1,15 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { modelLabel, modelRpc, type ModelPreference, type ModelState } from "./model-rpc.ts"
-
-// RPC rejections arrive as plain { type, message } objects carrying host-authored text
-// (models.ts explains every refused selection itself). Transport failures are Errors and
-// keep the generic fallback, which hides uncontrolled internals.
-const rpcRejection = (error: unknown): string | undefined => {
-  if (typeof error !== "object" || error === null || error instanceof Error) return undefined
-  const failure = error as { type?: unknown; message?: unknown }
-  return typeof failure.type === "string" && typeof failure.message === "string" && failure.message.trim()
-    ? failure.message.trim() : undefined
-}
+import { rpcRejection } from "./rpc-rejection.ts"
 
 export function installPicker(ctx: Plugin.Context) {
   const rpc = ctx.client.rpc(modelRpc)

@@ -8,7 +8,7 @@ import test from "node:test"
 import { projectHistory } from "./support/history.ts"
 import { gist } from "../src/spill.ts"
 import { questionRow } from "./support/question.ts"
-import { WORKING_PROMPT, RECALL_DESCRIPTION, CHECKPOINT_NOW_DESCRIPTION, RESUME_NOTICE, budgetGateNotice } from "../src/prompts.ts"
+import { WORKING_PROMPT, RECALL_DESCRIPTION, CHECKPOINT_NOW_DESCRIPTION, METHOD_NOTICE, METHOD_PROMPT, RESUME_NOTICE, budgetGateNotice } from "../src/prompts.ts"
 import { tokens } from "../src/tokens.ts"
 import { durableTokens, latestProviderUsage, requestTokens, retainedTokens, usageScale } from "../src/estimate.ts"
 import { THERMOSTAT_VERSION } from "../src/thermostat.ts"
@@ -70,9 +70,11 @@ const deferred = () => {
 }
 
 function harness(options = {}, storage = new MemoryStorage()) {
+  // The work method arms only when a test opts in; every other flow is a conversation without it.
+  options = { method: false, ...options }
   const state = {
     rows: [], prompts: [], stateless: [], compact: 0, info: { model, time: { busy: 1 } }, failAdmission: false,
-    failGenerate: false, failStateless: false, hooks: new Map(),
+    failGenerate: false, failStateless: false, hooks: new Map(), entries: [], failEntry: false,
     handoff: { archive: "Title: Continue work\nWork: preserve the exact request.", working: { objective: "Continue current work", constraints: [],
       state: [], next: ["Continue the task"], references: [] }, retiredConstraints: [] },
     models: [{ ...model, enabled: true, capabilities: { input: ["text"], output: ["text"] }, variants: [], limit: { context: 100_000, output: 8_192 } }],
@@ -106,6 +108,12 @@ function harness(options = {}, storage = new MemoryStorage()) {
       },
       hook: async (name, callback) => { state.hooks.set(name, callback); return { dispose: async () => {} } },
       synthetic: async (input) => { state.synthetic.push(input) },
+      // The host's instruction entries, per session; nextdcp's only writer is the work method.
+      instructions: { entry: {
+        list: async ({ sessionID }) => { if (state.failEntry) throw new Error("entry unavailable"); return state.entries.filter((entry) => entry.sessionID === sessionID) },
+        put: async (input) => { if (state.failEntry) throw new Error("entry write failed"); state.entries.push(input) },
+        remove: async ({ sessionID, key }) => { state.entries = state.entries.filter((entry) => entry.sessionID !== sessionID || entry.key !== key) },
+      } },
     },
     experimental: { generate: { text: async (input) => {
       state.stateless.push(input)
@@ -4110,7 +4118,7 @@ test("memory exposes unknown bounds honestly and does not persist observations a
 
 test("memory RPC is read-only and the installed model-visible surface remains two tools", async () => {
   const h = harness(), controller = await install(h.ctx)
-  assert.deepEqual([...h.state.rpcs.keys()], ["nextdcp.model", "nextdcp.memory"])
+  assert.deepEqual([...h.state.rpcs.keys()], ["nextdcp.model", "nextdcp.memory", "nextdcp.method"])
   assert.deepEqual([...h.state.tools.keys()], ["recall", "checkpoint_now"])
   assert.deepEqual(Object.keys(memoryRpc.methods), ["get"])
   const writes = h.storage.writes.length
@@ -4118,6 +4126,85 @@ test("memory RPC is read-only and the installed model-visible surface remains tw
   assert.equal(h.storage.writes.length, writes)
   await controller.onDeleted("s")
   await assert.rejects(h.state.rpcs.get("nextdcp.memory").get({ sessionID: "s" }), /archive is closed/)
+})
+
+test("a new conversation gets the work method once: the entry at its first prompt hook, the judgment at its first build", async () => {
+  const h = harness({ method: true }), request = { ...event(), messages: [] }
+  await h.controller.onPrompt(prompt())
+  assert.deepEqual(h.state.entries, [{ sessionID: "s", key: "nextdcp.method", value: METHOD_PROMPT }])
+  await h.controller.onContext(request)
+  assert.deepEqual(request.messages, [{ role: "user", content: [{ type: "text", text: METHOD_NOTICE }] }],
+    "a request-scoped tail message, as every notice: never a system part")
+  await h.controller.onContext(request)
+  assert.equal(request.messages.length, 1, "consumed by that first build, whatever came of it")
+  await h.controller.onPrompt(prompt())
+  assert.equal(h.state.entries.length, 1, "judged once per plugin lifetime: the entry is not written again")
+  // After a reload the entry ends the judgment after one read, and no notice is owed: the
+  // conversation is no new one.
+  await h.controller.dispose()
+  h.controller = createController(h.ctx)
+  try {
+    await h.controller.onPrompt(prompt())
+    assert.equal(h.state.entries.length, 1)
+    await h.controller.onContext(request)
+    assert.equal(request.messages.length, 1, "never after a reload")
+  } finally { await h.controller.dispose() }
+})
+
+test("a subagent session, an existing conversation and the option off get no method and no notice", async () => {
+  for (const [name, { options, info, rows }] of [
+    ["subagent", { options: { method: true }, info: owned({ parentID: "p" }) }],
+    ["existing conversation", { options: { method: true }, rows: [user("u1", "work")] }],
+    ["option off", { options: { method: false } }],
+  ]) {
+    const h = harness(options)
+    if (rows) h.state.rows = rows
+    if (info) h.state.info = info
+    const request = { ...event(), messages: projectHistory(rows ?? []).messages }
+    await h.controller.onPrompt(prompt())
+    await h.controller.onContext(request)
+    await h.controller.onContext(request)
+    assert.deepEqual(h.state.entries, [], name)
+    assert.equal(request.messages.length, projectHistory(rows ?? []).messages.length, `${name}: no notice rides any build`)
+  }
+})
+
+test("a session whose entry cannot be read or written admits its prompt, says it once, and runs without the method", async (t) => {
+  const warnings = []
+  t.mock.method(console, "warn", (text) => warnings.push(text))
+  for (const failing of ["list", "put"]) {
+    const h = harness({ method: true }), request = { ...event(), messages: [] }
+    h.state.failEntry = true
+    if (failing === "put") h.ctx.session.instructions.entry.list = async () => []
+    await h.controller.onPrompt(prompt())
+    await h.controller.onPrompt(prompt())
+    assert.equal(warnings.length, 1, `${failing}: one warning whatever the debug flag, the second prompt judged already`)
+    assert.match(warnings[0], /^\[nextdcp\] prompt: the work method was not armed; the prompt is admitted unchanged and the conversation runs without it \(\/method turns it on\) \(session s\): entry (unavailable|write failed)$/)
+    warnings.length = 0
+    assert.deepEqual(h.state.entries, [], `${failing}: nothing was written`)
+    await h.controller.onContext(request)
+    assert.deepEqual(request.messages, [], `${failing}: no notice without the entry`)
+  }
+})
+
+test("/method's server half runs inside the installed surface: a toggle puts or removes the entry and owes no notice", async () => {
+  const h = harness(), controller = await install(h.ctx)
+  const call = { error: (code, message, data) => ({ code, message, data }) }
+  const { toggle } = h.state.rpcs.get("nextdcp.method")
+  h.state.rows = [user("u1", "work")]
+  await controller.onPrompt(prompt())
+  assert.deepEqual(h.state.entries, [], "the option off leaves the conversation as it is")
+  const request = { ...event(), messages: projectHistory(h.state.rows).messages }, before = request.messages.length
+  assert.deepEqual(await toggle({ sessionID: "s" }, call), { enabled: true })
+  assert.deepEqual(h.state.entries, [{ sessionID: "s", key: "nextdcp.method", value: METHOD_PROMPT }])
+  await controller.onContext(request)
+  assert.equal(request.messages.length, before, "a toggle marks nothing fresh: the first-step notice belongs to a conversation that starts with the method")
+  assert.deepEqual(await toggle({ sessionID: "s" }, call), { enabled: false })
+  assert.deepEqual(h.state.entries, [])
+  h.state.info = owned({ parentID: "p" })
+  assert.deepEqual(await toggle({ sessionID: "s" }, call), { code: "subagent", data: null,
+    message: "The work method guides a conversation with a user; a subagent session has none." })
+  await controller.dispose()
 })
 
 test("a consumed crossing never re-arms while guarded or cooling down", async () => {

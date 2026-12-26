@@ -1435,15 +1435,19 @@ in the cheapest order that can end it:
    host creates subagents without the parent's entries, a subagent has no
    user to ask, and its prompt is written by a model that already carries
    the method. Done.
-3. User rows exist — an existing conversation, which stays as it is. Done.
-4. No user row at all — the conversation starts here. The `method` option
-   decides: `true` (the default) puts the entry and marks the session fresh;
-   `false` leaves it off.
+3. The `method` option is `false` — off, and the conversation's rows are not
+   read at all. Done.
+4. User rows exist — an existing conversation, which stays as it is. Done.
+5. No user row at all — the conversation starts here: the entry is put and
+   the session marked fresh.
 
-A fork inherits the entry as it inherits every entry and is never fresh: it
-is caught at step 1 or 3. A failed read or write is said once (`dropped`,
-whatever the debug flag) and the prompt is admitted unchanged; the session
-counts as judged either way, so one failure costs one warning.
+The option is read before the rows because a long conversation's rows are the
+one expensive read of the judgment, and with the option off they could only
+end it the same way. A fork inherits the entry as it inherits every entry and
+is never fresh: it is caught at step 1 or 4. A failed read or write is said
+once (`dropped`, whatever the debug flag) and the prompt is admitted
+unchanged; the session counts as judged either way, so one failure costs one
+warning.
 
 The option governs arming alone. `method: false` leaves a new conversation
 without the entry; `/method` works whatever the option says, and a session
@@ -2178,7 +2182,11 @@ src/
   recall.ts      readable originals, media, pagination, addresses and BM25
   tokens.ts      text/media estimates
   time.ts        spans and positive-floor recency preference
-  prompts.ts     generation contract and standing tool protocol
+  prompts.ts     generation contract, standing tool protocol and the work method's text
+  method.ts      the work method: arming at the prompt hook and /method's server half
+  method-rpc.ts  nextdcp.method RPC schema
+  method-toggle.ts /method TUI command
+  rpc-rejection.ts an RPC rejection's host-authored message for a toast
   models.ts      policy, selected-model generation, warnings and capacity
   model-rpc.ts   nextdcp.model RPC schema
   picker.ts      /compact-model TUI picker
