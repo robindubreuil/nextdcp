@@ -1,9 +1,10 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { modelLabel, modelRpc, type ModelPreference, type ModelState } from "./model-rpc.ts"
 import { rpcRejection } from "./rpc-rejection.ts"
+import { sessionRpc } from "./session-rpc.ts"
 
 export function installPicker(ctx: Plugin.Context) {
-  const rpc = ctx.client.rpc(modelRpc)
+  const { events } = ctx.client.rpc(modelRpc)
   let open = false
   let disposed = false
   const abort = new AbortController()
@@ -17,7 +18,8 @@ export function installPicker(ctx: Plugin.Context) {
       open = true
       const sessionID = route.sessionID
       try {
-        const state = await rpc.get({ sessionID }, { signal: abort.signal }) as ModelState
+        const state = await sessionRpc(ctx, sessionID, abort.signal,
+          (options) => ctx.client.rpc(modelRpc).get({ sessionID }, options) as Promise<ModelState>)
         if (disposed) return
         if (state.warning) ctx.ui.toast.show({ title: "Last compaction fallback", message: state.warning, variant: "warning", duration: 10_000 })
         const follow = state.main ? modelLabel(state.main) : "current main model"
@@ -35,7 +37,8 @@ export function installPicker(ctx: Plugin.Context) {
         const selected = await ctx.ui.dialog.select({ title: "Compaction model · this session", placeholder: "Search models or policies…", options,
           ...(current ? { current } : {}) })
         if (!selected || disposed) return
-        await rpc.set({ sessionID, preference: selected }, { signal: abort.signal })
+        await sessionRpc(ctx, sessionID, abort.signal,
+          (options) => ctx.client.rpc(modelRpc).set({ sessionID, preference: selected }, options))
         if (disposed) return
         ctx.ui.toast.show({ title: "Compaction model saved", message: `${key(selected)} · next compaction · main model unchanged`, variant: "success" })
       } catch (error) {
@@ -50,7 +53,7 @@ export function installPicker(ctx: Plugin.Context) {
   void (async () => {
     while (!abort.signal.aborted) {
       try {
-        for await (const event of rpc.events.subscribe("warning", { signal: abort.signal })) {
+        for await (const event of events.subscribe("warning", { signal: abort.signal })) {
           const route = ctx.ui.router.current()
           if (route.type === "session" && route.sessionID === event.data.sessionID) {
             ctx.ui.toast.show({ title: "Compaction fallback", message: String(event.data.message), variant: "warning", duration: 10_000 })

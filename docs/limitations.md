@@ -87,6 +87,12 @@ Reference for nextdcp; the overview is in the [README](../README.md).
   in the tool result, not capped. Task-local requirements belong with unfinished
   work, not the permanent constraint list. Mechanical validation cannot prove
   semantic completeness or that a retirement is justified.
+- The work method is guidance, not enforcement. It is one instruction entry
+  (about 820 tokens, in the cached prefix) in every request of a conversation
+  that carries it, and nothing checks that a step followed it: no hook blocks,
+  no score is kept. The user's explicit instructions override it, a subagent
+  session gets none, and a model may still skip the judgment or the questions.
+  `/method` turns it off for the session on screen.
 - Lanes are a snapshot at the last cut, not a live plan: between cuts the
   conversation is the truth, and the rendered block carries no standing order —
   the boundary it leaves (open lanes with none active, an active lane with no next

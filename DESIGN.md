@@ -1335,9 +1335,11 @@ Host outcome events, not saved/prepared handoffs, establish completion separatel
 RPC. It is not another model-visible tool or a source of automatic prompt text.
 It reads the session and saved metadata directly, without invoking ownership
 saves, archive adoption/inheritance, scheduling hooks, model generation or writes.
-The TUI resolves the session's Location and reads the current client per attempt.
-Only `rpc.unavailable` is retried during cold plugin registration, with bounded,
-abortable backoff. The native dialog bounds its scroll viewport to terminal height,
+The TUI calls through `src/session-rpc.ts`, as `/method` and `/compact-model` do:
+it resolves the session's Location and reads the current client per attempt, and
+retries only `rpc.unavailable` during cold plugin registration — at most five
+times, with abortable backoff. The native dialog bounds its scroll viewport to
+terminal height,
 supports keyboard/wheel scrolling, and releases resize/focus resources on close.
 
 Show current summary and native `metadata.recent` characters/estimated tokens,
@@ -1470,8 +1472,14 @@ so it never fires after a reload, a toggle or a cut.
 A TUI keymap command with the slash name `method` (the picker pattern: a
 client RPC to the plugin's server half) for the session on screen. It reads
 the entry: present → removed, absent → put, and answers with the new state for
-the toast. A subagent session is refused with a reason. No model step runs. A
-removal renders as "no longer applies" at the next build; a put
+the toast. A subagent session is refused with a reason. No model step runs. The
+call names the session's Location (`src/session-rpc.ts`): the host routes a
+call that names none to its own working directory, which is not a worktree's
+session, and retries only the host's `rpc.unavailable` answer while a cold
+Location boots its plugins. A declared refusal is the toast; a system error or
+a transport failure shows the command's generic text, which names no internal
+method, and only while the session is still on screen.
+A removal renders as "no longer applies" at the next build; a put
 mid-conversation renders as a "changed" context notice that folds into the
 baseline at the next epoch advance. A toggle never marks a session fresh:
 the notice belongs to a conversation's first step alone.
@@ -2186,12 +2194,13 @@ src/
   method.ts      the work method: arming at the prompt hook and /method's server half
   method-rpc.ts  nextdcp.method RPC schema
   method-toggle.ts /method TUI command
-  rpc-rejection.ts an RPC rejection's host-authored message for a toast
+  session-rpc.ts a session-scoped RPC call: names the session's Location, retries only the host's unavailable answer
+  rpc-rejection.ts a declared RPC failure's message for a toast; `rpc.*` system errors and transport failures keep the fallback
   models.ts      policy, selected-model generation, warnings and capacity
   model-rpc.ts   nextdcp.model RPC schema
   picker.ts      /compact-model TUI picker
   memory-rpc.ts  read-only nextdcp.memory RPC schema and accounting types
-  memory-view.ts /memory TUI status, no prompt or model-tool surface
+  memory-view.ts /memory TUI status, no prompt or model-tool surface; the three commands call through session-rpc.ts
   memory-dialog.ts the /memory dialog widget
   tui.ts         TUI entry
 test/

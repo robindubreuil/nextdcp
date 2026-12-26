@@ -3,16 +3,22 @@ import test from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { installPicker } from "../src/picker.ts"
 
+/** The TUI's session route, dialogs and toasts, its view of the session `s` (a worktree's) and the
+ *  RPC calls the picker makes, recording the options each is given. */
 function harness() {
-  const state = { route: { type: "session", sessionID: "s" }, saved: [], toasts: [], dialogs: [],
+  const state = { route: { type: "session", sessionID: "s" }, saved: [], toasts: [], dialogs: [], options: { get: [], set: [] },
     snapshot: { preference: { mode: "default" }, configured: { providerID: "p", id: "cheap" }, choices: [
       { model: { providerID: "p", id: "cheap", variant: "light" }, name: "Cheap", context: 200_000 },
     ] }, selected: { mode: "main" } }
   const ctx = {
     keymap: { layer: (factory) => { state.commands = factory } },
+    location: { directory: "/screen" },
+    data: { session: { get: (sessionID) => sessionID === "s" ? { location: { directory: "/worktree" } } : undefined },
+      location: { default: () => ({ directory: "/default" }) } },
     ui: { router: { current: () => state.route }, dialog: { select: async (input) => { state.dialogs.push(input); return state.selected } },
       toast: { show: (input) => state.toasts.push(input) } },
-    client: { rpc: () => ({ get: async () => state.snapshot, set: async (input) => { state.saved.push(input) },
+    client: { rpc: () => ({ get: async (_input, options) => { state.options.get.push(options); return state.snapshot },
+      set: async (input, options) => { state.options.set.push(options); state.saved.push(input) },
       events: { subscribe: (name, { signal }) => (async function* () {
         state.signal = signal
         if (state.warning) yield { data: state.warning }
@@ -21,6 +27,7 @@ function harness() {
   }
   return { ctx, state }
 }
+const unavailable = () => ({ type: "rpc.unavailable", message: "RPC is unavailable: nextdcp.model" })
 
 test("picker is session-only, searchable, preselected and saves without changing main model", async () => {
   const { ctx, state } = harness()
@@ -30,6 +37,10 @@ test("picker is session-only, searchable, preselected and saves without changing
   assert.equal(command.palette, true)
   await command.run()
   assert.deepEqual(state.saved, [{ sessionID: "s", preference: { mode: "main" } }])
+  for (const options of [...state.options.get, ...state.options.set]) {
+    assert.equal(options.location.directory, "/worktree", "each call names the session's Location — the host routes by it")
+    assert.equal(options.signal.aborted, false)
+  }
   assert.match(state.dialogs[0].placeholder, /Search/)
   assert.equal(state.dialogs[0].current, state.dialogs[0].options[0].value)
   assert.equal(state.dialogs[0].options.length, 3)
@@ -40,6 +51,7 @@ test("picker is session-only, searchable, preselected and saves without changing
   assert.equal(state.saved.length, 1)
   cleanup()
   assert.equal(state.signal.aborted, true)
+  assert.equal(state.options.set[0].signal.aborted, true, "unloading aborts the calls' signal too")
 })
 
 test("picker discovery is global across autocomplete and command-palette input modes", () => {
@@ -109,6 +121,7 @@ test("switching tabs while the dialog is open saves to its original session", as
   const cleanup = installPicker(ctx)
   await state.commands().commands[0].run()
   assert.equal(state.saved[0].sessionID, "s")
+  assert.equal(state.options.set[0].location.directory, "/worktree", "in that session's Location")
   cleanup()
 })
 
@@ -141,6 +154,70 @@ test("fallback events toast only for the current session", async () => {
   }
 })
 
+test("an unavailable answer — a cold Location still booting nextdcp — waits and retries before the picker opens", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { ctx, state } = harness()
+  let calls = 0
+  const rpc = ctx.client.rpc()
+  ctx.client.rpc = () => ({ ...rpc, get: async (_input, options) => {
+    assert.equal(options.location.directory, "/worktree", "every attempt names the session's Location")
+    if (++calls === 1) throw unavailable()
+    return state.snapshot
+  } })
+  const cleanup = installPicker(ctx)
+  try {
+    const running = state.commands().commands[0].run()
+    await setImmediate()
+    assert.equal(calls, 1)
+    assert.deepEqual(state.dialogs, [], "no dialog, no toast while the Location is still booting")
+    assert.deepEqual(state.toasts, [])
+    t.mock.timers.tick(100)
+    await running
+    assert.equal(calls, 2)
+    assert.equal(state.dialogs.length, 1)
+    assert.equal(state.saved.length, 1)
+    assert.equal(state.toasts.at(-1).variant, "success")
+  } finally { cleanup() }
+})
+
+test("unavailable throughout the retries reports the generic failure, not the host's internal message", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { ctx, state } = harness()
+  let calls = 0
+  const rpc = ctx.client.rpc()
+  ctx.client.rpc = () => ({ ...rpc, get: async () => { calls++; throw unavailable() } })
+  const cleanup = installPicker(ctx)
+  try {
+    const running = state.commands().commands[0].run()
+    await setImmediate()
+    for (let attempt = 0; attempt < 4; attempt++) { t.mock.timers.tick(100 * 2 ** attempt); await setImmediate() }
+    assert.equal(calls, 5)
+    assert.deepEqual(state.toasts, [], "still waiting")
+    t.mock.timers.tick(1600)
+    await running
+    assert.equal(calls, 6)
+    assert.equal(state.dialogs.length, 0)
+    assert.deepEqual(state.toasts, [{ title: "Compaction model", variant: "error",
+      message: "Could not load or save the selection. Check that nextdcp is active and try again." }])
+  } finally { cleanup() }
+})
+
+test("unloading during the wait ends the run silently: the abort ends it before any retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { ctx, state } = harness()
+  let calls = 0
+  const rpc = ctx.client.rpc()
+  ctx.client.rpc = () => ({ ...rpc, get: async () => { calls++; throw unavailable() } })
+  const cleanup = installPicker(ctx)
+  const running = state.commands().commands[0].run()
+  await setImmediate()
+  cleanup()
+  await running
+  assert.equal(calls, 1)
+  assert.equal(state.dialogs.length, 0)
+  assert.equal(state.toasts.length, 0)
+})
+
 test("picker surfaces host-authored RPC rejections and keeps transport errors generic", async () => {
   const fallback = "Could not load or save the selection. Check that nextdcp is active and try again."
   const attempts = [
@@ -148,6 +225,7 @@ test("picker surfaces host-authored RPC rejections and keeps transport errors ge
       "That text model or variant is unavailable; selection was not changed"],
     [new Error("socket hang up"), fallback],
     [{ type: "invalid_selection", message: "   " }, fallback],
+    [{ type: "rpc.internal", message: "RPC call failed" }, fallback],
   ]
   for (const [failure, message] of attempts) {
     const { ctx, state } = harness()

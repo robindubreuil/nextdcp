@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import timers from "node:timers/promises"
 import { memoryRpc, type MemoryDecision, type MemoryStatus } from "./memory-rpc.ts"
 import { showMemoryDialog } from "./memory-dialog.ts"
+import { sessionRpc } from "./session-rpc.ts"
 
 const number = (value: number) => Math.round(value).toLocaleString("en-US")
 const stamp = (at: number) => new Date(at).toISOString()
@@ -49,17 +49,9 @@ export function formatMemoryStatus(state: MemoryStatus): string {
   ].join("\n")
 }
 
-/** A cold Location boots its plugins asynchronously. Retry only the host's
- *  explicit unavailable response, not broken handlers or transport failures. */
-export async function readMemoryStatus(ctx: Plugin.Context, sessionID: string, signal: AbortSignal): Promise<MemoryStatus> {
-  const location = ctx.data.session.get(sessionID)?.location ?? ctx.location ?? ctx.data.location.default()
-  for (let attempt = 0;; attempt++) {
-    try { return await ctx.client.rpc(memoryRpc).get({ sessionID }, { location, signal }) as MemoryStatus }
-    catch (error) {
-      if (signal.aborted || attempt >= 5 || typeof error !== "object" || error === null || !("type" in error) || error.type !== "rpc.unavailable") throw error
-      await timers.setTimeout(100 * 2 ** attempt, undefined, { signal })
-    }
-  }
+export function readMemoryStatus(ctx: Plugin.Context, sessionID: string, signal: AbortSignal) {
+  return sessionRpc(ctx, sessionID, signal,
+    (options) => ctx.client.rpc(memoryRpc).get({ sessionID }, options) as Promise<MemoryStatus>)
 }
 
 export function installMemoryView(ctx: Plugin.Context, show: typeof showMemoryDialog = showMemoryDialog) {
