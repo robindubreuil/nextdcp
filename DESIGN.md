@@ -224,33 +224,68 @@ the `working` beside the missing note: 12 of 312 calls on 0.46.0–0.47.0 (3.8%)
 eight sending `working` alone, and nine follow-ups rewrote working and archive
 together. Since 0.51.0 the runtime keeps the `working` and `retire` of such a
 call on the session entry for its round and answers that they are kept — `send
-{"archive":"…"} alone`. The next edited call of the same round and checkpoint
-that sends no working of its own is composed with it: merged into the input
+{"archive":"…"} alone`. Since 0.60.0 what is kept is the edit itself — `archive`,
+`working` and `retire`, a blank one left out — and two refusals keep it: this
+one, and a first state's refusal for want of an objective, whose repair says
+"add working.objective to this edit and send it again" and whose two retries on
+0.59.0 both sent the working alone and dropped the archive. The next edited call
+of the same round and checkpoint is composed with it: merged into the input
 inside the synchronous block that claims the hold, before validation, so nothing
-is staged unvalidated. A sent non-blank field replaces the kept one and an absent
-or empty one carries; an own `retire` alone composes nothing. The kept working
-is spent by the first call that composes it, whatever that call's outcome — the
-one re-keep is the same refusal again over a title-only archive, set again from
-the composed input — a staged edit or a live base lends its archive, so the
-refusal never meets one. No event clears it; the next call judges whether its
-round and checkpoint still stand. A composed edit says so;
-refused on its content, or failed where no fresh base carries it, it says the
-kept working went with it; outlived and about to be composed, the call is told
+is staged unvalidated. Field by field, at the root and inside `working`, each judged on its value
+after a list sent as text is read as the list (section 4): a blank field —
+absent, `null`, white text, `{}`, `[]` — carries the kept one, a said one
+replaces it whole, and a blank one with no kept twin stays as sent. One field is read as its own schema says: `replyLanguage`'s
+blank or `english` clears, so an absent or `null` one carries and a sent blank
+does not. An `[]` carries on purpose. A rule where an explicit `[]` clears was
+weighed twice and rejected on the rows: of the 33 `[]` admitted through
+0.59.0, 30 were `retire: []` padding and none cleared the lanes, the state or
+the steps — an author who means an empty list omits it — and a retry repairs a
+refused call; the next edit's `[]` replaces as every edit's does. A composed
+result names the fields that carried, so an `[]` overridden is seen. A partial
+retry is therefore enough — `{"working": {"objective": "…"}}` over the kept
+edit, its lanes, state and steps carried; `{"archive": "…"}` over the kept
+working — and a whole re-send costs only its tokens; a field sent again
+replaces its kept twin, nothing is dropped for sending a `working` of its own,
+as through 0.59.0 it was, without a word. The kept edit is spent by the first
+call that composes it, whatever that call's outcome — the one re-keep is the
+same refusal again, over a title-only archive or a blank objective, set again
+from the composed input; a staged edit or a live base lends its archive, so
+the conclusions refusal never meets one. Refused on any other content, or
+failed where no fresh base carries it, the call says the kept edit went with
+it, and its refusal names the field by its place — kept or sent alike, the
+repair is the same — so a kept field that will not validate is shed in one
+retry, not carried into every one. A kept archive carries the step that wrote
+it: the retry's result and the cut's note date it from its own call, not from
+the call that merged it. `{}` composes nothing: it asks the
+compactor to generate, as the objective refusal's repair offers beside the
+keep, and its result names what it set aside (`the edit kept at the refused
+call earlier was not used: {} asks the compactor to generate`) — an archive
+written before a refusal is never dropped without a word. No event clears the
+keep; the next call judges whether its round and checkpoint still stand. A
+composed edit says so, naming each field that carried (`the archive, the lanes
+and next carry from it`); outlived and about to be composed, the call is told
 it is gone and why (`its round ended`, `another checkpoint stands since a cut
 landed`), as a spent size-refused base is. Only a reload loses it without a
 word, as a reload loses the staging. A silent loss of a state update is the
-worst outcome here; the outcome's why records `composed: kept working staged`
-and `aside gone: <reason>`, and `ocq health` shows both by build.
+worst outcome here; the outcome's why records `composed: kept edit staged`,
+`aside gone: <reason>` and `aside dropped: {} asked for generation`, and
+`ocq health` shows them by build.
 
 Validate the merged edit before admission. Without structured prior state, only
 the objective is required; the other fields start empty, or `{}` requests
 compactor seeding. `{}` always chooses generation. A blank objective counts as an
 omitted one — carried from the prior state — and at a first state its refusal
 ends with the repair: `add working.objective to this edit and send it again — the
-user's goal in one sentence; or send {} for compactor generation`, with nothing
-of the edit kept and — alone of refusals, since 0.59.0 — no `send it whole
-again` tail, which sent the same edit back. No obsolete `keep` input or
-once-per-round slot is retained. There is no arbitrary edit-string or total
+user's goal in one sentence; or send {} for compactor generation`. Since 0.60.0
+the refusal keeps the edit for its round, as the conclusions refusal does, and
+ends `; your archive and working kept for this round: send
+{"working":{"objective":"…"}} alone` — naming the fields it kept, `retire` among
+them when it was sent, and `Nothing of this edit was kept` only when the edit
+held a blank working and no retire — so the retry costs the objective alone
+and an archive written before the refusal survives it.
+Through 0.59.0 it kept nothing: its `send it whole again` tail had gone in
+0.59.0 as a re-send of the same edit, and both retries seen on 0.59.0 dropped
+the archive. No obsolete `keep` input or once-per-round slot is retained. There is no arbitrary edit-string or total
 payload cap; schema/constraint/reference checks still apply, and the state its
 author writes is measured — the kept rules apart, since they ride every cut
 whole and are no author's to cut (section 4): under the `memory.budget` ceiling
@@ -376,7 +411,19 @@ want of conclusions). A retry refused for its schema, language or conclusions
 keeps it and says so (`Nothing of this edit was kept; the earlier edit still
 carries — send the checkpoint again, in part or whole`); the round's end, a
 staged revert, a later round or another checkpoint
-drops it. It is never a hold: no cut is staged at the refused call's boundary.
+drops it — and nothing else. Through 0.59.0 the prompt hook cleared the base and
+the evidence with them, mid-round: a user message queued while the round still
+ran dropped a size-refused base without a word, and the retry built over
+nothing. Since 0.60.0 a prompt only resumes a deferred compaction; the base
+lives to its round's end, and the evidence, which every build re-observes, is
+cleared where the round's end clears it — the base is the entry's `refused`,
+whose handoff, step record and archive step a retry reads, so the retry tail
+still finds it after a prompt queued mid-round. The idle hook clears both first,
+before it reads the session — through 0.59.0 it cleared them after its reads,
+and a read that failed left them — so no path needs the prompt's clear to
+heal a lost one, and a base that outlives its round by a lost event is still
+named by the next call (`dead`), never consumed. It is never a hold:
+no cut is staged at the refused call's boundary.
 
 Both carry paths carry the step record: a re-stage's proposal holds the earlier
 staging's steps and then its own, and a size-refused base keeps its step for the
@@ -504,6 +551,32 @@ tool's schema no longer has the host ask for, is refused by name when an edit
 leaves it out or sends one no table knows — the author is held to what it
 judged, where generation still reads the safer pending. A note written with a
 literal `\n` and no line break of its own is read with line breaks and reported.
+Since 0.60.0 a list field sent as the JSON text of its list is read as the list
+it encodes — `state: "[\"fact one\", \"fact two\"]"`, which through 0.59.0 was
+refused `state must be a string list` after the root read took it under
+`working` — and reported (`Lists read from text: state (3), next (2)`) with the
+reads, where a staged result shows them. Since the 0.59.0 release 28 calls, in
+four MiMo pro sessions (11, 7, 6 and 4), each sending 1.1–1.3 KB that way —
+twice-encoded by the client or the model — were refused, a round each, every
+one a working list sent at the root. That is the only way a text list reaches
+the plugin on a host that repairs its input (OpenCode 2.6.7: a built-in hook
+runs before every tool call and reads a string as the JSON array or object its
+schema names, in place and silently, and refuses what will not parse —
+`working: Expected object`, six calls in the same span): the root is open, an
+unlisted key passing as any type, and the root read then takes the text under
+`working`, where it was refused. The read here is the first on the raw input,
+at the tool's entry, before the fields are placed, the blank strays swept and
+a kept edit composed: what it yields is judged exactly as the same list sent
+as an array would be — `lanes: "[{… \"note\": null}]"` has its blank stray
+swept, and the compose sees `state: "[]"` as the `[]` it is. It runs at the
+root and under `working` alike, for an older host or one without the repair,
+and never on `archive`, which is prose. The text must parse as a JSON array
+whole — anything else keeps the named refusal — and what it yields is checked
+as a sent list is, entry by entry. There is no size threshold: `"[\"a\"]"` as a
+list field can mean nothing else, and a gate would make admission
+unpredictable. A client that encodes every string twice still loses its
+archive to the conclusions refusal; the lists beside it are read, which shows
+the author where the bug remains.
 
 - **Archive note.** The cut's written conclusions: an explicit `Title:` line —
   `标题` and either colon read the same, in any casing — is canonicalized to

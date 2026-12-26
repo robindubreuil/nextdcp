@@ -95,34 +95,51 @@ test("read: the notes a staged result carries, and what they blame", () => {
     { class: "refused", notes: [], why: ["refused: Invalid checkpoint edit schema"] })
 })
 
-test("read: a kept working's three notes — composed, lost with an edit that staged nothing, outlived — and what tells what was kept is never a refusal's reason", () => {
-  const COMPOSED = " Composed with the working kept from the earlier call of this round."
-  const LOST = " The working kept from the earlier call went with this edit: send it again with the archive."
-  const gone = (reason) => ` Nothing carries from the working kept at the refused call earlier: ${reason}; send the working again with your next edit.`
+test("read: a kept edit's notes — composed, lost with an edit that staged nothing, outlived, dropped by {} — in this build's wording and the one before 0.60.0; what tells what was kept is never a refusal's reason", () => {
+  // 0.60.0 composes field by field and names what carried; before it the kept `working` composed whole.
+  const composed = (carried) => ` Composed with the edit kept from the earlier call of this round: ${carried}.`
+  const COMPOSED_BEFORE = " Composed with the working kept from the earlier call of this round."
+  const SPENT = " The edit kept from the earlier call went with this one: send it again, the archive and working together."
+  const LOST_BEFORE = " The working kept from the earlier call went with this edit: send it again with the archive."
+  const gone = (reason, before) => ` Nothing carries from the ${before ? "working" : "edit"} kept at the refused call earlier: ${reason}; send ${before ? "the working" : "it"} again with your next edit.`
+  const DROPPED = " The edit kept at the refused call earlier was not used: {} asks the compactor to generate, and nothing carries from it."
   const UNCOMMITTED = " Not yet committed; archived evidence becomes recallable after the cut."
-  const composed = read(`${VALIDATED}${COMPOSED} Merged state: 1 state, 1 next, 0 kept rules (none new), ~100 tokens.${NEXT}`, "completed")
-  assert.deepEqual(composed, { class: "staged", notes: ["composed"], why: [] })
-  assert.deepEqual(reasons(composed), ["note: composed with the kept working"])
+  for (const sentence of [composed("the archive, the lanes and next carry from it"), COMPOSED_BEFORE]) {
+    const staged = read(`${VALIDATED}${sentence} Merged state: 1 state, 1 next, 0 kept rules (none new), ~100 tokens.${NEXT}`, "completed")
+    assert.deepEqual(staged, { class: "staged", notes: ["composed"], why: [] }, sentence)
+    assert.deepEqual(reasons(staged), ["note: composed with the kept edit"])
+  }
   // A composed edit that staged nothing (a result of 0.47.0–0.51.0; since 0.52.0 a regenerate keeps the
   // composed edit as the base and says so instead): its own reason first, then the two notes in the table's order.
-  const lost = read(`${STAGED}${COMPOSED} Edit not staged: its step is duplicated in the transcript. The compactor will generate from the staged boundary. Send the checkpoint again as the only call of your next step, the edit whole; any other tool call lands the cut here, the compactor generating.${LOST}${UNCOMMITTED}`, "completed")
+  const lost = read(`${STAGED}${COMPOSED_BEFORE} Edit not staged: its step is duplicated in the transcript. The compactor will generate from the staged boundary. Send the checkpoint again as the only call of your next step, the edit whole; any other tool call lands the cut here, the compactor generating.${LOST_BEFORE}${UNCOMMITTED}`, "completed")
   assert.deepEqual(lost, { class: "staged", notes: ["editNotStaged", "composed", "asideSpent"], why: ["edit not staged: its step is duplicated in the transcript"] })
-  assert.deepEqual(reasons(lost), ["edit not staged: its step is duplicated in the transcript", "note: composed with the kept working", "note: composed, the kept working lost"])
-  const outlived = read(`${VALIDATED} Merged state: 1 state, 0 next, 0 kept rules (none new), ~100 tokens.${NEXT}${gone("its round ended")}${UNCOMMITTED}`, "completed")
-  assert.deepEqual(outlived, { class: "staged", notes: ["asideGone"], why: [] })
-  assert.deepEqual(reasons(outlived), ["note: kept working gone"])
-  // The kept sentence, the spent notice and the gone notice — with its reason — tell what was kept, never why.
+  assert.deepEqual(reasons(lost), ["edit not staged: its step is duplicated in the transcript", "note: composed with the kept edit", "note: composed, the kept edit lost"])
+  for (const before of [false, true]) {
+    const outlived = read(`${VALIDATED} Merged state: 1 state, 0 next, 0 kept rules (none new), ~100 tokens.${NEXT}${gone("its round ended", before)}${UNCOMMITTED}`, "completed")
+    assert.deepEqual(outlived, { class: "staged", notes: ["asideGone"], why: [] })
+    assert.deepEqual(reasons(outlived), ["note: kept edit gone"])
+  }
+  const dropped = read(`${STAGED} The compactor will generate the working state at the staged boundary.${DROPPED}${UNCOMMITTED}`, "completed")
+  assert.deepEqual(dropped, { class: "staged", notes: ["asideDropped"], why: [] })
+  assert.deepEqual(reasons(dropped), ["note: kept edit dropped, {} asked for generation"])
+  // The kept sentences, the spent notice and the gone notice — with its reason — tell what was kept, never why.
   const NEEDS_CONCLUSIONS = "refused: an authored edit needs archive conclusions"
   assert.deepEqual(read("Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; your working is kept for this round: send {\"archive\":\"…\"} alone; {} asks the compactor to generate instead.", "completed"),
     { class: "refused", notes: [], why: [NEEDS_CONCLUSIONS] })
   const refusedOver = (tail) => read(`Not admitted: an authored edit needs archive conclusions: 'Title: <name>' first line, then target 150 words on what you concluded and why, what you ruled out, what is still unsure; re-send with archive, or send {} for compactor generation. Nothing of this edit was kept: send it whole again.${tail}`, "completed")
   assert.deepEqual(refusedOver(gone("another checkpoint stands since a cut landed")),
     { class: "refused", notes: ["asideGone"], why: [NEEDS_CONCLUSIONS] }, "the gone notice's reason goes with it")
+  assert.deepEqual(refusedOver(gone("another checkpoint stands since a cut landed", true)),
+    { class: "refused", notes: ["asideGone"], why: [NEEDS_CONCLUSIONS] }, "in the wording before 0.60.0 too")
+  assert.deepEqual(read("Not admitted: Invalid checkpoint edit schema: working.objective is required because no prior working state can supply it: add working.objective to this edit and send it again — the user's goal in one sentence; or send {}; your archive and working kept for this round: send {\"working\":{\"objective\":\"…\"}} alone.", "completed"),
+    { class: "refused", notes: [], why: ["refused: Invalid checkpoint edit schema"] }, "the objective refusal's keep is said after its repair, never read as why")
   // Over a kept base the refusal says that base stands, so the re-send may come in part: never why either.
   assert.deepEqual(read("Not admitted: an authored edit needs archive conclusions. Nothing of this edit was kept; the earlier edit still carries — send the checkpoint again, in part or whole.", "completed"),
     { class: "refused", notes: [], why: ["refused: an authored edit needs archive conclusions"] })
-  const spent = read(`Not admitted: ${LANGUAGE_FAILURE} (not in English: objective). Nothing of this edit was kept: send it whole again.${LOST}`, "completed")
-  assert.deepEqual(spent, { class: "refused", notes: ["asideSpent"], why: ["refused: Write the note and the working state in English"] })
+  for (const notice of [SPENT, LOST_BEFORE]) {
+    const spent = read(`Not admitted: ${LANGUAGE_FAILURE} (not in English: objective). Nothing of this edit was kept: send it whole again.${notice}`, "completed")
+    assert.deepEqual(spent, { class: "refused", notes: ["asideSpent"], why: ["refused: Write the note and the working state in English"] }, notice)
+  }
 })
 
 test("head: a reason's head, cut where a clause ends", () => {

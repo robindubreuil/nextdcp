@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { anchored, LANGUAGE_FAILURE } from "../src/working.ts"
-import { CONCLUSIONS_REQUIRED, CONCLUSIONS_REPAIR, captureEvidence, changedEvidence, dropBlankStrays, parseCheckpoint, placeWorking, stagedStep, stepFailure } from "../src/checkpoint.ts"
+import { CONCLUSIONS_REQUIRED, CONCLUSIONS_REPAIR, captureEvidence, changedEvidence, decodeLists, dropBlankStrays, parseCheckpoint, placeWorking, stagedStep, stepFailure } from "../src/checkpoint.ts"
 import { WHY } from "../src/outcome.ts"
 import { questionRow } from "./support/question.ts"
 
@@ -145,6 +145,27 @@ test("an unknown key that says nothing is dropped at every level of an edit and 
   assert.throws(() => parseCheckpoint({ ...swept.input, working: { ...swept.input.working, lannes: [{ lane: "review" }] } }, base, [user("u1", rule)], ids),
     (error) => error.message === "Invalid checkpoint edit schema: unknown field lannes; working takes objective, replyLanguage, addRules (alias constraints), lanes, state, next, references",
     "a stray with a value is lost on admission, so the edit is refused")
+})
+
+test("a list field sent as the JSON text of its list is read as the list — at the root, under working and in retire — each read named with its count; a text that is no list's stays as sent for the refusal", () => {
+  const note = edit().archive
+  const sent = { archive: note, retire: "[]", next: '["Run tests"]', working: { state: '["Sealed"]', lanes: "[]" } }
+  const decoded = decodeLists(sent)
+  assert.deepEqual(decoded.input, { archive: note, retire: [], next: ["Run tests"], working: { state: ["Sealed"], lanes: [] } })
+  assert.deepEqual(decoded.reads, ["retire (0)", "next (1)", "state (1)", "lanes (0)"], "the root first, then working, each in the order sent")
+  assert.equal(sent.next, '["Run tests"]', "the input sent is not written over")
+  const { input } = placeWorking(dropBlankStrays(decoded.input).input)
+  assert.deepEqual(parseCheckpoint(input, base, [], ids).working, { ...working, constraints: standing, state: ["Sealed"], next: ["Run tests"] }, "decoded, the edit parses as if sent right")
+  // Decoded first, a blank stray inside a decoded lane is swept as an array's would be, not refused as an unknown key.
+  const swept = dropBlankStrays(decodeLists({ archive: note, working: { lanes: '[{"lane":"review","status":"done","evidence":"E12","progres":""}]' } }).input)
+  assert.deepEqual(swept.dropped, [refusal("key", "working.lanes[0].progres", WHY.blank)])
+  assert.deepEqual(parseCheckpoint(swept.input, base, [], ids).working.lanes, [{ lane: "review", status: "done", evidence: "E12" }])
+  // Never the archive, which is prose; the objective and the reply language are no lists; a blank is not a list's text.
+  const stays = { archive: '["a note"]', working: { objective: '"Ship"', replyLanguage: '"fr"', state: '"one"', next: "{", references: "" } }
+  assert.equal(decodeLists(stays).input, stays, "nothing decoded: the same object, for the named refusals")
+  assert.deepEqual(decodeLists(stays).reads, [])
+  assert.deepEqual(decodeLists({}), { input: {}, reads: [] })
+  assert.equal(decodeLists({ archive: note, working: "text", state: '["x"]' }).input.working, "text", "a working that is no object is the refusal's to name")
 })
 
 test("a lane entry says its status by name: one left out, or one no table knows, is refused at its place; a misspelled key is named first, a synonym reads, a bare name stays pending", () => {

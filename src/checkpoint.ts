@@ -49,6 +49,38 @@ export function liftArchive(input: CheckpointInput): { readonly input: Checkpoin
   return { input: { ...input, archive: nested, working: working as CheckpointInput["working"] }, readAs: ["working.archive", "archive"] }
 }
 
+/** The author's fields that take a list — every one but the objective and the reply language. */
+const LIST_KEYS: readonly string[] = ["lanes", "addRules", "constraints", "references", "state", "next"]
+
+/** A list field sent as the JSON text of its list — `state: "[\"one\", \"two\"]"`, twice-encoded
+ *  by a client or the model — read as the list it encodes: the first read, on the raw input at
+ *  the tool's entry, before the fields are placed, the blank strays swept or a kept edit
+ *  composed, so what it yields is judged exactly as the same list sent as an array would be. On
+ *  OpenCode 2.6.7 only a list sent at the root reaches the plugin as text — a built-in hook
+ *  parses a string where the schema names an array or object, in place, and the root is open
+ *  — so the root is read, `retire` with it, and `working` alike for a host without the repair.
+ *  Never `archive`, which is prose. The text must parse as a JSON array whole: anything else,
+ *  a blank string included, stays as sent for the named refusal. `reads` names each list read
+ *  with its count, in the order sent, the root first. */
+export function decodeLists(sent: CheckpointInput): { readonly input: CheckpointInput; readonly reads: readonly string[] } {
+  const reads: string[] = []
+  const decode = (holder: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => {
+    let out: Record<string, unknown> | undefined
+    for (const [key, value] of Object.entries(holder)) {
+      if (!keys.includes(key) || typeof value !== "string") continue
+      let list: unknown
+      try { list = JSON.parse(value) } catch { continue }
+      if (!Array.isArray(list)) continue
+      (out ??= { ...holder })[key] = list
+      reads.push(`${key} (${list.length})`)
+    }
+    return out ?? holder
+  }
+  const root = decode(sent as Record<string, unknown>, [...LIST_KEYS, "retire"])
+  const working = object(sent.working) ? decode(sent.working as Record<string, unknown>, LIST_KEYS) : undefined
+  return { input: reads.length === 0 ? sent : (working === undefined ? root : { ...root, working }) as CheckpointInput, reads }
+}
+
 /** Whether working holds a field — the rules under either of their names. */
 const heldIn = (working: Record<string, unknown> | undefined, key: string): boolean => working !== undefined &&
   (key in working || (key === RULES_FIELD ? RULES_FIELD_ALIAS in working : key === RULES_FIELD_ALIAS && RULES_FIELD in working))

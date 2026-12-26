@@ -3523,7 +3523,7 @@ test("malformed edits are refused before admission, and a first seed needs the o
   for (const [input, problem] of [
     [{ keep: "obsolete API" }, /unknown keep; expect archive, working, retire/],
     // A first seed's missing objective carries its repair for the author, who reads a refusal once.
-    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation\. Nothing of this edit was kept\.$/],
+    [edit({ next: ["Partial without a base"] }), /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation; your archive and working kept for this round: send \{"working":\{"objective":"…"\}\} alone\.$/],
     [edit({ ...h.state.handoff.working, state: "not a list" }), /state must be a string list/],
     [{ ...edit(h.state.handoff.working), retire: "no" }, /retire must be an array/],
   ]) {
@@ -3578,16 +3578,19 @@ const NEEDS_CONCLUSIONS = "an authored edit needs archive conclusions: 'Title: <
 const KEPT = (fields = "working is") => new RegExp(`^Not admitted: ${NEEDS_CONCLUSIONS}; your ${fields} kept for this round: send \\{"archive":"…"\\} alone; \\{\\} asks the compactor to generate instead\\.$`)
 const STAGED_OVER = "Prepared: the compact state is staged at this step boundary."
 const VALIDATED = "Validated working-state edit staged — "
-const COMPOSED = `${STAGED_OVER} Composed with the working kept from the earlier call of this round. ${VALIDATED}`
+/** A composed result: what carried from the kept edit — a plural takes "carry" — then the digest. */
+const COMPOSED = (carried) => `${STAGED_OVER} Composed with the edit kept from the earlier call of this round: ${carried}. ${VALIDATED}`
 const CONTINUE = " Continue with your next tool call: the cut lands there and newer work stays live."
 const UNCOMMITTED = " Not yet committed; archived evidence becomes recallable after the cut."
-const GONE = (reason) => ` Nothing carries from the working kept at the refused call earlier: ${reason}; send the working again with your next edit.`
+const GONE = (reason) => ` Nothing carries from the edit kept at the refused call earlier: ${reason}; send it again with your next edit.`
+/** `{}` over a kept edit: nothing carries from the keep, and the result says so. */
+const DROPPED = " The edit kept at the refused call earlier was not used: {} asks the compactor to generate, and nothing carries from it."
 
 test("a working kept at an archive-less refusal composes into the round's next archive-only call, and the cut carries it", async () => {
   for (const [input, opening] of [
-    [{ archive: NOTE }, COMPOSED],
+    [{ archive: NOTE }, COMPOSED("the state and the lanes carry from it")],
     // A blank working is no working of the call's own.
-    [{ archive: NOTE, working: {} }, COMPOSED],
+    [{ archive: NOTE, working: {} }, COMPOSED("the state and the lanes carry from it")],
   ]) {
     const h = await asideHarness(), working = { lanes: [{ lane: "Design", status: "done", evidence: "reviews settled" }], state: ["Fact: the cut carries the kept edit."] }
     assert.match((await publishCheckpoint(h, { working })).output, KEPT(), JSON.stringify(input))
@@ -3608,7 +3611,7 @@ test("the kept working is kept again by a composed call refused for a title-only
   await publishCheckpoint(h, { working: { next: ["Verify the release"] } })
   assert.match((await publishCheckpoint(h, { archive: "Title: x" }, true, callAt(2))).output, KEPT())
   assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
-    new RegExp(`^${COMPOSED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`))
+    new RegExp(`^${COMPOSED("next carries from it")}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`))
 })
 
 test("an archive nested under working is lifted to the root before anything composes: the digest and the cut's note say the read, on a fresh call and a composed one; a root archive beside it, or a value that is no note, keeps the named refusal", async () => {
@@ -3633,7 +3636,7 @@ test("an archive nested under working is lifted to the root before anything comp
     const h = await asideHarness()
     assert.match((await publishCheckpoint(h, { working: { next: ["Verify the release"] } })).output, KEPT())
     assert.match((await publishCheckpoint(h, { working: { archive: NOTE } }, true, callAt(2))).output,
-      new RegExp(`^${COMPOSED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\. ${READ} Continue with`))
+      new RegExp(`^${COMPOSED("next carries from it")}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\. ${READ} Continue with`))
   }
   {
     // The root's own note stands and a nested key that says something is refused by name; a value that is
@@ -3654,23 +3657,27 @@ test("an archive nested under working is lifted to the root before anything comp
   }
 })
 
-test("a call that sends its own working, or {} over nothing staged, drops the kept working without a word; no later call composes it", async () => {
+test("a call's own working and the kept one compose field by field — a said field stands, an omitted one carries and is named; {} over a keep names what it set aside", async () => {
   for (const [input, answer] of [
-    [{ archive: NOTE, working: { next: ["Verify the release"] } }, `${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`],
-    [{}, "The compactor will generate the working state at the staged boundary\\."],
+    // The call's own next stands; its omitted state carries from the kept edit.
+    [{ archive: NOTE, working: { next: ["Verify the release"] } }, `${COMPOSED("the state carries from it").slice(STAGED_OVER.length + 1)}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`],
+    // A said state replaces the kept one whole: nothing carries, so nothing is said.
+    [{ archive: NOTE, working: { state: ["Fact: the call's own."] } }, `${VALIDATED}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`],
+    // `{}` composes nothing, and names the keep it set aside.
+    [{}, `The compactor will generate the working state at the staged boundary\\.${CONTINUE}${DROPPED}`],
   ]) {
     const h = await asideHarness()
     await publishCheckpoint(h, { working: { state: ["Fact: the kept edit."] } })
     const { output } = await publishCheckpoint(h, input, true, callAt(2))
     assert.match(output, new RegExp(`^${STAGED_OVER} ${answer}`), JSON.stringify(input))
     const later = await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))
-    assert.match(later.output, new RegExp(`^${STAGED_OVER} Re-staged over the earlier call of this round: this call's boundary and edit replace it\\. ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`),
-      "the kept state's next step carries into the later call, as any omission does")
-    for (const text of [output, later.output]) assert.doesNotMatch(text, /Composed with|kept from the refused call|kept from the earlier call/, JSON.stringify(input))
+    assert.match(later.output, new RegExp(`^${STAGED_OVER} (?:Re-staged over the earlier call of this round: this call's boundary(?: and edit)? replaces? it\\. )?${VALIDATED}Merged state: \\d state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`),
+      "the staged state's next step carries into the later call, as any omission does")
+    assert.doesNotMatch(later.output, /Composed with|kept from the refused call|kept from the earlier call/, `${JSON.stringify(input)}: the keep is spent by the call that reached it`)
   }
 })
 
-test("a kept retire composes the same way; a call's own retire replaces the kept one, composing only when a working was kept", async () => {
+test("a kept retire composes the same way, an `[]` carrying it too; a call's own retire replaces the kept one, composing only when a working was kept", async () => {
   const never = (rule) => ({ constraint: rule, quote: "some user words" })
   const one = never("Never standing."), two = never("Also never standing.")
   const dropNote = (rules) => ` Dropped from the edit: ${rules.map((rule) => `retirement "${rule.constraint}" \\(not a current standing rule\\)`).join("; ")}\\.`
@@ -3678,23 +3685,82 @@ test("a kept retire composes the same way; a call's own retire replaces the kept
   assert.match((await publishCheckpoint(h, { retire: [one] })).output, KEPT("retire is"))
   assert.match((await publishCheckpoint(h, { retire: [one], working: { state: ["Fact: the kept edit."] } }, true, callAt(2))).output, KEPT("working and retire are"), "the later call replaces the kept set whole")
   assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
-    new RegExp(`^${COMPOSED}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([one])}`))
+    new RegExp(`^${COMPOSED("the state and the retirements carry from it")}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([one])}`))
   const own = await asideHarness()
   await publishCheckpoint(own, { working: { state: ["Fact: the kept edit."] }, retire: [one] })
   assert.match((await publishCheckpoint(own, { archive: NOTE, retire: [two] }, true, callAt(2))).output,
-    new RegExp(`^${COMPOSED}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([two])}`), "the working kept composes; the retire is the call's own")
+    new RegExp(`^${COMPOSED("the state carries from it")}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([two])}`), "the working kept composes; the retire is the call's own")
   const silent = await asideHarness()
   await publishCheckpoint(silent, { retire: [one] })
   assert.match((await publishCheckpoint(silent, { archive: NOTE, retire: [two] }, true, callAt(2))).output,
     new RegExp(`^${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([two])}`), "nothing of the kept set survives an own retire: composed nothing, said nothing")
+  // An empty retire carries the kept set, and the result says so.
+  const empty = await asideHarness()
+  await publishCheckpoint(empty, { retire: [one] })
+  assert.match((await publishCheckpoint(empty, { archive: NOTE, retire: [] }, true, callAt(2))).output,
+    new RegExp(`^${COMPOSED("the retirements carry from it")}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${dropNote([one])}`), "the kept retirements carry under an empty retire")
 })
 
-test("a composed edit refused on its content says the kept working went with it, and nothing composes after", async () => {
+/** A first seed: no checkpoint stands, so an edit's own objective is the only source of one. */
+const firstSeed = () => { const h = harness({ idle: false, budget: false }); h.state.rows = [user("u1", "work")]; return h }
+/** The refusal a first seed without an objective meets, with the edit it keeps: `kept` names its parts. */
+const NO_OBJECTIVE = (kept) => new RegExp(`^Not admitted: Invalid checkpoint edit schema: working\\.objective is required because no prior working state can supply it: add working\\.objective to this edit and send it again — the user's goal in one sentence; or send \\{\\} for compactor generation; your ${kept} kept for this round: send \\{"working":\\{"objective":"…"\\}\\} alone\\.$`)
+const bash = () => [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }]
+
+test("a first seed refused for want of an objective keeps its whole edit — archive, state, next and lanes: the objective alone composes the retry, which names what carries, and the cut carries all of it", async () => {
+  const working = { state: ["Fact: the seed's own."], next: ["Verify the release"], lanes: [{ lane: "Design", status: "active", doneWhen: "the reviews settle" }] }
+  const h = firstSeed()
+  assert.match((await publishCheckpoint(h, { archive: NOTE, working }, true, callAt(1))).output, NO_OBJECTIVE("archive and working"))
+  const retried = await publishCheckpoint(h, { working: { objective: "Continue current work" } }, true, callAt(2))
+  assert.match(retried.output, new RegExp(`^${COMPOSED("the archive, the state, next and the lanes carry from it")}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\. Lanes: 1 \\(1 active\\)\\.`),
+    "one field sent: every other carried from the refused call, each named")
+  await compactRows(h, [...h.state.rows, running("c1")])
+  await h.controller.onCompactionFinished("s")
+  const saved = await h.store.getCheckpoint("c1")
+  assert.equal(saved.author, "main")
+  assert.equal(saved.episode.summary, NOTE, "the archive the refused call wrote is the cut's, though the retry sent none")
+  assert.deepEqual(saved.working, { objective: "Continue current work", constraints: [], state: working.state, next: working.next, references: [], lanes: working.lanes })
+  // The kept archive's age counts from the call that wrote it: the base the composed edit becomes lends it at that age.
+  const aged = firstSeed()
+  await publishCheckpoint(aged, { archive: NOTE, working }, true, callAt(1))
+  assert.match((await publishCheckpoint(aged, { working: { objective: "Continue current work" } }, true, callAt(2), bash())).output,
+    new RegExp(`^${STAGED_OVER} Composed with the edit kept from the earlier call of this round: the archive, the state, next and the lanes carry from it\\. Edit not staged: the bash beside it is not a file edit or write\\. The compactor will generate from the staged boundary\\. Your edit is kept for this round:.*compactor generating\\.`),
+    "the composed edit is kept as the round's base, the archive it carried in it")
+  assert.match((await publishCheckpoint(aged, { working: { state: ["Fact: kept through the base."] } }, true, callAt(3))).output,
+    new RegExp(`^${STAGED_OVER} Re-staged over the earlier call of this round: this call's boundary and edit replace it\\. Built over the refused edit of this round: the archive \\(written 2 steps ago\\), the objective, next and the lanes carry from it\\. ${VALIDATED}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`),
+    "the archive's age counts from the refused call that wrote it, not from the retry that carried it")
+})
+
+test("over a kept working an empty list carries the kept one — `[]` and its JSON text alike, the text said read; a kept reply language carries when absent and clears when sent blank; an archive kept alone composes", async () => {
+  for (const [state, read] of [[[], ""], ["[]", " Lists read from text: state \\(0\\)."]]) {
+    const h = await asideHarness()
+    await publishCheckpoint(h, { working: { state: ["Fact: the kept edit."] } })
+    const { output } = await publishCheckpoint(h, { archive: NOTE, working: { state } }, true, callAt(2))
+    assert.match(output, new RegExp(`^${COMPOSED("the state carries from it")}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.${read} Continue with`), JSON.stringify(state))
+    await compactRows(h, [...h.state.rows, running("c1")])
+    assert.deepEqual((await h.store.getCheckpoint("c1")).working.state, ["Fact: the kept edit."], `${JSON.stringify(state)}: the cut carries the kept state`)
+  }
+  for (const [sent, carried, stored] of [[{}, "the reply language and the state carry from it", "fr"], [{ replyLanguage: "" }, "the state carries from it", undefined]]) {
+    const h = await asideHarness()
+    await publishCheckpoint(h, { working: { replyLanguage: "fr", state: ["Fact: the kept edit."] } })
+    const { output } = await publishCheckpoint(h, { archive: NOTE, working: sent }, true, callAt(2))
+    assert.match(output, new RegExp(`^${COMPOSED(carried)}Merged state: 1 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`), JSON.stringify(sent))
+    await compactRows(h, [...h.state.rows, running("c1")])
+    assert.equal((await h.store.getCheckpoint("c1")).working.replyLanguage, stored, JSON.stringify(sent))
+  }
+  // A blank working keeps the archive alone; the retry costs the objective, and composes that archive.
+  const h = firstSeed()
+  assert.match((await publishCheckpoint(h, { archive: NOTE, working: {} }, true, callAt(1))).output, NO_OBJECTIVE("archive"))
+  assert.match((await publishCheckpoint(h, { working: { objective: "Continue current work" } }, true, callAt(2))).output,
+    new RegExp(`^${COMPOSED("the archive carries from it")}Merged state: 0 state, 0 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`))
+})
+
+test("a composed edit refused on its content says the kept edit went with it; nothing composes after", async () => {
   const h = await asideHarness()
   await publishCheckpoint(h, { working: { objective: "调查并修复对话层污染问题" } })
   const refused = await publishCheckpoint(h, { archive: NOTE }, true, callAt(2))
   assert.equal(refused.output,
-    `Not admitted: ${LANGUAGE_FAILURE} (not in English: objective). Nothing of this edit was kept: send it whole again. The working kept from the earlier call went with this edit: send it again with the archive.`)
+    `Not admitted: ${LANGUAGE_FAILURE} (not in English: objective). Nothing of this edit was kept: send it whole again. The edit kept from the earlier call went with this one: send it again, the archive and working together.`)
   assert.match((await publishCheckpoint(h, { archive: NOTE }, true, callAt(3))).output,
     new RegExp(`^${STAGED_OVER} ${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`), "the kept working went with the refused call: the next stages over nothing")
 })
@@ -3704,7 +3770,7 @@ test("a composed edit whose step cannot carry a cut is kept as the round's base,
   await publishCheckpoint(h, { working: { objective: "Composed first." } })
   const bash = [{ type: "tool", id: "sh", name: "bash", state: { status: "completed", input: { command: "ls" } } }]
   const kept = await publishCheckpoint(h, { archive: NOTE }, true, callAt(2), bash)
-  assert.match(kept.output, /^Prepared:.*Composed with the working kept from the earlier call of this round\. Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Your edit is kept for this round:.*compactor generating\./,
+  assert.match(kept.output, /^Prepared:.*Composed with the edit kept from the earlier call of this round: the objective carries from it\. Edit not staged: the bash beside it is not a file edit or write\. The compactor will generate from the staged boundary\. Your edit is kept for this round:.*compactor generating\./,
     "the composed edit is the base: the kept working went nowhere, and nothing says it went")
   const retry = await publishCheckpoint(h, { working: { state: ["Fact: kept through the base."] } }, true, callAt(3))
   assert.match(retry.output, /^Prepared:.*Built over the refused edit of this round: the archive, the objective and next carry from it\. Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Objective reworded — was: "Continue current work"\. Continue with/,
@@ -3731,6 +3797,31 @@ test("a kept working outlived by its round, or by a cut, is named where a call w
       new RegExp(`^${STAGED_OVER} (?:Re-staged over the earlier call of this round: this call's boundary and edit replace it\\. )?${VALIDATED}Merged state: 0 state, 1 next, 0 kept rules \\(none new\\), ~\\d+ tokens\\.`),
       "named once: the outlived set is dropped, and the working was never staged")
   }
+})
+
+test("a prompt mid-round keeps a size-refused base for its retry; the idle hook clears it before it reads, so a failed read leaves no base behind", async () => {
+  // A prompt only resumes a deferred compaction: the base lives on to the round's end.
+  const prompted = harness({ idle: 1, budget: false })
+  prompted.state.rows = [user("u1", "Ship Issue 2.")]
+  assert.match((await publishCheckpoint(prompted, oversized())).output, /^Not admitted: the merged state/)
+  await prompted.controller.onPrompt(prompt())
+  await setImmediate()
+  assert.equal(prompted.state.compact, 0, "the prompt resumed nothing: no cut was asked for")
+  assert.match((await publishCheckpoint(prompted, shrunk(), true, callAt(2))).output,
+    /^Prepared:.*Built over the refused edit of this round: the archive and the objective carry from it\. Validated working-state edit staged/,
+    "the prompt cleared no base: the retry still carries from the refused edit")
+  // The round's end clears the base first, whatever its read does next.
+  const idled = harness({ idle: false, budget: false })
+  idled.state.rows = [user("u1", "Ship Issue 2.")]
+  assert.match((await publishCheckpoint(idled, oversized())).output, /^Not admitted: the merged state/)
+  const read = idled.ctx.session.context
+  let reads = 0
+  idled.ctx.session.context = async () => { reads++; throw new Error("context unreadable") }
+  await idled.controller.onIdle("s")
+  assert.ok(reads > 0, "the idle hook went on to read the session")
+  idled.ctx.session.context = read
+  assert.match((await publishCheckpoint(idled, shrunk(), false, callAt(2))).output, KEPT(),
+    "the base is gone before the read: the retry stands as any first edit, kept for this round, and nothing says a base was lost")
 })
 
 test("a refusal for want of conclusions alone keeps nothing blank: the repair names the two ways on", async () => {
@@ -5172,6 +5263,26 @@ test("a working field sent at the root is read under working and a blank stray k
   assert.deepEqual([kept.next, kept.lanes], [["Run the suite"], [{ lane: "fix", status: "active" }]], "the root's next replaced the list; the blank stray cleared nothing")
 })
 
+test("a list sent as the JSON text of its list — at the root or under working — is read as the list and said in the staged result, after the keys read as their fields; a text that is no list's still refuses by name, with no note of a read", async () => {
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work")]
+  // 0.60.0: since 0.59.0, 28 refusals were list fields sent as text — the root's among them, where a host repair parses only in place.
+  const { next: _next, state: _state, ...held } = h.state.handoff.working
+  const text = '[{"lane":"fix","status":"active","progres":""}]'
+  const staged = await publishCheckpoint(h, { ...edit({ ...held, lanes: text }), state: '["Fact: read from text."]', next: '["Run the suite"]' })
+  assert.match(staged.output, /^Prepared:.*Validated working-state edit staged — Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Lanes: 1 \(1 active\)\. Keys read as their fields: state as working\.state; next as working\.next\. Lists read from text: state \(1\), next \(1\), lanes \(1\)\. Dropped from the edit: key "working\.lanes\[0\]\.progres" \(blank: says nothing, and was not read as a field\)\. Continue with your next tool call/,
+    "the root first, then working; a blank stray inside a decoded list is swept as an array's is")
+  const cut = await compactRows(h, [...h.state.rows, running("c1")])
+  assert.equal(cut.metadata.nextdcp.author, "main", "the decoded edit lands its cut")
+  const kept = (await h.store.getCheckpoint("c1")).working
+  assert.deepEqual([kept.state, kept.next, kept.lanes], [["Fact: read from text."], ["Run the suite"], [{ lane: "fix", status: "active" }]], "read as the lists they encode")
+  const other = harness({ idle: false, budget: false })
+  other.state.rows = [user("u1", "work")]
+  const refused = await publishCheckpoint(other, edit({ ...other.state.handoff.working, objective: "NEVER_LANDS", state: "just words" }), true, callAt(1))
+  assert.match(refused.output, /^Not admitted: Invalid checkpoint edit schema: state must be a string list\. Nothing of this edit was kept: send it whole again\.$/,
+    "prose is no list's text: it stays as sent, for the refusal that names the field")
+})
+
 test("a refused validation keeps nothing and says so; over a staged edit, that edit still lands its cut", async () => {
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
@@ -5561,7 +5672,7 @@ test("a spilled batch of a staged edit that gave way is named in the note, one b
 })
 
 test("a blank objective is not sent: over a prior state it carries like an omitted one, and at a first seed it is the objective refusal with its repair", async () => {
-  const repair = /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation\. Nothing of this edit was kept\.$/
+  const repair = /working\.objective is required because no prior working state can supply it: add working\.objective to this edit and send it again — the user's goal in one sentence; or send \{\} for compactor generation; your archive and working kept for this round: send \{"working":\{"objective":"…"\}\} alone\.$/
   const first = harness({ idle: false, budget: false })
   first.state.rows = [user("u1", "work")]
   for (const blank of ["", " ", "\n\t"]) {

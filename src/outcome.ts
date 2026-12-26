@@ -33,18 +33,23 @@ export const TEXT = {
   resent: " re-sent — already kept",
   restaged: " Re-staged over the earlier call of this round",
   builtOver: " Built over the refused edit of this round",
-  /** Staged: the edit was composed with the working an archive-less call of the round kept. */
-  composed: " Composed with the working kept from the earlier call of this round.",
-  /** A composed edit staged nothing and kept no base: the kept working went with it. */
-  asideSpent: " The working kept from the earlier call went with this edit: send it again with the archive.",
-  /** An edit would have composed a kept working that its round or checkpoint outlived; a reason follows. */
-  asideGone: " Nothing carries from the working kept at the refused call earlier: ",
-  asideRepair: "; send the working again with your next edit.",
+  /** Staged: the edit was composed, field by field, with the edit a refused call of the
+   *  round kept; the fields that carried follow, then the verb. */
+  composed: " Composed with the edit kept from the earlier call of this round",
+  /** A composed edit staged nothing and kept no base: the kept edit went with it. */
+  asideSpent: " The edit kept from the earlier call went with this one: send it again, the archive and working together.",
+  /** An edit would have composed with a kept edit that its round or checkpoint outlived; a reason follows. */
+  asideGone: " Nothing carries from the edit kept at the refused call earlier: ",
+  asideRepair: "; send it again with your next edit.",
+  /** `{}` over a kept edit: the compactor generates, and nothing carries from the keep. */
+  asideDropped: " The edit kept at the refused call earlier was not used: {} asks the compactor to generate, and nothing carries from it.",
   editStaged: "Validated working-state edit staged —",
   editNotStaged: "Edit not staged: ",
   next: " Continue with your next tool call:",
   /** Keys near their fields' names, read as them: each as sent, then the field. */
   readAs: " Keys read as their fields: ",
+  /** List fields sent as the JSON text of their lists, read as the lists: each with its count. */
+  listsFromText: " Lists read from text: ",
   dropped: " Dropped from the edit: ",
   archiveLong: " Archive note: ",
   /** Printed by builds before 0.43.0: a result no longer advises on size, the cut's note does. */
@@ -101,8 +106,8 @@ export type Class = "cut" | "native" | "superseded" | "open" | "size" | "refused
 export const CLASSES: readonly Class[] = ["cut", "native", "superseded", "open", "size", "refused", "pending", "failed", "unknown"]
 
 /** What a staged result reports of the state it carries or left out; a call has each at most once. */
-export type Note = "resent" | "editNotStaged" | "readAs" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver" | "composed" | "asideSpent" | "asideGone" | "kept"
-export const NOTES: readonly Note[] = ["resent", "editNotStaged", "readAs", "dropped", "overTarget", "archiveLong", "restaged", "builtOver", "composed", "asideSpent", "asideGone", "kept"]
+export type Note = "resent" | "editNotStaged" | "readAs" | "listsFromText" | "dropped" | "overTarget" | "archiveLong" | "restaged" | "builtOver" | "composed" | "asideSpent" | "asideGone" | "asideDropped" | "kept"
+export const NOTES: readonly Note[] = ["resent", "editNotStaged", "readAs", "listsFromText", "dropped", "overTarget", "archiveLong", "restaged", "builtOver", "composed", "asideSpent", "asideGone", "asideDropped", "kept"]
 
 /** What one stored result says, before the rows after it are read. */
 export type Reading = {
@@ -115,6 +120,15 @@ export type Reading = {
 
 /** Results of builds before 0.35.0 that staged a cut as this one's `Prepared:` does. */
 const STAGED: readonly string[] = [OPEN.prepared, "Requested:", "Checkpointing now", "The budget gate is already open"]
+/** How a build before 0.60.0 wrote the notes it reworded then — of the kept `working`, not the
+ *  kept edit. A session's rows span builds, and a note counts whatever build wrote it. */
+const EARLIER: Readonly<Partial<Record<Note, readonly string[]>>> = {
+  composed: [" Composed with the working kept from the earlier call of this round."],
+  asideSpent: [" The working kept from the earlier call went with this edit: send it again with the archive."],
+  asideGone: [" Nothing carries from the working kept at the refused call earlier: "],
+}
+/** Whether a stored result carries a note: by what this build writes, or an earlier one did. */
+const carriesNote = (text: string, note: Note): boolean => text.includes(TEXT[note]) || (EARLIER[note] ?? []).some((earlier) => text.includes(earlier))
 
 const flat = (text: string): string => text.replace(/\s+/g, " ").trim()
 
@@ -172,10 +186,12 @@ export const NOTE_LABELS = {
   archiveLong: "note: archive note long, twice its target",
   restaged: "note: re-staged over the earlier call of the round",
   builtOver: "note: built over the refused edit of the round",
-  composed: "note: composed with the kept working",
+  composed: "note: composed with the kept edit",
   readAs: "note: a near-miss key read as its field",
-  asideSpent: "note: composed, the kept working lost",
-  asideGone: "note: kept working gone",
+  listsFromText: "note: lists sent as text, read",
+  asideSpent: "note: composed, the kept edit lost",
+  asideGone: "note: kept edit gone",
+  asideDropped: "note: kept edit dropped, {} asked for generation",
   kept: "note: edit kept for the round, nothing staged",
 } as const satisfies Partial<Record<Note, string>>
 
@@ -239,7 +255,7 @@ function failure(status: string, errorType: string, errorMessage: string, text: 
  *  the type and message of its error when it has one. */
 export function read(result: unknown, status: unknown, errorType: unknown = null, errorMessage: unknown = null): Reading {
   const text = typeof result === "string" ? result : ""
-  const state = typeof status === "string" ? status : "", notes = NOTES.filter((note) => text.includes(TEXT[note]))
+  const state = typeof status === "string" ? status : "", notes = NOTES.filter((note) => carriesNote(text, note))
   const type = typeof errorType === "string" ? errorType : "", message = typeof errorMessage === "string" ? errorMessage : ""
   const failed = failure(state, type, message, text)
   if (failed !== undefined) return { class: "failed", notes, why: [failed] }
@@ -253,11 +269,14 @@ export function read(result: unknown, status: unknown, errorType: unknown = null
     return { class: "staged", notes, why: [...new Set(why)] }
   }
   // What a refusal ends with says what was kept or still stands, never why: left unread.
-  // The gone notice carries its reason between its two fixed parts: both go with it.
+  // The gone notice carries its reason up to its closing sentence, whichever repair a build
+  // wrote there: both go with it.
   const rest = (opening: string) => {
-    const said = text.slice(opening.length), gone = said.indexOf(TEXT.asideGone)
-    const body = gone === -1 ? said : said.slice(0, gone) + said.slice(said.indexOf(TEXT.asideRepair, gone) + TEXT.asideRepair.length)
-    return [TEXT.keptNothing, TEXT.untouched, TEXT.editRefusedOver, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent].reduce((left, tail) => left.replace(tail, ""), body)
+    const said = text.slice(opening.length)
+    const gone = [TEXT.asideGone, ...(EARLIER.asideGone ?? [])].map((notice) => said.indexOf(notice)).filter((at) => at !== -1)
+    const at = gone.length ? Math.min(...gone) : -1
+    const body = at === -1 ? said : said.slice(0, at) + said.slice(said.indexOf(".", at) + 1)
+    return [TEXT.keptNothing, TEXT.untouched, TEXT.editRefusedOver, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent, TEXT.asideDropped, ...(EARLIER.asideSpent ?? [])].reduce((left, tail) => left.replace(tail, ""), body)
   }
   if (text.startsWith(OPEN.refused)) {
     return rest(OPEN.refused).includes(TEXT.size) ? { class: "size", notes, why: [] }

@@ -33,10 +33,14 @@ checkpoint_now({
   With no prior state, supply `objective`; the other fields then start empty. A
   blank objective counts as an omitted one — carried from the prior state — and at
   a first state its refusal ends `: add working.objective to this edit and send it
-  again — the user's goal in one sentence; or send {} for compactor generation.
-  Nothing of this edit was kept.` (Since 0.59.0 that refusal alone lacks the
-  `send it whole again` tail: its repair is the re-send itself, and the tail sent
-  the same edit back.)
+  again — the user's goal in one sentence; or send {} for compactor generation;
+  your archive and working kept for this round: send {"working":{"objective":"…"}}
+  alone.` (Since 0.60.0 that refusal keeps the edit it refused for its round, as
+  the missing-note refusal below does, so the retry costs the objective alone and
+  an archive written before it survives — through 0.59.0 it kept nothing, and both
+  retries seen on 0.59.0 dropped the archive. The clause names what it kept;
+  an edit that held no archive, a blank working and no retire keeps nothing, and
+  its refusal ends `Nothing of this edit was kept.`)
 - **A key near its field's name is read as that field, and the read is reported**
   (since 0.52.0): itself past case and blank space (`Objective`, ` Replylanguage `),
   or the one key within two edits of a field the handoff does not also send — `stte`
@@ -52,6 +56,16 @@ checkpoint_now({
   the fields beside `archive` — and the result says `Keys read as their fields:
   next as working.next`. A field that `working` holds as well stays where it is,
   for the refusal that names both places (below).
+- **A list field sent as the JSON text of its list is read as the list, and the
+  read is reported** (since 0.60.0): `state: "[\"fact one\", \"fact two\"]"` —
+  twice-encoded by the client or the model, as 28 calls in four sessions on
+  0.59.0 were — is the two-item list `state`, and the result says `Lists read
+  from text: state (2)`. The same read holds for every list field — `next`,
+  `lanes`, `references`, the rules under either name — at the root or under
+  `working`, and for `retire` at the root. The text must parse as a JSON list
+  whole; anything else, a blank string included, stays as sent for the refusal
+  that names the field, and the items are judged as the same list sent as an
+  array would be.
 - **An unknown key that says nothing is dropped, and named** (since 0.59.0):
   `null`, blank or `[]`, at the root, under `working` or in any entry — `Dropped
   from the edit: key "working.lannes" (blank: says nothing, and was not read as a
@@ -74,8 +88,9 @@ checkpoint_now({
   `Nothing of this edit was kept: send it whole again.`, or over a base the round keeps
   `Nothing of this edit was kept; the earlier edit still carries — send the checkpoint
   again, in part or whole.` A refusal for size, or a step that cannot carry the cut,
-  keeps the edit as the round's base, and one for a missing archive keeps the `working` and
-  `retire` it sent, for the round (below). Before 0.47.0 the tool's schema was closed at its two
+  keeps the edit as the round's base, and one for a missing archive, or a first
+  state's for want of an objective, keeps the edit it sent for the round (above,
+  and below). Before 0.47.0 the tool's schema was closed at its two
   objects and the host deleted a key they did not list without a word: a misspelled
   `state` or a field sent at the root vanished before anything could name it.
 - Keep only information whose loss would change the next decision, risk an incorrect
@@ -246,16 +261,20 @@ checkpoint_now({
   nothing is staged (`{}` needs none — the compactor writes the note) — but what
   it sent is kept for the round: `Not admitted: an authored edit needs archive
   conclusions: …; your working is kept for this round: send {"archive":"…"} alone;
-  {} asks the compactor to generate instead.` The next edit of that round that
-  sends no working of its own is composed with it and validated there (`Composed
-  with the working kept from the earlier call of this round.`); a `retire` it
-  sends replaces the kept one. The kept working is spent by the first edit that
-  composes it, whatever its outcome — refused on its content, the result says
-  `The working kept from the earlier call went with this edit: send it again with
-  the archive.` Outlived — its round ended, a cut landed — and an edit would have
-  composed it, that edit is told (`Nothing carries from the working kept at the
-  refused call earlier: its round ended; send the working again with your next
-  edit.`). A lost state update is never silent. An untitled
+  {} asks the compactor to generate instead.` The next edit of that round is
+  composed with it, field by field, and validated there: a field the next edit
+  leaves blank — absent, `null`, empty — carries its kept twin, one it sends
+  replaces it whole, and its result names what carried (`Composed with the edit
+  kept from the earlier call of this round: the archive, the state and next carry
+  from it.`). The kept edit is spent by the first edit that composes it,
+  whatever its outcome — refused on its content, the result says `The edit kept
+  from the earlier call went with this one: send it again, the archive and
+  working together.` Outlived — its round ended, a cut landed — and an edit
+  would have composed it, that edit is told (`Nothing carries from the edit kept
+  at the refused call earlier: its round ended; send it again with your next
+  edit.`), and `{}` sets it aside and says so (`The edit kept at the refused call
+  earlier was not used: {} asks the compactor to generate, and nothing carries
+  from it.`). A lost state update is never silent. An untitled
   note takes its opening line as its title. Write the note and every working field
   in English, whatever the user's language — quotes verbatim, a term that is not
   English in backticks; text carried unchanged from the prior state is never
@@ -310,8 +329,10 @@ checkpoint_now({
   the archive and the state carry from it.`, the archive's age in steps once two or
   more separate the calls (`the archive (written 2 steps ago)`), or `nothing of it
   carries` when the retry re-sent all —, compares its digest against the committed
-  state and reports what the refused edit dropped. `{}`, a prompt, the round's
-  end or a landed cut ends the base. A refused **re-stage** over a staged edit
+  state and reports what the refused edit dropped. `{}`, the round's end or a
+  landed cut ends the base; a prompt does not (since 0.60.0) — it only resumes a
+  deferred compaction, so a message queued while the round still runs leaves the
+  base for its retry. A refused **re-stage** over a staged edit
   keeps the earlier staging instead: its cut lands at the next step and the
   refusal says so, since a re-stage cannot be retried. Over a **bare boundary**
   the base is kept and the retry is offered as the next step's only call: a
@@ -464,8 +485,7 @@ way, with nothing staged or over a bare boundary — a step calling
 `checkpoint_now` alone lands no bare boundary's cut, so the retry reaches the
 base as the next step's only call, in part or whole — until a later call stages
 an edit over it; one that stages none keeps it, a second regenerate refreshing
-it with the composed edit, and `{}`, a prompt, the round's end or a landed cut
-ends it.
+it with the composed edit, and `{}`, the round's end or a landed cut ends it.
 Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
