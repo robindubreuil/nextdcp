@@ -255,8 +255,11 @@ checkpoint_now({
   breaks and reported (`Keys read as their fields: \n in the archive as line
   breaks`, since 0.59.0); a note with a line break of its own stays as written.
   The target is not a limit: a note of 300 words or more is told its count in the
-  tool's result (`Archive note: 412 words, at least twice the 150-word target …`),
-  where you can cut it and re-send in the same step, and nothing is refused. Your reasoning
+  tool's result (`Archive note: 412 words, at least twice the 150-word target —
+  kept as sent, and the next context shows it whole.`) and staged as it stands;
+  since 0.63.0 the line asks for nothing (until 0.62.0 it asked for a shorter
+  re-send in the same step, which spent a step to save cached reader tokens —
+  DESIGN.md). Your reasoning
   is not replayed after the cut, and only its settled tails are searchable —
   labeled, unverified, ranked below evidence — so this is where your conclusions
   live: an edit without a note, or with a title alone, is **not admitted** and

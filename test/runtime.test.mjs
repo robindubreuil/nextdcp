@@ -3877,10 +3877,11 @@ test("direct edits preserve standing constraints and retire only quotes from the
   assert.equal(h.state.prompts.length, 1)
 })
 
-test("an authored note at twice the 150-word target is told its word count; nothing is refused", async () => {
-  // The target is said as one; from twice on, the count is a fact in the result, where
-  // the author can cut the note and re-stage in the same step. The count is of the
-  // body past the Title line — the text the next context shows.
+test("an authored note at twice the 150-word target is told its word count and staged as sent; nothing is refused or asked", async () => {
+  // The target is said as one; from twice on, the count is a fact in the result and
+  // the line asks for nothing: a re-stage spent a step to save cached reader tokens
+  // (55% of the calls re-staged, DESIGN.md). The count is of the body past the Title
+  // line — the text the next context shows.
   const h = harness({ idle: false, budget: false })
   h.state.rows = [user("u1", "work")]
   const title = "Title: A title of seven words here now"
@@ -3888,7 +3889,8 @@ test("an authored note at twice the 150-word target is told its word count; noth
   assert.doesNotMatch((await publishCheckpoint(h, lean)).output, /Archive note:/, "one word under the line carries no count")
   const wide = { archive: `${title}\n${"word ".repeat(300).trim()}`, working: {} }
   const { output } = await publishCheckpoint(h, wide, true, { ...toolContext, messageID: "second", id: "second-cut" })
-  assert.match(output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Archive note: 300 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step\. Continue with your next tool call/)
+  assert.match(output, /^Prepared: the compact state is staged at this step boundary\. Re-staged over the earlier call of this round: this call's boundary and edit replace it\. Validated working-state edit staged — Merged state: 0 state, 0 next, 0 kept rules \(none new\), ~\d+ tokens\. Archive note: 300 words, at least twice the 150-word target — kept as sent, and the next context shows it whole\. Continue with your next tool call/)
+  assert.doesNotMatch(output, /re-send|cut it/, "the line is a fact: nothing names a re-send")
   const cut = await compactRows(h, [...h.state.rows, running("c1")])
   assert.equal((await h.store.getCheckpoint("c1")).episode.summary, wide.archive, "the note is kept whole — a count, never a cut")
   assert.equal(cut.metadata.nextdcp.author, "main")

@@ -851,18 +851,36 @@ much it matters: one gained `not` is material, and the script names it. A
 fragment an objective quotes twice leaves it to the new wording to say which one
 moved; the exact old text stays in the record (`ocq show`).
 
-**150 words is a target, said as one, and counted where it can be cut.** The
-note the next context shows is measured — its body past the Title line, the
-archive a main-authored edit sent or the compactor's: on the chains behind this
-design the median main-authored note was 150 words, a tenth past 245, three in
-a hundred past 300. A main-authored staged edit whose note is 300 words or
-more — twice the target, the ninety-seventh percentile — is told its count in
-the tool's result (`Archive note: 412 words, at least twice the 150-word target …`),
-where it can be cut and re-staged in the same step. Nothing is refused and
-nothing is trimmed: a refusal would cost the staged state or a regeneration to
-save reader tokens, and a count at 150 would fire on half of all notes and
-carry the archive again on each re-stage. The compactor's handoff is not
+**150 words is a target, said as one; past twice it is counted, and kept as
+sent.** The note the next context shows is measured — its body past the Title
+line, the archive a main-authored edit sent or the compactor's: on the chains
+behind this design the median main-authored note was 150 words, a tenth past
+245, three in a hundred past 300. A main-authored staged edit whose note is 300
+words or more — twice the target, the ninety-seventh percentile — is told its
+count in the tool's result (`Archive note: 412 words, at least twice the
+150-word target — kept as sent, and the next context shows it whole.`), and the
+line asks for nothing. Nothing is refused and nothing is trimmed: a refusal
+would cost the staged state or a regeneration to save reader tokens, and a
+count at 150 would fire on half of all notes. The compactor's handoff is not
 reported: no one can act on it.
+
+Until 0.62.0 the line asked for the note to be cut and re-staged in the same
+step, and the ask was a measured loss. In the traffic since 0.59.0 it stood on
+47 of 612 staged calls and 26 of them were re-staged — 55%, against 0.6% of
+the calls that carried no note: none refused, none chained to a third call,
+the working state unchanged in 20, the note 378 words before and 145 after. A
+re-stage is a step — about 3.4K uncached input, 36K cache read, and the edit's
+846 tokens of the model's own output — spent on a note the round then reads
+cached: 233 words is some 300 tokens a step, 5K over a median round of 18
+steps and 17K over the longest of 57 — under 2K input-equivalents, at list
+prices, where the step costs about 12K. A re-stage would break even only for a
+note past 1,600 words in that longest round — at the state's ceiling, where
+the size refusal asks already — and only if the cut lost nothing, which
+nothing measured. The line names no act, either to ask or to forbid: naming a
+re-send has been over-read wherever copy did it, and the author's next tool
+call is the cut, so it has no later note of its own to write. What a note
+holds is the field's description's to say, and it does — target 150 words of
+conclusions, not a copy of the working state.
 
 Each checkpoint record carries the user sources of its span (`users`), written
 when a handoff is saved and when a native cut is adopted, and memory resolution

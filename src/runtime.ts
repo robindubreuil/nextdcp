@@ -66,8 +66,9 @@ type Memory = ReturnType<typeof resolveMemory>
  *  once, in the tool result, where the author can gather them. */
 const RULE_TARGET = 200
 /** A main-authored note at twice its 150-word target (p97 of measured notes) is
- *  told its word count, once, where the author can cut it and re-stage in the
- *  same step. Nothing is refused: the note shows whole either way. */
+ *  told its word count, once — a fact: kept as sent, shown whole. Until 0.62.0
+ *  the line asked for a cut and re-stage in the same step; 55% complied, at a
+ *  step each to save cached reader tokens (DESIGN.md, 150 words is a target). */
 const NOTE_LONG = 300
 const DETAIL = "move reference detail (tables, payloads, geometry) into a file and keep its path"
 /** The distance to the ceiling, named once a size is past three quarters of
@@ -2137,7 +2138,7 @@ export function createController(context: Plugin.Context) {
       if (decoded.reads.length) notes += `${TEXT.listsFromText}${decoded.reads.join(", ")}.`
       if (handoff.refused.length) notes += `${TEXT.dropped}${refusedNote(handoff.refused)}.`
       const length = noteWords(handoff.archive)
-      if (length >= NOTE_LONG) notes += `${TEXT.archiveLong}${length} words, at least twice the ${NOTE_LONG / 2}-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.`
+      if (length >= NOTE_LONG) notes += `${TEXT.archiveLong}${length} words, at least twice the ${NOTE_LONG / 2}-word target — kept as sent, and the next context shows it whole.`
       const observed = entry.evidence
       if (typeof record === "string") regenerate = record
       else {

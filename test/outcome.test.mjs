@@ -68,7 +68,7 @@ test("read: the notes a staged result carries, and what they blame", () => {
     ["note: re-staged over the earlier call of the round"])
   assert.deepEqual(reasons(read(`${STAGED} Built over the refused edit of this round: the archive and the objective carry from it. Validated working-state edit staged — Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens.${NEXT}`, "completed")),
     ["note: built over the refused edit of the round"])
-  const archive = staged(" Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Archive note: 410 words, at least twice the 150-word target — the next context shows it whole; cut it to what the next decision needs and re-send in this step.")
+  const archive = staged(" Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens. Archive note: 410 words, at least twice the 150-word target — kept as sent, and the next context shows it whole.")
   assert.deepEqual(archive, { class: "staged", notes: ["archiveLong"], why: [] })
   assert.deepEqual(reasons(archive), ["note: archive note long, twice its target"])
 
