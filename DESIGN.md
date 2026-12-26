@@ -1416,8 +1416,10 @@ The method is one session instruction entry, key `nextdcp.method`, written
 through `ctx.session.instructions.entry` (`put`, `remove`, `list`). The host
 renders it as a stable `<context key="nextdcp.method">` block in the session
 instructions: part of the cached prefix, re-read from the database at every
-step, carried across compaction, inherited by a fork, and removed without a
-trace. It costs nothing per request beyond its tokens in the prefix.
+step, carried across compaction, inherited by a fork, and removed by a flag the
+host keeps on the entry's row — rendered once as "no longer applies" and
+restored, as a change, by the next put. It costs nothing per request beyond
+its tokens in the prefix.
 
 The entry is the state. nextdcp keeps no separate armed flag: a session has
 the method when the entry is present and not removed, whichever process,
