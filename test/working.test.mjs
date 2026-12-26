@@ -3,6 +3,7 @@ import test from "node:test"
 import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, heaviestLine, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, readAsNote, refusedNote, renderWorking, rewordOf, RESEND, retryClause, RULE_LEVERS, rulesOver, sameLane, sectionAdvice, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
+import { runsOf } from "../src/words.ts"
 import { questionRow } from "./support/question.ts"
 
 const constraint = "Do not disturb the active plugin."
@@ -518,6 +519,18 @@ test("a reworded objective's change is an edit script of the words' runs, and th
   assert.equal(rewordOf('Fix the build, then tell the user', 'Fix the build, then tell the user "it works", then run the check twice more'), 'was: "Fix the build, then tell the user"')
   assert.equal(rewordOf("Ship it", "ship  it."), 'was: "Ship it"')
   assert.equal(rewordOf("", "Ship it"), 'was: ""')
+})
+
+test("runsOf names where two lists differ, left to right over their longest common subsequence: equal lists give none, a replacement is one run, and a run at either end is closed there", () => {
+  assert.deepEqual(runsOf(["a", "b"], ["a", "b"]), [], "equal lists give no run")
+  assert.deepEqual(runsOf([], ["a"]), [{ lost: [0, 0], gained: [0, 1] }])
+  assert.deepEqual(runsOf(["a"], []), [{ lost: [0, 1], gained: [0, 0] }])
+  assert.deepEqual(runsOf(["a", "b", "c"], ["a", "b"]), [{ lost: [2, 3], gained: [2, 2] }])
+  assert.deepEqual(runsOf(["a", "b"], ["a", "b", "c"]), [{ lost: [2, 2], gained: [2, 3] }])
+  assert.deepEqual(runsOf(["a", "b", "c", "d"], ["a", "x", "y", "d"]), [{ lost: [1, 3], gained: [1, 3] }])
+  assert.deepEqual(runsOf(["a", "b", "a"], ["a", "a"]), [{ lost: [1, 2], gained: [1, 1] }])
+  assert.deepEqual(runsOf([1, 2], [11, 20]), [{ lost: [0, 2], gained: [0, 2] }])
+  assert.deepEqual(runsOf([1, 2], [11, 20], (x, y) => x % 2 === y % 2), [], "what counts as equal is the caller's")
 })
 
 test("a re-sent standing rule is that rule — exact, cut-down, case-folded or merged — and containment is word-aligned", () => {
