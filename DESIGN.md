@@ -478,8 +478,22 @@ in the user's own terms. The objective is the main model's: a generated handoff
 never rewrites a standing (non-blank) one, and a differing proposal rides the
 handoff into the cut's note (`Objective kept; the compactor proposed: "…" —
 stage an edit if the user changed the goal.`) — disclosed, never written. A
-main-authored edit replaces it. Like the rules, the lanes are not the
-compactor's to lose: it only moves them between statuses (section 4) — an open
+main-authored edit replaces it. Either author sends it only to change it: an
+edit that leaves it out carries the standing one, as it does `replyLanguage`,
+and since 0.62.0 the digest and the schema say so where the copy starts —
+`Objective (omit to carry): …` as the state's first line, and a description
+that reads *sent only when the user changes it or it proves wrong; omitted, the
+prior one carries*. 0.59–0.61 sent it back in 539 of the 564 authored edits made
+over a prior state, 412 of them — 73% — word for word, about 220 characters of
+output each. The reading is a hypothesis 0.62.0 tests, not a finding:
+*required without prior state* and *kept verbatim* read as the writer's to do,
+and the rendered block as a form to resubmit. The measure is the share of edits
+over a prior state that send an unchanged objective, read again on 0.62.0's
+traffic; should it hold, the next lever is the edit's own result, where the copy
+is made — a fact, never a reproach, as the rules' digest line is.
+
+Like the rules, the lanes are not the compactor's to lose: it only moves them
+between statuses (section 4) — an open
 lane it leaves out is kept — so a rewrite under its budget cannot lose the plan
 by omission.
 
@@ -783,10 +797,12 @@ never truncated.
 
 **What an edit did to the objective and the lanes is said once**, where it can be
 fixed and where it is read: in a main edit's result and in the cut's note, on
-both paths. `Objective reworded — was: "…"` when the wording differs past the
+both paths. `Objective reworded — …` when the wording differs past the
 normalisation, with `Its N open lanes were kept` when any did — neutral, since a
 first objective may be sharpened and a goal may change; the archive says why.
-`Open lanes that left the plan: a; b` — open before, absent after. Only a
+After the dash comes the change itself in one of two forms, and the change
+chooses — `was: "…"` or an edit script (**A near reword is an edit script**,
+below). `Open lanes that left the plan: a; b` — open before, absent after. Only a
 main-authored edit can make that happen, so it is the author's own act: a check
 at write time and a record for the next context. No repair is spent on either: a
 lost user rule is proven by the user's words, a lane is the model's own plan;
@@ -806,6 +822,32 @@ cut that stays true, so a boundary a compactor wrote is disclosed to the next
 context. It is never a standing line in the rendered state: that block is a
 snapshot at the last cut, an order in it goes stale as soon as work moves, and
 only another cut could clear it.
+
+**A near reword is an edit script; a far one is the old wording.** Whoever reads
+`Objective reworded` already holds the new wording — the author sent it a moment
+ago, and after the cut it is the state's first line — so a near paraphrase
+printed whole, `was: "…"`, has them compare two sentences to find the word that
+moved. 0.59–0.61 wrote the note 83 times, 23.5K chars in the call results and
+again in the cut's notes; most were near paraphrases, many a progress
+annotation. So the change is printed as what it is. Both wordings are
+flattened — case kept — and cut into words (letters, digits and `_`), compared
+by their lowercase keys, left to right over their longest common subsequence;
+each run where they differ is quoted as it is written, from its first word to
+its last: `"old" → "new"` for words replaced, `lost "…"` for words gone,
+`gained "…"` for words added, the hunks joined by `; ` under the lead-in
+`edits:`, which keeps a sentence-shaped hunk from reading as the whole old
+objective. Case, spacing and marks — a closing one cut, the rest never
+compared — are below the comparison, so a change in them alone has no run. The
+script is printed when it is shorter than
+`was: "…"` as printed — the hunks against the old wording with its `was: ` and
+quotes, a tie to the old wording — and not when a hunk holds a straight quote,
+which would end its quotation early. Otherwise — a restructuring, a short
+objective, a mark alone — the old wording is printed whole. On the 82 pairs with
+both wordings recorded, the rule keeps 67 as scripts and brings what follows
+the dash from 23.5K to 9.4K chars. The form says how much text changed, not how
+much it matters: one gained `not` is material, and the script names it. A
+fragment an objective quotes twice leaves it to the new wording to say which one
+moved; the exact old text stays in the record (`ocq show`).
 
 **150 words is a target, said as one, and counted where it can be cut.** The
 note the next context shows is measured — its body past the Title line, the

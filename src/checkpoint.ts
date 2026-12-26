@@ -310,7 +310,9 @@ export const CHECKPOINT_INPUT = {
   type: "object", properties: {
     archive: { ...text, description: "Required unless an edit of this round since the last cut carries one: 'Title: <name>' first line, then target 150 words of conclusions in English: what you concluded and why, ruled out, still unsure — written before working, not a copy of it." },
     working: { type: "object", properties: {
-      objective: { ...text, description: "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state." },
+      // 0.62.0: said as send-only-to-change — *kept verbatim* and *required without prior state* read as the
+      // writer's to do, and the objective was echoed back word for word in 412 of 564 edits over a prior state.
+      objective: { ...text, description: "The user's goal in one sentence, in English, sent only when the user changes it or it proves wrong; omitted, the prior one carries. Required without prior state." },
       replyLanguage: { ...text, description: "The user's language when it is not English: reply and query recall in it. Blank or \"english\" clears." },
       lanes: { type: "array", description: "Work streams toward the objective — design, implementation, review; resent whole, steps go in next, a single-lane task needs none, recently done lanes stay as the record. Items {lane, status: pending|active|done, doneWhen, evidence}.",
         // Only the name is asked of the host: a status left out, or one no table knows, is refused by name at the parse, so a misspelled key reaches that read.

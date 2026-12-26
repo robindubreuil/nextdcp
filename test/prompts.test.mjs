@@ -81,8 +81,11 @@ test("always-present tool instructions stay small without hiding recall addressi
   // decides — 22 more, 1,437 measured; the cap moves to 1,440.
   // 0.59.0: references lose maxItems and say at most three are kept; the host asks a lane only
   // for its name — a status left out is refused by name at the parse; 1,438 measured, the cap itself.
+  // 0.62.0: the objective is sent only to change it — omitted, the prior one carries — said in its
+  // description where *kept verbatim* and *required without prior state* stood; 3 more, 1,441 measured;
+  // the cap moves to 1,445.
   const total = tokens(RECALL_DESCRIPTION) + tokens(CHECKPOINT_NOW_DESCRIPTION) + tokens(JSON.stringify(CHECKPOINT_INPUT)) + tokens(JSON.stringify(RECALL_INPUT))
-  assert.ok(total <= 1440, `always-on instructions: ${total} tokens`)
+  assert.ok(total <= 1445, `always-on instructions: ${total} tokens`)
   for (const cue of ["E57", "call_", "msg_", "P12", "catalog", "conversation", "tools", "thinking", "full", "30000", "page map", "page 2-6"])
     assert.ok(RECALL_DESCRIPTION.includes(cue), `missing recall cue: ${cue}`)
   assert.match(RECALL_DESCRIPTION, /id: E57.*catalog browse/s)
@@ -102,7 +105,7 @@ test("always-present tool instructions stay small without hiding recall addressi
   assert.match(CHECKPOINT_INPUT.properties.working.properties.next.description, /waiting on a subagent or background job names its id and what its result decides\.$/)
   assert.doesNotMatch(CHECKPOINT_INPUT.properties.working.properties.next.description, /<subagents>/)
   assert.match(CHECKPOINT_INPUT.properties.working.properties.state.description, /UNVERIFIED.*keep its path/)
-  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, in English, kept verbatim across cuts unless the user changes it or it proves wrong; required without prior state.")
+  assert.equal(CHECKPOINT_INPUT.properties.working.properties.objective.description, "The user's goal in one sentence, in English, sent only when the user changes it or it proves wrong; omitted, the prior one carries. Required without prior state.")
   // 0.34.4: the user's language, when not English, is one field — the main model's like the objective.
   const replyLanguage = CHECKPOINT_INPUT.properties.working.properties.replyLanguage
   assert.equal(replyLanguage.type, "string")

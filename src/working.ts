@@ -2,7 +2,7 @@ import { tokens } from "./tokens.ts"
 import { object } from "./guards.ts"
 import { droppedEntry, QUEUED, WHY, type DroppedKind } from "./outcome.ts"
 import { echoesRule, matchSource, userSources, type SourceRow, type UserSource } from "./user-sources.ts"
-import { dice, digit, minus, sig, stem } from "./words.ts"
+import { dice, digit, minus, runsOf, sig, stem } from "./words.ts"
 
 export const DEFAULT_MEMORY_BUDGET = 2_000
 export class HandoffError extends Error {}
@@ -428,7 +428,37 @@ const settleLanes = (sent: readonly unknown[] | undefined, prior: readonly Lane[
 
 /** The objective's wording, past what no rewording is: case, spacing and a
  *  closing mark. */
-export const wording = (value: string) => value.trim().replace(/\s+/g, " ").replace(/[.!。！？?]+$/u, "").toLowerCase()
+const flat = (value: string) => value.trim().replace(/\s+/g, " ").replace(/[.!。！？?]+$/u, "")
+export const wording = (value: string) => flat(value).toLowerCase()
+
+/** A word of a flat wording, compared as it is written: a comma or a closing mark that came to
+ *  sit on it is no rewording of it. */
+const WORD = /[\p{L}\p{N}][\p{L}\p{N}\p{M}_]*/gu
+const wordsOf = (text: string) => [...text.matchAll(WORD)].map((match) => {
+  const start = match.index ?? 0
+  return { key: match[0].toLowerCase(), start, end: start + match[0].length }
+})
+/** A reworded objective's change, for whoever reads `Objective reworded` with the new wording at
+ *  hand — the author just sent it, the next context reads it as the state's first line (DESIGN.md,
+ *  "A near reword is an edit script"). Near: the words' runs, left to right, each quoted from its
+ *  first word to its last as it lies — `edits: "old" → "new"; lost "…"; gained "…"`. Far — a
+ *  script that would print longer than the old wording whole: `was: "…"`. A wording that differs
+ *  in a mark alone has no run, and then too the old wording is printed. */
+export function rewordOf(before: string, after: string): string {
+  const was = `was: "${before}"`
+  const one = flat(before), other = flat(after), a = wordsOf(one), b = wordsOf(other)
+  const quote = (text: string, words: typeof a, [from, to]: readonly [number, number]) => to > from ? text.slice(words[from].start, words[to - 1].end) : ""
+  const runs = runsOf(a, b, (x, y) => x.key === y.key)
+  let plain = true
+  const script = runs.map(({ lost, gained }) => {
+    const out = quote(one, a, lost), into = quote(other, b, gained)
+    // A straight quote inside a hunk would end its quotation early and let a fragment read as the whole wording.
+    if (out.includes('"') || into.includes('"')) plain = false
+    return out && into ? `"${out}" → "${into}"` : out ? `lost "${out}"` : `gained "${into}"`
+  }).join("; ")
+  const edits = `edits: ${script}`
+  return plain && runs.length && edits.length < was.length ? edits : was
+}
 
 /** What a handoff did to the objective and the lanes — said once, in a main
  *  author's result and in the cut's note, as what was dropped is: the
@@ -440,7 +470,7 @@ export function laneFindings(before: WorkingMemory | undefined, after: WorkingMe
   const was = lanesOf(before), now = lanesOf(after), findings: string[] = []
   if (before && wording(before.objective) !== wording(after.objective)) {
     const open = now.filter((lane) => lane.status !== "done").length
-    findings.push(`Objective reworded — was: "${before.objective}".` + (open ? ` Its ${open} open lane${open === 1 ? " was" : "s were"} kept.` : ""))
+    findings.push(`Objective reworded — ${rewordOf(before.objective, after.objective)}.` + (open ? ` Its ${open} open lane${open === 1 ? " was" : "s were"} kept.` : ""))
   }
   const left = was.filter((lane) => lane.status !== "done" && !now.some((one) => sameLane(lane.lane, one.lane)))
   if (left.length) findings.push(`Open lanes that left the plan: ${left.map((lane) => lane.lane).join("; ")}.`)
@@ -532,7 +562,9 @@ const settleSpilled = (sent: Spilled | undefined, prior: Spilled | undefined, re
 }
 export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
   // Objective first, the lanes second: the broader objective and the current lane are the first lines read.
-  return `## Current working state\nObjective: ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") +
+  // Its line says omit-to-carry where the copying starts: the state is read as a form to resubmit
+  // (DESIGN.md, "Either author sends it only to change it").
+  return `## Current working state\nObjective (omit to carry): ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") +
     LISTS.map(({ heading, items }) => block(heading, items(working))).join("") + spillBlock(working.spilled) +
     (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
     `\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).` +

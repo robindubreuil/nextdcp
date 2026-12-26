@@ -96,8 +96,10 @@ checkpoint_now({
 - Keep only information whose loss would change the next decision, risk an incorrect
   action, or cause substantial rediscovery. Drop completed bookkeeping and cheaply
   recoverable detail; do not copy instructions already supplied by OpenCode/`AGENTS.md`.
-  `objective` is one sentence, in English, kept verbatim across cuts unless the user
-  changes it or it proves wrong. `replyLanguage` is the user's language when it is
+  `objective` is one sentence, in English. Send it only to change it — when the
+  user changes it or it proves wrong; an edit that leaves it out carries the
+  standing one, as the digest's first line says, `Objective (omit to carry): …`.
+  `replyLanguage` is the user's language when it is
   not English — the reply and `recall` queries are written in it, the state never
   is — and the main model decides it as it decides the objective: carried when
   omitted, filled only when unset, replaced by an edit, cleared by a blank or
@@ -356,7 +358,10 @@ checkpoint_now({
   user's newer words. What it did to the objective and the lanes is
   said once: `Objective reworded — was: "…". Its 2 open lanes were kept.`,
   `Open lanes that left the plan: …` (only a main-authored edit can make that
-  happen) and `Marked done without evidence: …`. The state no next step continues
+  happen) and `Marked done without evidence: …`. A near reword prints the words
+  that moved in place of `was: "…"` when that is the shorter form — `Objective
+  reworded — edits: "old" → "new"; lost "…"; gained "…"` — since the reader
+  holds the new wording already. The state no next step continues
   from is named the same way — `State at the cut: no lane is active while 2 lanes
   remain open.` or `State at the cut: an active lane lists no next step.` — where a
   re-stage fixes it, never as a refusal: a lane that waits on the user has no step
@@ -428,7 +433,8 @@ ride whole: gather near-duplicates with replaces; retire only what the user
 withdrew, quoting their words.`), and the user is warned by a notice row, since
 only their words retire a rule — entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did
-to the objective and the lanes (`Objective reworded — was: "…"`, open lanes that
+to the objective and the lanes (`Objective reworded — was: "…"`, or `Objective
+reworded — edits: "old" → "new"` for a near reword, open lanes that
 left the plan, a lane marked done without evidence) and the lane boundary it left
 (`State at the cut: …`, as above — a fact about the cut that stays true), what
 was joined instead of admitted (`Re-sent as standing: …`, `Lanes

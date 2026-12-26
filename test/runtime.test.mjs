@@ -1506,7 +1506,7 @@ test("a CJK-writing user's task continues in English through generated and main-
     objective: "Investigate and fix the polluted conversation layer", replyLanguage: "简体中文", constraints: [], state: ["The defect is reproduced"], next: ["Continue testing"], references: [],
   }, retiredConstraints: [] }
   const first = await compactRows(h, [user("u1", "请调查并修复对话层污染问题。"), running("c1")])
-  assert.match(first.summary, /\nObjective: Investigate and fix the polluted conversation layer\nReply language: 简体中文 — reply and query recall in it\n/)
+  assert.match(first.summary, /\nObjective \(omit to carry\): Investigate and fix the polluted conversation layer\nReply language: 简体中文 — reply and query recall in it\n/)
   assert.equal((await h.store.getCheckpoint("c1")).working.replyLanguage, "简体中文", "a generated handoff fills the reply language from unset")
   h.state.handoff = { archive: "Title: Verify the fix\nContinued verifying.", working: {}, retiredConstraints: [] }
   const second = await compactRows(h, [completed("c1", first), assistant("a2", "继续验证修复结果。"), running("c2")])
@@ -1539,7 +1539,7 @@ test("a CJK native summary and a CJK user message alike anchor no language: both
     const cut = event()
     await h.controller.onCompaction(cut)
     assert.equal(cut.result?.metadata.nextdcp.author, author)
-    assert.match(cut.result.summary, /\nObjective: Investigate and fix the polluted conversation layer\nReply language: 简体中文/)
+    assert.match(cut.result.summary, /\nObjective \(omit to carry\): Investigate and fix the polluted conversation layer\nReply language: 简体中文/)
     assert.equal(h.state.prompts.length, author === "main" ? 0 : 1, "no retry, no fallback")
   }
 })
@@ -5443,7 +5443,7 @@ test("over a size-refused base the omissions carry — lanes, next, objective �
   await publishCheckpoint(h, oversized({ lanes: [lane("Design", "active", { doneWhen: "reviews settle" })], next: ["Settle the reviews."] }))
   const retry = await publishCheckpoint(h, shrunk(), true, callAt(2))
   assert.match(retry.output, /Built over the refused edit.*Merged state: 1 state, 1 next, 0 kept rules \(none new\), ~\d+ tokens\. Lanes: 1 \(1 active\)\./)
-  assert.match((await compactRows(h, [...h.state.rows, running("c1")])).summary, /Objective: Ship Issue 2/, "the objective carries too")
+  assert.match((await compactRows(h, [...h.state.rows, running("c1")])).summary, /Objective \(omit to carry\): Ship Issue 2/, "the objective carries too")
   // Every list sent replaces its list: `next: []` empties what omitting `next` carries.
   const emptied = harness({ idle: false, budget: false })
   emptied.state.rows = [user("u1", "Ship Issue 2.")]
@@ -5839,6 +5839,9 @@ test("the edit's result counts its lanes by status and states the lane boundary 
   const second = await publishCheckpoint(h, staged({ objective: "Ship Issue 2 at production quality", lanes: [lane("Design", "done"), lane("Build", "pending")] }), true, later(2))
   assert.match(second.output, /Lanes: 2 \(1 done, 1 pending\)\. Objective reworded — was: "Continue current work"\. Its 1 open lane was kept\. Open lanes that left the plan: Docs\. Marked done without evidence: Design\. State at the cut: no lane is active while 1 lane remains open\. Continue with/)
   assert.doesNotMatch(first.output, /Objective reworded|left the plan|without evidence/, "a first objective is no rewording, and a done lane with its evidence is proven")
+  // A near reword prints the words that moved, not the old wording (DESIGN.md, "A near reword is an edit script").
+  const third = await publishCheckpoint(h, staged({ objective: "Ship Issue 2 at production quality, with docs", lanes: [lane("Design", "done", { evidence: "reviews settled" }), lane("Build", "pending")] }), true, later(3))
+  assert.match(third.output, /Lanes: 2 \(1 done, 1 pending\)\. Objective reworded — edits: gained "with docs"\. Its 1 open lane was kept\. State at the cut:/)
 })
 
 test("a cut's note names what the cut did to the objective and the lanes and states the lane boundary it left, on the generated path and on the authored one", async () => {
@@ -5856,7 +5859,7 @@ test("a cut's note names what the cut did to the objective and the lanes and sta
   const second = await compactRows(h, [user("u1", "Ship Issue 2."), completed("c1", first), user("u2", "go on"), running("c2")])
   // 0.34.0: the objective is the main model's — a compactor's rewording stays out of the state and is said in the note.
   assert.match(second.summary, /\n\nLast cut: Marked done without evidence: Design\. State at the cut: no lane is active while 1 lane remains open\. Objective kept; the compactor proposed: "Ship the polished Issue 2" — stage an edit if the user changed the goal\.$/)
-  assert.match(stateOf(second.summary), /Objective: Ship Issue 2\n\nLanes:\n- done: Design\n- pending: Docs\n/, "the standing objective kept; a done lane the compactor left out is pruned, an open one kept")
+  assert.match(stateOf(second.summary), /Objective \(omit to carry\): Ship Issue 2\n\nLanes:\n- done: Design\n- pending: Docs\n/, "the standing objective kept; a done lane the compactor left out is pruned, an open one kept")
   assert.equal((await h.store.getCheckpoint("c2")).note, "Marked done without evidence: Design. State at the cut: no lane is active while 1 lane remains open. Objective kept; the compactor proposed: \"Ship the polished Issue 2\" — stage an edit if the user changed the goal.")
   // The authored path: the main model's edit replaces the list, and the note records what that replaced.
   h.state.rows = [...h.state.rows.slice(0, -1), completed("c2", second), user("u3", "faster")]
@@ -6122,7 +6125,7 @@ test("a native cut's working state rides the tail of every proceeding build", as
   const opening = await build(h)
   assert.deepEqual(opening.system, [])
   assert.equal(opening.appended.length, 1, "exactly one message: the stable half under its frame")
-  const carriedState = `${CARRIED}\n## Current working state\nObjective: Continue current work\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- Always ask before publishing.\n`
+  const carriedState = `${CARRIED}\n## Current working state\nObjective (omit to carry): Continue current work\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- Always ask before publishing.\n`
   assert.ok(opening.appended[0].startsWith(carriedState), `the stable half under its frame:\n${opening.appended[0]}`)
   assert.doesNotMatch(opening.appended[0], /Continue the task|\nNext:|\nState:/, "state and next start empty: the native summary carries the conclusions")
   assert.equal(opening.request.messages.at(-1).role, "user")
@@ -6167,7 +6170,7 @@ test("the carried notice never counts toward the gate, and is skipped when it al
   assert.equal(fits.before, ceiling - 1_500)
   assert.equal(fits.appended.length, 2, "the headroom warning, then the carried state last")
   assert.match(fits.appended[0], /^\[Checkpoint headroom/)
-  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective: Continue current work\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- ${rule}\n`))
+  assert.ok(fits.appended[1].startsWith(`${CARRIED}\n## Current working state\nObjective (omit to carry): Continue current work\n\nKept user rules (carry over unsent — addRules takes only rules not listed here):\n- ${rule}\n`))
   assert.ok(requestTokens(fits.request) <= ceiling)
   const carried = tokens(fits.appended[1]), reminder = tokens(fits.appended[0])
   assert.ok(carried > 500 && reminder < 200, `${carried} and ${reminder} tokens`)

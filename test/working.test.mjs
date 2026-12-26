@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, heaviestLine, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, readAsNote, refusedNote, renderWorking, RESEND, retryClause, RULE_LEVERS, rulesOver, sameLane, sectionAdvice, withRefusalsOf } from "../src/working.ts"
+import { anchored, budgetFailure, episodeNote, handoffShell, heavySections, heaviestLine, LANGUAGE_FAILURE, laneBoundary, laneFindings, laneLine, lanesOf, measureWorking, nearDuplicates, needsArchive, parseHandoff, QUEUED, readAsNote, refusedNote, renderWorking, rewordOf, RESEND, retryClause, RULE_LEVERS, rulesOver, sameLane, sectionAdvice, withRefusalsOf } from "../src/working.ts"
 import { renderHandoff, resolveMemory, noted } from "../src/memory.ts"
 import { tokens } from "../src/tokens.ts"
 import { questionRow } from "./support/question.ts"
@@ -197,7 +197,7 @@ test("the state renders from one table byte for byte, each of the author's secti
   assert.deepEqual(nearDuplicates(pair), [pair], "the fixture is a pair the digest would name")
   const value = working({ lanes: [lane], constraints: pair, references: [{ id: "E1", why: "Earlier design decision" }] })
   const note = episodeNote("Title: Recall fixes\nConclusions that matter.").body
-  assert.equal(renderWorking(value, "E2", false, note), "## Current working state\nObjective: Implement bounded working memory\n\n" +
+  assert.equal(renderWorking(value, "E2", false, note), "## Current working state\nObjective (omit to carry): Implement bounded working memory\n\n" +
     "Lanes:\n- active: Design — done when: reviews settle\n\n" +
     "Kept user rules (carry over unsent — addRules takes only rules not listed here):\n- Ask before publishing.\n- Ask before publishing anything.\n\n" +
     "State:\n- Development is isolated.\n\nNext:\n- Run isolated tests.\n\nReferences:\n- E1: Earlier design decision\n\n" +
@@ -469,7 +469,7 @@ test("a version is one word: a dot between two digits does not split it, so two 
 test("the state renders its lanes second, one line each — status and name, then the commitment while open or the receipt once done — and no block without lanes", () => {
   const lanes = [lane("Cuts", "done", { evidence: "6bca214" }), lane("Design", "active", { doneWhen: "reviews settled" }), lane("Docs"), lane("Release", "done")]
   const rendered = renderWorking(working({ lanes, constraints: [constraint] }), "E2")
-  assert.match(rendered, /^## Current working state\nObjective: Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nKept user rules \(carry over unsent — addRules takes only rules not listed here\):\n- Do not disturb the active plugin\./)
+  assert.match(rendered, /^## Current working state\nObjective \(omit to carry\): Implement bounded working memory\n\nLanes:\n- done: Cuts — evidence: 6bca214\n- active: Design — done when: reviews settled\n- pending: Docs\n- done: Release\n\nKept user rules \(carry over unsent — addRules takes only rules not listed here\):\n- Do not disturb the active plugin\./)
   assert.ok(measureWorking(working({ lanes }), "E2").size > measureWorking(working(), "E2").size, "lanes count toward the budget")
   assert.doesNotMatch(renderWorking(working(), "E2"), /Lanes/, "a state without lanes renders no heading")
 })
@@ -496,6 +496,28 @@ test("lane findings say what an edit did to the objective and the lanes, once; t
   assert.equal(boundary([lane("Design", "active")]), "")
   assert.equal(boundary([lane("Design", "active")], []), "an active lane lists no next step")
   assert.equal(laneBoundary({ ...working(), next: [] }), "", "steps may run with no lane at all")
+})
+
+test("a reworded objective's change is an edit script of the words' runs, and the old wording whole when the script would print as long or there is no run", () => {
+  // 0.62.0: the reader holds the new wording already, so a near reword says the words that moved and no more.
+  assert.equal(rewordOf("Fix the build; then run the check;", "Fix the build; then run the check (done, commit 6c16c72);"), 'edits: gained "done, commit 6c16c72"')
+  assert.equal(rewordOf("Ship Issue 2 fast", "Ship Issue 2"), 'edits: lost "fast"')
+  // Left to right over the longest common subsequence, joined by semicolons; each run is quoted from its first
+  // word to its last as written — case, spacing and a closing mark are below the comparison, not the print.
+  assert.equal(rewordOf("Keep the audit quick and read every pair.", "keep the audit cheap;  read every reworded pair"), 'edits: "quick and" → "cheap"; gained "reworded"')
+  assert.equal(rewordOf("check the build; then run the check for every pair in the audit", "check the build; then run the check for every pair in the audit (DONE, commit 6C16C72)"), 'edits: gained "DONE, commit 6C16C72"')
+  // The shorter print, compared with the old wording whole as printed, a tie included: a short objective reads
+  // better whole, and so does a restructuring.
+  assert.equal(rewordOf("keep a end", "keep b end"), 'edits: "a" → "b"')
+  assert.equal(rewordOf("eep a end", "eep b end"), 'was: "eep a end"')
+  assert.equal(rewordOf("Ship Issue 2", "Ship Issue 2 fast"), 'was: "Ship Issue 2"')
+  assert.equal(rewordOf("Implement bounded working memory", "Ship the polished Issue 2"), 'was: "Implement bounded working memory"')
+  // No run to script — wordings equal past the normalisation, or nothing to quote — prints the old wording,
+  // and so does a hunk holding a straight quote, which would end its quotation early.
+  assert.equal(rewordOf("one keep two keep three keep four end", "ONE keep TWO keep THREE keep FOUR end"), 'was: "one keep two keep three keep four end"')
+  assert.equal(rewordOf('Fix the build, then tell the user', 'Fix the build, then tell the user "it works", then run the check twice more'), 'was: "Fix the build, then tell the user"')
+  assert.equal(rewordOf("Ship it", "ship  it."), 'was: "Ship it"')
+  assert.equal(rewordOf("", "Ship it"), 'was: ""')
 })
 
 test("a re-sent standing rule is that rule — exact, cut-down, case-folded or merged — and containment is word-aligned", () => {

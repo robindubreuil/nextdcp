@@ -52,5 +52,33 @@ export const minus = (one: readonly string[], other: readonly string[]): string[
   return one.filter((word) => { const times = left.get(word) ?? 0; if (times > 0) left.set(word, times - 1); return times === 0 })
 }
 export const digit = (word: string) => /\p{N}/u.test(word)
+/** One run in which two lists differ: the [from, to) items each holds — either empty, never both. */
+export type Run = { readonly lost: readonly [number, number]; readonly gained: readonly [number, number] }
+const alike = (one: unknown, other: unknown) => one === other
+/** Where two lists differ, left to right, over their longest common subsequence: items replaced
+ *  are one run that lost and gained; items only removed or only added are a run of their own.
+ *  Equal lists give none. */
+export function runsOf<T>(one: readonly T[], other: readonly T[], equal: (x: T, y: T) => boolean = alike): Run[] {
+  const n = one.length, m = other.length
+  // shared[i][j]: what one[i..] and other[j..] hold in common, longest.
+  const shared = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    shared[i][j] = equal(one[i], other[j]) ? shared[i + 1][j + 1] + 1 : Math.max(shared[i + 1][j], shared[i][j + 1])
+  const runs: Run[] = []
+  let lostAt = -1, gainedAt = -1, i = 0, j = 0
+  const close = () => {
+    if (lostAt >= 0 || gainedAt >= 0) runs.push({ lost: [lostAt < 0 ? i : lostAt, i], gained: [gainedAt < 0 ? j : gainedAt, j] })
+    lostAt = gainedAt = -1
+  }
+  while (i < n && j < m) {
+    if (equal(one[i], other[j])) { close(); i++; j++ }
+    else if (shared[i + 1][j] >= shared[i][j + 1]) { if (lostAt < 0) lostAt = i; i++ }
+    else { if (gainedAt < 0) gainedAt = j; j++ }
+  }
+  if (i < n) { if (lostAt < 0) lostAt = i; i = n }
+  if (j < m) { if (gainedAt < 0) gainedAt = j; j = m }
+  close()
+  return runs
+}
 /** Multiset Dice of two bags of words: twice what they share over their total. */
 export const dice = (one: readonly string[], other: readonly string[]): number => one.length + other.length ? (2 * (one.length - minus(one, other).length)) / (one.length + other.length) : 0
