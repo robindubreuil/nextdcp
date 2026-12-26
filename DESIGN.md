@@ -483,12 +483,14 @@ edit that leaves it out carries the standing one, as it does `replyLanguage`,
 and since 0.62.0 the digest and the schema say so where the copy starts —
 `Objective (omit to carry): …` as the state's first line, and a description
 that reads *sent only when the user changes it or it proves wrong; omitted, the
-prior one carries*. 0.59–0.61 sent it back in 539 of the 564 authored edits made
-over a prior state, 412 of them — 73% — word for word, about 220 characters of
-output each. The reading is a hypothesis 0.62.0 tests, not a finding:
+prior one carries*. 0.59–0.61 sent it back in 556 of the 586 cuts made over a
+prior state — 95% — 458 of those, 82%, in a wording the next cut does not even
+report as reworded, about 226 characters of output each. The reading is a
+hypothesis 0.62.0 tests, not a finding:
 *required without prior state* and *kept verbatim* read as the writer's to do,
-and the rendered block as a form to resubmit. The measure is the share of edits
-over a prior state that send an unchanged objective, read again on 0.62.0's
+and the rendered block as a form to resubmit. The measure is the share of cuts
+over a prior state that send the objective back, and how many of those unchanged
+(`ocq calls` over the build's traffic), read again on 0.62.0's
 traffic; should it hold, the next lever is the edit's own result, where the copy
 is made — a fact, never a reproach, as the rules' digest line is.
 
