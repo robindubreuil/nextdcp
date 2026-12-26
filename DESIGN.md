@@ -95,6 +95,7 @@ sessions/<sessionID>/
   users-backfill                archived user sources from before checkpoints recorded theirs; written once, on demand
   episode-counter               monotonic E<n> allocation
   deferred-compaction           branch-specific next-prompt marker
+  staged-cut                    the staged checkpoint, restored after a reload; removed with its hold
   gate-stats                    advisory telemetry only
   model                         per-session compaction-model policy
   model/warning, model/warnings  current warning and capped timestamped history
@@ -266,7 +267,8 @@ composed edit says so, naming each field that carried (`the archive, the lanes
 and next carry from it`); outlived and about to be composed, the call is told
 it is gone and why (`its round ended`, `another checkpoint stands since a cut
 landed`), as a spent size-refused base is. Only a reload loses it without a
-word, as a reload loses the staging. A silent loss of a state update is the
+word — the staging itself survives one, its record restored at the next hook
+since 0.64.0; this keep does not. A silent loss of a state update is the
 worst outcome here; the outcome's why records `composed: kept edit staged`,
 `aside gone: <reason>` and `aside dropped: {} asked for generation`, and
 `ocq health` shows them by build.
@@ -1370,6 +1372,21 @@ capacity check.
   carrying the recorded steps; a second checkpoint call of the same step is
   refused by name, and `{}` never replaces a staged edit;
   a refused apply is explicit and re-stageable.
+- **The staging's record** (0.64.0): a staging survives a plugin reload. It is
+  written to `sessions/<id>/staged-cut` before the call is answered, and every
+  hook of a fresh instance — context, compaction, round end, idle, prompt,
+  `checkpoint_now`, and a memory status that would otherwise say idle — reads
+  the record once and puts back the hold before it reads one. It is judged
+  where it lands: a staged revert, a cut landed since (this plugin's or a
+  native one), or a boundary that left the transcript together with its round
+  makes it stale — removed, restoring nothing. The record goes with its hold:
+  removed where the hold is consumed, refused or replaced, kept when the
+  refusal is an unloading instance's, and never imported by a fork. A malformed
+  record is dropped once; a read that failed is read again at the next hook.
+  The window a reload leaves open is the cut itself: the record is removed
+  where the hold is consumed, not after the commit, so it cannot re-arm the
+  instance that replaces this one mid-cut — and a cut that fails or is
+  interrupted from there loses the staging, as before 0.64.0.
 
 All admission paths share one session guard. Context hooks never await the
 runner's compaction; prompt hooks share its admission promise. The guard clears
@@ -1457,8 +1474,9 @@ Only for an explicit positive `budget`: at a soft crossing in a live round, if
 the last ten assistant steps' durable growth rate is at least twice the learned
 rate, hold soft compaction for that round. It requires a learned rate and a
 known window; **complete capacity is rechecked on every eligible build before
-the hold**. A hold expires on success, failure, interruption, or plugin reload
-and writes no idle catch-up marker. The automatic safeguard never uses it.
+the hold**. The hold is in memory — no record, unlike a staged cut's — and
+expires on success, failure, interruption or plugin reload; it writes no idle
+catch-up marker. The automatic safeguard never uses it.
 
 ## The work method
 
@@ -1935,7 +1953,8 @@ Reconstructed checkpoints are not stored as purported original transcript rows.
 
 A completed import survives parent deletion; an archive already lost before
 import cannot be recreated. Ordinary subagents do not inherit archives. Forks do
-not inherit session model overrides, deferred markers, or transient holds.
+not inherit session model overrides, deferred markers, or holds — a staged
+cut's record included.
 
 Deletion closes local admission immediately and aborts cancellable session work.
 A shared per-session write fence admits the durable tombstone and drains already
@@ -1948,9 +1967,13 @@ that reaches the unloading instance as unloaded, not as a closed archive:
 `Not admitted: nextdcp is unloading — nothing was staged; call again once it
 has reloaded`, for recall `Recall unavailable: nextdcp is unloading — call
 again once it has reloaded`, for a prompt hook's admission `nextdcp is
-unloading; nothing was requested`. A deleted session's archive is closed for
-good; an unload is a reload away from the next admitted call, and the refusal
-says which. Event cleanup rechecks
+unloading; nothing was requested`. A staging already made is saved data: the
+reloaded instance restores it at its next hook, and an apply the unloading
+instance refused keeps its record — its warning says the cut lands at the next
+step boundary or round end once nextdcp has reloaded, and not to stage it
+again — where every other refused apply clears it. A deleted session's archive
+is closed for good; an unload is a reload away from the next admitted call,
+and the refusal says which. Event cleanup rechecks
 cancellation after asynchronous ownership resolution.
 
 After draining, read final ownership, intentionally graduate committed notes,

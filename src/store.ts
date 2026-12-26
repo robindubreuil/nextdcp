@@ -26,6 +26,27 @@ export type DeferredCompaction = {
   readonly threshold: number
 }
 
+/** A staged checkpoint cut — the model's own call-time boundary with the edit it validated — as a
+ *  session keeps it across plugin instances (0.64.0): a reload loses no cut already staged.
+ *  `checkpoint` is the active checkpoint at the staging; one that landed since, or rows rebuilt,
+ *  is what makes a kept staging stale where it is restored. The proposal is the staged edit as
+ *  far as a restore reads it: the handoff's own shape is the cut's business, checked again there. */
+export type StagedCut = {
+  readonly boundary: string
+  readonly round: { readonly busy: number; readonly idle?: number }
+  readonly at: number
+  readonly checkpoint: string | null
+  readonly proposal?: {
+    readonly checkpoint: string | null
+    readonly evidence: readonly (readonly [string, string])[]
+    readonly publication: { readonly messageID: string; readonly id: string }
+    readonly handoff: { readonly working: { readonly next: readonly unknown[] } }
+    readonly steps: readonly unknown[]
+    readonly archiveStep: string
+  }
+  readonly resumed?: boolean
+}
+
 export type SessionOwner = {
   readonly projectID: string
   readonly location: { readonly directory: string; readonly workspaceID?: string }
@@ -343,6 +364,34 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     return value as DeferredCompaction
   }
   const saveDeferredCompaction = (value: DeferredCompaction) => put(deferredKey, value)
+  const stagedCutKey = `${root}staged-cut`
+  const pairs = (value: unknown) => Array.isArray(value) && value.every((pair) => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string")
+  /** The shape a restore, the judge and the idle backstop read, and nothing deeper: the rest is this
+   *  plugin's own write, judged again at the cut that applies it. */
+  const stagedCut = (value: unknown): value is StagedCut => {
+    if (!object(value) || typeof value.boundary !== "string" || !value.boundary || !object(value.round) ||
+        typeof value.round.busy !== "number" || !Number.isFinite(value.round.busy) ||
+        (value.round.idle !== undefined && (typeof value.round.idle !== "number" || !Number.isFinite(value.round.idle))) ||
+        typeof value.at !== "number" || !Number.isFinite(value.at) || (value.checkpoint !== null && typeof value.checkpoint !== "string")) return false
+    const proposal = value.proposal
+    if (proposal === undefined) return true
+    return object(proposal) && (proposal.checkpoint === null || typeof proposal.checkpoint === "string") && pairs(proposal.evidence) &&
+      object(proposal.publication) && typeof proposal.publication.messageID === "string" && typeof proposal.publication.id === "string" &&
+      object(proposal.handoff) && object(proposal.handoff.working) && Array.isArray(proposal.handoff.working.next) &&
+      Array.isArray(proposal.steps) && typeof proposal.archiveStep === "string"
+  }
+  /** A record that is not a staging — unreadable, or of another shape — is told apart from a read that
+   *  failed: the first is removed by the restore and forgotten, the second is read again. */
+  const getStagedCut = async (): Promise<StagedCut | undefined> => {
+    const raw = await storage.get(stagedCutKey)
+    if (raw === undefined) return undefined
+    let value: unknown
+    try { if (typeof raw !== "string") throw new Error(); value = JSON.parse(raw) } catch { throw new Error("Invalid staged cut") }
+    if (!stagedCut(value)) throw new Error("Invalid staged cut")
+    return value as StagedCut
+  }
+  const saveStagedCut = (value: StagedCut) => put(stagedCutKey, value)
+  const clearStagedCut = () => storage.remove(stagedCutKey)
   const getOwner = async (): Promise<SessionOwner | undefined> => {
     const owner = await get<SessionOwner>(`${root}owner`)
     if (owner === undefined) return undefined
@@ -760,5 +809,5 @@ export function createStore(storage: Storage, sessionID: string, report: Reporte
     for (const key of keys) await storage.remove(key)
     dropWriteJournal(sessionID)
   }
-  return { getRow, getRows, rowPages, getCall, callPages, matchingIDs, saveCall, archiveRows, compactRow, sweepRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getUsersBackfill, saveUsersBackfill, getDeferredCompaction, saveDeferredCompaction, countGate, getGateStats, clear }
+  return { getRow, getRows, rowPages, getCall, callPages, matchingIDs, saveCall, archiveRows, compactRow, sweepRows, prepareArchive, getPending, pendingEpisode, getCheckpoint, saveCheckpoint, chain, nextEpisode, episodeNotes, hasInherited, inherit, forkSnapshot, getOwner, saveOwner, getUsersBackfill, saveUsersBackfill, getDeferredCompaction, saveDeferredCompaction, getStagedCut, saveStagedCut, clearStagedCut, countGate, getGateStats, clear }
 }

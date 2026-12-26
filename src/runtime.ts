@@ -10,7 +10,7 @@ import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { catalogLine, eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
 import { address, ALSO_SHOWN, episodeMap, formatCall, formatGraduated, formatMiss, formatPointers, formatRow, formatTranscript, FULL_LINES, LAYERS, MAX_SEARCH_HITS, parseTarget, pointers, recallPage, resolveHandle, search, SEARCH_PAGE_HITS, shownExcerpt, shortId, thinkingDocument, type Layer, type Pages, type PointerFound, type RecallContent, type RecallFile, type SearchDocument } from "./recall.ts"
-import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type WriteJournal } from "./store.ts"
+import { createStore, createProjectStore, dropWriteJournals, exclusive, rowCalls, writeJournal, type GraduatedNote, type GateStats, type SessionOwner, type StagedCut, type WriteJournal } from "./store.ts"
 import { budgetBounds, effectiveBudget, shortCycles, SPIKE, type BudgetBounds, type ThermostatEntry } from "./thermostat.ts"
 import { formatDuration, recencyBoost } from "./time.ts"
 import { createModels } from "./models.ts"
@@ -58,6 +58,10 @@ type Thermostat = { readonly bounds: BudgetBounds; readonly entry: ThermostatEnt
  *  step whole (stepFailure) before it commits the handoff. `archiveStep` is the row of the
  *  step that wrote the archive it holds — its own, or the step a base lent it from. */
 type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidence; readonly publication: Publication; readonly handoff: Handoff; readonly steps: readonly Step[]; readonly archiveStep: string }
+/** A staging as the session holds it in memory and as its record keeps it across plugin instances:
+ *  `checkpoint` is the active checkpoint at the staging, what tells a restored staging from one
+ *  a cut has outlived. */
+type Hold = { readonly boundary: string; readonly round: Round; readonly at: number; readonly checkpoint: string | null; readonly proposal?: Proposal; resumed?: boolean }
 /** A handoff measured as the cut would store it: its summary, size, the sections
  *  that size is made of, and its generator. */
 type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly rules: number; readonly sections: readonly Section[]; readonly generator?: string }
@@ -224,8 +228,10 @@ type SessionState = {
    *  it validated. Tool work continues the round and applies the cut at once; a
    *  round end defers it to the next prompt. Either way the cut lands at that
    *  boundary and keeps the edit: later rows ride live beside the summary.
-   *  `resumed` marks a boundary the idle backstop already continued: once each. */
-  hold?: { readonly boundary: string; readonly round: Round; readonly proposal?: Proposal; readonly at: number; resumed?: boolean }
+   *  Since 0.64.0 a session keeps its staging as a record, and an instance that replaced
+   *  one unloaded mid-staging restores it at its first hook. `resumed` marks a boundary
+   *  the idle backstop already continued: once each, here and in the record. */
+  hold?: Hold
   /** An edit that staged nothing, with nothing staged: refused for its size alone, or kept
    *  from a step that cannot carry a cut or over changed evidence. The base of the round's
    *  next call over the same checkpoint, as a staging is of a re-stage — its archive and
@@ -271,6 +277,18 @@ const sameRound = (round: Round | undefined, info: { time?: { busy?: number; idl
   round !== undefined && round.busy === info.time?.busy && round.idle === info.time?.idle
 const activeCheckpoint = (rows: readonly Row[]) => rows.findLast((row) => row.type === "compaction" && row.status === "completed")?.id ?? null
 const running = (rows: readonly Row[]) => rows.some((row) => row.type === "compaction" && row.status === "running")
+/** A staging no round can carry, in memory or restored from its record: a staged revert; a cut that
+ *  landed since it was staged — this plugin's or a native one — or rows rebuilt, which the active
+ *  checkpoint tells; a boundary that no longer stands after that checkpoint; or one that left the
+ *  transcript together with its round. Within its own round a publication row may simply not be
+ *  visible yet: that staging stands. */
+const staleHold = (held: Pick<Hold, "boundary" | "checkpoint" | "round">, rows: readonly Row[], info: { revert?: unknown; time?: { busy?: number; idle?: number } }): boolean => {
+  if (info.revert) return true
+  const checkpoint = activeCheckpoint(rows)
+  if (checkpoint !== held.checkpoint) return true
+  const at = rows.findIndex((row) => row.id === held.boundary), index = checkpoint === null ? -1 : rows.findIndex((row) => row.id === checkpoint)
+  return at >= 0 ? at <= index : !sameRound(held.round, info)
+}
 /** A compaction row the host completed without this plugin's handoff: a native cut. */
 const nativeRow = (row: Row | undefined) => {
   const metadata = object(row?.metadata) ? row.metadata : {}
@@ -428,6 +446,64 @@ export function createController(context: Plugin.Context) {
     }
     return info
   }
+  /** Each session's staged-cut record, read once per plugin instance. A read that failed is not
+   *  kept: the next hook reads again. */
+  const stagedCuts = new Map<SessionID, Promise<StagedCut | undefined>>()
+  const stagedCutOf = (sessionID: SessionID) => {
+    let read = stagedCuts.get(sessionID)
+    if (read === undefined) {
+      read = storeFor(sessionID).getStagedCut()
+      void read.catch(() => { if (stagedCuts.get(sessionID) === read) stagedCuts.delete(sessionID) })
+      stagedCuts.set(sessionID, read)
+    }
+    return read
+  }
+  /** Put back the staging a reload lost, before the caller reads the hold. A record that stands
+   *  live is the session's hold again; a stale or malformed one is removed and restores nothing.
+   *  Handed the rows and session info a caller read anyway, it reads nothing more; otherwise it
+   *  reads both together, never one alone — the session read also sets the owner the idle
+   *  backstop's subagent guard reads. Nothing of it throws into a hook. */
+  const restoreHold = async (sessionID: SessionID, rows?: readonly Row[], info?: SessionInfo): Promise<void> => {
+    if (sessions.get(sessionID)?.hold !== undefined) return
+    const store = storeFor(sessionID)
+    let record: StagedCut | undefined, malformed = false
+    try { record = await stagedCutOf(sessionID) }
+    catch (error) {
+      malformed = error instanceof Error && error.message === "Invalid staged cut"
+      if (malformed) {
+        // Not a staging: removed and forgotten, said once — every hook would otherwise find it again.
+        stagedCuts.set(sessionID, Promise.resolve(undefined))
+        void store.clearStagedCut().catch((failure) => dropped(sessionID, "a malformed staged cut's record was not removed; this instance ignores it", failure))
+      }
+      dropped(sessionID, malformed ? "a malformed staged cut's record was removed; nothing was restored" : "a staged cut's record could not be read; nothing was restored and the next hook reads it again", error)
+      return
+    }
+    if (record === undefined || sessions.get(sessionID)?.hold !== undefined) return
+    if (rows === undefined || info === undefined) {
+      try {
+        ;[rows, info] = await Promise.all([
+          ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) }), sessionInfo(sessionID),
+        ])
+      } catch (error) { dropped(sessionID, "a staged cut stands recorded; it is restored at the next hook that can read the session", error); return }
+    }
+    if (staleHold(record, rows, info)) {
+      void store.clearStagedCut().catch((error) => dropped(sessionID, "a stale staged cut's record was not removed; the next hook finds it stale again", error))
+      return
+    }
+    // This plugin's own write, read for the shape a restore judges: what the cut reads of the edit is checked again there.
+    state(sessionID).hold = record as Hold
+  }
+  /** A staging spent: hold and record go together, and only while it is still the session's hold —
+   *  a re-stage replaced the record, and that one is not this call's to remove. The instance then
+   *  knows the session holds no record, whether or not the removal landed: one an unload's fence
+   *  kept is the next instance's to judge, and a cut that landed since makes it stale. */
+  const clearHold = (sessionID: string, held: Hold) => {
+    const entry = sessions.get(sessionID)
+    if (entry?.hold !== held) return
+    entry.hold = undefined
+    stagedCuts.set(sessionID, Promise.resolve(undefined))
+    void storeFor(sessionID).clearStagedCut().catch((error) => log("clear staged cut", error))
+  }
   const ownerFor = async (sessionID: SessionID): Promise<SessionOwner> => {
     try { await sessionInfo(sessionID) }
     catch (error) {
@@ -541,6 +617,8 @@ export function createController(context: Plugin.Context) {
     if (entry.guard !== undefined) clearTimeout(entry.guard)
     entry.guard = undefined
   }
+  /** An admission's answer from an instance that is unloading: the next one takes the session over. */
+  const UNLOADING = "nextdcp is unloading; nothing was requested."
   const requestCompact = (sessionID: SessionID, checkpoint: string | null, growth: number, reason: string): Promise<Admission> => {
     const key = `${checkpoint ?? ""}:${growth}`, now = Date.now()
     const entry = state(sessionID)
@@ -570,7 +648,7 @@ export function createController(context: Plugin.Context) {
       await lifecycle.assertOpen(sessionID)
       await ctx.session.compact({ sessionID }, { signal })
       return outcome("requested", reason)
-    }, { status: "not-admitted", reason: "Session archive is closed." }, { status: "not-admitted", reason: "nextdcp is unloading; nothing was requested." }).catch((error): Admission => {
+    }, { status: "not-admitted", reason: "Session archive is closed." }, { status: "not-admitted", reason: UNLOADING }).catch((error): Admission => {
       log("compact admission", error)
       return outcome("failed", "Compaction admission failed; no checkpoint was confirmed.")
     }).then((result) => {
@@ -607,12 +685,17 @@ export function createController(context: Plugin.Context) {
    *  onCompaction — it is the staged boundary, with its edit, that the cut must
    *  honor. A refused apply spends the staging instead of leaving a dead hold that
    *  blocks future calls: say so explicitly. Nothing was evicted, so a fresh call
-   *  re-stages the same boundary. */
-  const applyStaged = (sessionID: SessionID, held: NonNullable<SessionState["hold"]>, checkpoint: string | null, growth: number, reason: string): void => {
+   *  re-stages the same boundary. The one refusal that keeps it is an unloading
+   *  instance's: its record stands, and the instance that replaces it restores the
+   *  staging — its removal would be refused here anyway. */
+  const applyStaged = (sessionID: SessionID, held: Hold, checkpoint: string | null, growth: number, reason: string): void => {
     void requestCompact(sessionID, checkpoint, growth, reason).then((result) => {
       if (result.status !== "failed" && result.status !== "not-admitted") return
-      const entry = sessions.get(sessionID)
-      if (entry?.hold === held) entry.hold = undefined
+      if (result.reason === UNLOADING) {
+        void models.warning(sessionID, `A staged checkpoint could not be applied (${result.reason}) The staged cut lands at this session's next step boundary or round end once nextdcp has reloaded; do not stage it again.`)
+        return
+      }
+      clearHold(sessionID, held)
       void models.warning(sessionID, `A staged checkpoint could not be applied (${result.reason}) The conversation is unchanged; call checkpoint_now again to re-stage the cut.`)
     })
   }
@@ -635,6 +718,7 @@ export function createController(context: Plugin.Context) {
     try {
       const messages = event.messages as unknown as ViewMessage[]
       const entry = state(event.sessionID)
+      await restoreHold(event.sessionID, rows, info)
       // The model continued with tool work after a staged checkpoint: apply the held cut
       // at its call-time boundary. The new work rides live beside the summary (keepID).
       const held = entry.hold
@@ -935,11 +1019,15 @@ export function createController(context: Plugin.Context) {
       await warnCycle(message)
       throw new Error(message)
     }
+    await restoreHold(event.sessionID)
     const entry = state(event.sessionID), cutID = rows.findLast((row) => row.type === "compaction" && row.status === "running")!.id
     if (entry.cut?.id !== cutID) entry.cut = { id: cutID, reason: entry.guard === undefined ? "Host compaction; no local request trigger recorded." : entry.attempt?.reason ?? "Host compaction." }
+    // The hold is consumed here, and its record with it — not after the commit: kept through the cut,
+    // a record could only re-arm the instance that replaces this one mid-cut, whose next build applies
+    // a hold with no running check. A cut that fails from here loses the staging as ever.
     const held = entry.hold
-    entry.hold = undefined
-    let cut: ReturnType<typeof planCut>, keep: string | undefined, parentIndex: number, staged: NonNullable<SessionState["hold"]> | undefined
+    if (held) clearHold(event.sessionID, held)
+    let cut: ReturnType<typeof planCut>, keep: string | undefined, parentIndex: number, staged: Hold | undefined
     let tail: Kept, keptTail: readonly Row[] = []
     try {
       cut = planCut(rows)
@@ -1234,6 +1322,7 @@ export function createController(context: Plugin.Context) {
   }
 
   const onRoundEnded = async (sessionID: SessionID) => {
+    await restoreHold(sessionID)
     const entry = sessions.get(sessionID)
     if (entry === undefined) return
     const { gate, deferral, hold } = entry
@@ -1319,6 +1408,7 @@ export function createController(context: Plugin.Context) {
       const [info, rows] = await Promise.all([
         sessionInfo(sessionID), ctx.session.context({ sessionID }, { signal: lifecycle.signal(sessionID) }),
       ])
+      await restoreHold(sessionID, rows, info)
       const entry = sessions.get(sessionID)
       const decision = entry?.deferral
       // The round ended, so its grant expires. A grant that carried through this verified
@@ -1362,7 +1452,7 @@ export function createController(context: Plugin.Context) {
         }
         if (growth > 0) applyStaged(sessionID, stagedHold, checkpoint, growth, "A staged checkpoint closed a round without next-prompt scheduling; applying it now.")
         else {
-          entry.hold = undefined
+          clearHold(sessionID, stagedHold)
           decide(state(sessionID), "held", "A staged checkpoint closed a round without new durable work; there is nothing to cut.")
         }
       }
@@ -1399,6 +1489,7 @@ export function createController(context: Plugin.Context) {
    *  input, a question asked of the user, background work still running (its
    *  notice wakes the session again), a subagent reporting to its parent. */
   const onIdleHook = async ({ sessionID, background }: SessionIdle) => {
+    await restoreHold(sessionID)
     const entry = sessions.get(sessionID), held = entry?.hold
     if (!entry || !held?.proposal || held.resumed) return
     const staged = held.proposal.handoff.working
@@ -1418,6 +1509,8 @@ export function createController(context: Plugin.Context) {
         entry.resumes = Math.max(0, (entry.resumes ?? 0) - 1)
         throw error
       }
+      // Continued once, here and in the record: an instance that reloads before the cut must not send a second notice.
+      void storeFor(sessionID).saveStagedCut(held).catch((error) => log("staged cut", error))
     } catch (error) { dropped(sessionID, "idle hook: the continuation notice was not delivered; a later idle of this boundary retries it, and the next prompt continues the work", error) }
   }
   const onPrompt = async (event: SessionPrompt) => {
@@ -1441,6 +1534,7 @@ export function createController(context: Plugin.Context) {
       const [info, rows] = await Promise.all([
         sessionInfo(event.sessionID), ctx.session.context({ sessionID: event.sessionID }, { signal: lifecycle.signal(event.sessionID) }),
       ])
+      await restoreHold(event.sessionID, rows, info)
       // Do not reuse another branch/boundary's marker or commit a staged revert.
       if (info.revert || running(rows) ||
           deferred.checkpoint !== activeCheckpoint(rows) || deferred.after !== rows.at(-1)?.id) return
@@ -1983,17 +2077,19 @@ export function createController(context: Plugin.Context) {
       if (info.revert) Object.assign(state(sessionID), { refused: undefined, aside: undefined })
       return `${OPEN.refused} checkpointing needs an active round without a staged revert.`
     }
+    await restoreHold(sessionID, rows, info)
     const entry = state(sessionID), checkpoint = activeCheckpoint(rows)
     const index = checkpoint === null ? -1 : rows.findIndex((row) => row.id === checkpoint)
-    // A boundary that left this cycle is no staging at all — cut over, or gone from
-    // the transcript once its round ended — and must not block a fresh call. Within
-    // its own round the publication row may simply not be visible yet: the staging
-    // stands, and a concurrent call of that same publication shares it.
+    // What this call found, for the one failure that undoes a staging: a record that cannot be
+    // written is a cut a reload would lose. The gate clears at the staging's success and the two
+    // keeps are spent on its way — all three go back as they were.
+    const found = { gate: entry.gate, refused: entry.refused, aside: entry.aside }
+    // A staging that stands stale is no staging at all — cut over (this plugin's or a native
+    // one), gone from the transcript once its round ended, or a staged revert — and must not block
+    // a fresh call; its record goes with it. Within its own round the publication row may simply
+    // not be visible yet: the staging stands, and a concurrent call of that same publication shares it.
     const held = entry.hold
-    if (held) {
-      const at = rows.findIndex((row) => row.id === held.boundary)
-      if (at >= 0 ? at <= index : !sameRound(held.round, info)) entry.hold = undefined
-    }
+    if (held && staleHold(held, rows, info)) clearHold(sessionID, held)
     const staged = entry.hold
     // Two checkpoint calls in one step: the first holds the staging and the second's edit
     // cannot replace it; a duplicate of the same publication shares it, as ever.
@@ -2057,7 +2153,7 @@ export function createController(context: Plugin.Context) {
     // user's message. Nothing is generated or evicted before that choice — the staged
     // boundary preserves this exact context either way. The claim is synchronous, so a
     // concurrent call cannot overwrite this staging's edit with its own.
-    entry.hold = { boundary: context.messageID, round: { busy: info.time.busy, idle: info.time.idle }, at: Date.now() }
+    entry.hold = { boundary: context.messageID, round: { busy: info.time.busy, idle: info.time.idle }, at: Date.now(), checkpoint }
     let proposal: Proposal | undefined, regenerate: string | undefined, notes = ""
     // A composed edit that staged nothing lost the kept edit with it, unless a base this
     // call kept holds the composed handoff or the refusal kept it again: said where the
@@ -2196,6 +2292,15 @@ export function createController(context: Plugin.Context) {
         : `Failed: the working-state edit could not be validated, so no checkpoint was requested.${spent()}${gone}`
     }
     if (proposal) entry.hold = { ...entry.hold, proposal }
+    // The record is written while the claim is the session's hold, and before anything of the
+    // call is settled: a write that fails leaves this call as one that staged nothing, over the
+    // earlier staging whose own record stands.
+    try { await storeFor(sessionID).saveStagedCut(entry.hold!) }
+    catch (error) {
+      log("save staged cut", error)
+      Object.assign(entry, { hold: staged, ...found })
+      return `${OPEN.failed} the staged cut could not be saved, so this call staged nothing; call checkpoint_now again.${staged ? ` The earlier staged ${staged.proposal ? "edit" : "boundary"} stands and its cut lands at your next step.` : ""}`
+    }
     entry.gate = undefined // An open gate is a schedule; this call answers it with a staged cut.
     // A re-stage over a bare boundary may still be built over the refused base (0.45.0: the
     // base is spent by a proposal alone), so the two clauses are said independently.
@@ -2216,6 +2321,9 @@ export function createController(context: Plugin.Context) {
     const signal = lifecycle.signal(sessionID)
     const [info, rows] = await Promise.all([ctx.session.get({ sessionID }, { signal }), ctx.session.context({ sessionID }, { signal })])
     const entry = sessions.get(sessionID), checkpoint = activeCheckpoint(rows)
+    // A staging a reload lost shows pending too: restored here with what was read anyway, and only
+    // where the status would otherwise say idle — nothing else of the status reads the hold.
+    if (!running(rows) && !entry?.hold && !entry?.guard && !entry?.admission) await restoreHold(sessionID, rows, info)
     const index = checkpoint === null ? -1 : rows.findIndex((row) => row.id === checkpoint), current = rows[index]
     const cycle = rows.slice(index + 1), scale = usageScale(rows), growth = durableTokens(cycle) * scale
     const model = modelRef(info.model) ?? entry?.model, sizes = await windowSize(model)
@@ -2242,7 +2350,7 @@ export function createController(context: Plugin.Context) {
       budgetScope: automatic ? "retained" : "growth",
       ...(budget > 0 && Number.isFinite(budget) ? { budget } : {}),
       ...(automatic && thermostat ? { budgetBounds: thermostat.bounds, budgetBaseline: baseline, liveAllowance: live.allowance } : {}),
-      compaction: running(rows) ? "running" : entry?.hold !== undefined || entry?.guard !== undefined || entry?.admission ? "pending" : "idle",
+      compaction: running(rows) ? "running" : sessions.get(sessionID)?.hold !== undefined || entry?.guard !== undefined || entry?.admission ? "pending" : "idle",
       ...(entry?.request ? { request: entry.request } : {}), ...(usage ? { usage } : {}),
       ...(entry?.decision ? { decision: entry.decision } : {}),
       ...(entry?.lastCut ? { lastCut: entry.lastCut } : latestCut ? { lastCut: { action: latestCut.status!, reason: "Host record; trigger unavailable since plugin load.", id: latestCut.id,

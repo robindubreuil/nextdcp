@@ -660,6 +660,45 @@ test("deferred compaction is durable, session-scoped, validated and removed with
   }
 })
 
+test("a staged cut is durable, session-scoped, validated, replaced by a re-stage and removed with its session", async () => {
+  const kv = new MemoryStorage(), store = createStore(kv, "s")
+  const proposal = { checkpoint: null, evidence: [["call-1", "evidence"]], publication: { messageID: "assistant", id: "checkpoint-1" },
+    handoff: { working: { next: ["Run the tests"] } }, steps: [], archiveStep: "call-1" }
+  const hold = { boundary: "assistant", round: { busy: 1, idle: 2 }, at: 1_700_000_000_000, checkpoint: null, proposal }
+  assert.equal(await store.getStagedCut(), undefined)
+  await store.saveStagedCut(hold)
+  assert.deepEqual(await createStore(kv, "s").getStagedCut(), hold, "a reload reads the staging back")
+  assert.equal(await createStore(kv, "other").getStagedCut(), undefined, "one session's staging is not another's")
+  const resumed = { ...hold, resumed: true }
+  await store.saveStagedCut(resumed)
+  assert.deepEqual(await createStore(kv, "s").getStagedCut(), resumed, "a later write replaces the record")
+  await store.clearStagedCut()
+  assert.equal(await store.getStagedCut(), undefined)
+  assert.equal(kv.values.has("sessions/s/staged-cut"), false)
+  const bare = { boundary: "assistant", round: { busy: 1 }, at: 1, checkpoint: null }
+  for (const valid of [bare, { ...hold, checkpoint: "c1" }, { ...hold, proposal: { ...proposal, checkpoint: "c1", handoff: { working: { next: [] } } } }]) {
+    await store.saveStagedCut(valid)
+    assert.deepEqual(await store.getStagedCut(), valid)
+  }
+  for (const invalid of [null, [], "text", { ...hold, boundary: "" }, { ...hold, round: {} }, { ...hold, round: { busy: "1" } }, { ...hold, round: { busy: 1, idle: "2" } },
+    { ...hold, at: "now" }, { ...hold, at: Infinity }, { ...hold, checkpoint: 7 }, { ...hold, proposal: null },
+    { ...hold, proposal: { ...proposal, checkpoint: 1 } }, { ...hold, proposal: { ...proposal, evidence: "call-1" } }, { ...hold, proposal: { ...proposal, evidence: [["a"]] } },
+    { ...hold, proposal: { ...proposal, publication: { messageID: "assistant" } } }, { ...hold, proposal: { ...proposal, handoff: { working: {} } } },
+    { ...hold, proposal: { ...proposal, handoff: { working: { next: "Run the tests" } } } }, { ...hold, proposal: { ...proposal, steps: "archive" } }, { ...hold, proposal: { ...proposal, archiveStep: 1 } }]) {
+    kv.values.set("sessions/s/staged-cut", JSON.stringify(invalid))
+    await assert.rejects(store.getStagedCut(), /^Error: Invalid staged cut$/)
+  }
+  // Unreadable, or stored as something else than text: not a staging either.
+  for (const raw of ["not json", "{", "", hold]) {
+    kv.values.set("sessions/s/staged-cut", raw)
+    await assert.rejects(createStore(kv, "s").getStagedCut(), /^Error: Invalid staged cut$/)
+  }
+  kv.values.set("sessions/s/staged-cut", JSON.stringify(hold))
+  assert.deepEqual(await store.getStagedCut(), hold, "a valid record reads again after invalid ones")
+  await store.clear()
+  assert.equal(await createStore(kv, "s").getStagedCut(), undefined, "removed with its session")
+})
+
 test("the archived user sources backfill is durable, session-scoped, validated and removed with its session", async () => {
   const kv = new MemoryStorage(), store = createStore(kv, "s")
   const users = [{ id: "u1", text: "Keep it simple, KISS." }, { id: "call_q", text: "Selected option" }]

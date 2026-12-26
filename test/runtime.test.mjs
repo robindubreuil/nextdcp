@@ -3950,16 +3950,330 @@ test("stale, parallel or missing authoring evidence at admission selects explici
   }
 })
 
-test("a reload before the cut loses the uncommitted proposal and safely regenerates", async () => {
+const STAGED_CUT = "sessions/s/staged-cut"
+const stagedRecord = (h) => h.store.getStagedCut()
+const reload = async (h) => { await h.controller.dispose(); h.controller = createController(h.ctx) }
+const nextBuild = async (h) => {
+  await h.controller.onContext({ ...event(), messages: projectHistory(h.state.rows).messages })
+  await setImmediate()
+}
+
+test("a reload loses no staged cut: the next instance restores it and lands it at its boundary, with its edit", async () => {
+  // The model continued with tool work: the first build of the new instance applies the restored staging.
+  const h = harness({ idle: 1 })
+  h.state.rows = [user("u1", "work behind the main edit")]
+  assert.match((await publishCheckpoint(h, withNext(h, ["Verify the staged edit"]))).output, /edit staged/)
+  assert.equal((await stagedRecord(h)).boundary, "assistant", "the staging is recorded as it stands")
+  await reload(h)
+  h.state.rows.push(continuation("step-next"))
+  await nextBuild(h)
+  assert.equal(h.state.compact, 1, "one request: the restored staging applies at its boundary, once")
+  h.state.rows.push(running("c1"))
+  const result = await compactRows(h, h.state.rows)
+  assert.equal(result.metadata.nextdcp.author, "main", "the edit crossed the reload")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant"], "the episode ends at the staged boundary")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working.next, ["Verify the staged edit"])
+  assert.equal(await stagedRecord(h), undefined, "consumed at the cut, record and all")
+
+  // A round that ended meanwhile: a fresh instance's round end applies it, reading the session itself.
+  const ended = harness({ idle: 1 })
+  ended.state.rows = [user("u1", "work behind the main edit")]
+  await publishCheckpoint(ended, withNext(ended, ["Verify the staged edit"]))
+  await reload(ended)
+  await ended.controller.onRoundEnded("s")
+  await setImmediate()
+  assert.equal(ended.state.compact, 1, "a failed or interrupted round applies the restored staging")
+  ended.state.rows.push(running("c1"))
+  const cut = await compactRows(ended, ended.state.rows)
+  assert.equal(cut.metadata.nextdcp.author, "main")
+  assert.deepEqual((await ended.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant"])
+})
+
+test("the status of a reloaded session shows the staging its record restored", async () => {
   const h = harness({ idle: false, budget: false })
-  h.state.rows = [user("u1", "work")]
-  await publishCheckpoint(h, edit({ ...h.state.handoff.working, objective: "Uncommitted main proposal" }))
-  await h.controller.dispose()
-  h.controller = createController(h.ctx)
-  const result = await compactRows(h, [...h.state.rows, running("c1")])
-  assert.equal(result.metadata.nextdcp.author, "compactor")
-  assert.equal(h.state.prompts.length, 1)
-  assert.deepEqual((await h.store.getCheckpoint("c1")).working, h.state.handoff.working)
+  h.state.rows = [user("u1", "work so far")]
+  assert.match((await publishCheckpoint(h, {}, false)).output, /^Prepared:/)
+  await reload(h)
+  assert.equal((await h.controller.memoryStatus("s")).compaction, "pending", "the status shows the cut a reload kept")
+})
+
+test("a restored staging is judged where it lands: a cut since, or its round over, removes the record and restores nothing", async () => {
+  // A cut completed before the reload — a native one here — covers the boundary.
+  const covered = harness({ idle: 1 })
+  covered.state.rows = [user("u1", "work")]
+  await publishCheckpoint(covered, withNext(covered, ["Verify the staged edit"]))
+  covered.state.rows.push(native("c1", "a cut that bypassed the hook"))
+  await reload(covered)
+  await nextBuild(covered)
+  assert.equal(covered.state.compact, 0, "the first build requests nothing of a covered boundary")
+  assert.equal(await stagedRecord(covered), undefined, "and removes its record")
+  assert.match(await covered.controller.checkpointNow({}, callAt(2)), /^Prepared:/, "a fresh call stages over the landed cut")
+  assert.equal((await stagedRecord(covered)).checkpoint, "c1")
+
+  // The round ended and the boundary is gone with it: another round's work.
+  const over = harness({ idle: 1 })
+  over.state.rows = [user("u1", "work")]
+  await publishCheckpoint(over, {})
+  await reload(over)
+  over.state.rows = [user("u1", "work")]
+  over.state.info = { model, time: { busy: 2 } }
+  await over.controller.onRoundEnded("s")
+  await setImmediate()
+  assert.equal(over.state.compact, 0, "nothing is restored of a round that is over")
+  assert.equal(await stagedRecord(over), undefined)
+
+  // Within its own round the publication row may simply not be visible yet: the staging stands.
+  const same = harness({ idle: 1 })
+  same.state.rows = [user("u1", "work")]
+  await publishCheckpoint(same, {})
+  await reload(same)
+  same.state.rows = [user("u1", "work")]
+  await nextBuild(same)
+  assert.match(await same.controller.checkpointNow({}, toolContext), /^Already pending: a staged checkpoint is waiting for your next action\./)
+  assert.ok(await stagedRecord(same))
+})
+
+test("the idle backstop resumes a restored staging once — a notice sent before the reload included; a subagent never", async () => {
+  const h = harness({ idle: 1 })
+  h.state.rows = [user("u1", "work that the staged state means to continue")]
+  assert.match((await publishCheckpoint(h, withNext(h, ["Run the tests"]), true, callAt(1))).output, /edit staged/)
+  await reload(h)
+  h.state.rows.push(finish("step-final"))
+  await idleHook(h)
+  await setImmediate()
+  assert.deepEqual(h.state.synthetic, [{ sessionID: "s", text: RESUME_NOTICE, metadata: { source: "nextdcp" } }],
+    "a fresh instance resumes the round it finds stopped, the session's owner read at the restore")
+  assert.equal((await stagedRecord(h)).resumed, true, "continued once, in the record too")
+  await reload(h)
+  await idleHook(h)
+  assert.equal(h.state.synthetic.length, 1, "a second reload sends no second notice")
+  await idle(h)
+  const marker = await h.store.getDeferredCompaction()
+  assert.equal(marker.threshold, 0, "the restored staging is queued unconditionally")
+  assert.equal(marker.after, "step-final")
+  await h.controller.onPrompt({ ...prompt(), prompt: { text: "Now start the next task", files: [] } })
+  assert.equal(h.state.compact, 1, "the cut lands at the next prompt")
+  h.state.rows.push(running("c1"))
+  const result = await compactRows(h, h.state.rows)
+  assert.equal(result.metadata.nextdcp.author, "main", "with the edit as staged")
+  assert.deepEqual((await h.store.getCheckpoint("c1")).working.next, ["Run the tests"])
+
+  const sub = harness({ idle: 1 })
+  sub.state.info = { model, time: { busy: 1 }, parentID: "parent" }
+  sub.state.rows = [user("u1", "work that the staged state means to continue")]
+  await publishCheckpoint(sub, withNext(sub, ["Run the tests"]), true, callAt(1))
+  await reload(sub)
+  sub.state.rows.push(finish("step-final"))
+  await idleHook(sub)
+  assert.equal(sub.state.synthetic.length, 0, "a subagent reporting to its parent is never resumed, restored or not")
+})
+
+test("every clear of a staging removes its record with it, a re-stage replaces it, and only an unload's refusal keeps it", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {})
+  /** The record's removals, as the storage sees them. */
+  const removals = (h) => {
+    const removed = [], remove = h.storage.remove.bind(h.storage)
+    h.storage.remove = (key) => { if (key === STAGED_CUT) removed.push(key); return remove(key) }
+    return removed
+  }
+  // Outlived where a call finds it: a native cut landed mid-round since the staging.
+  const stale = harness({ idle: false, budget: false }), removed = removals(stale)
+  stale.state.rows = [user("u1", "work")]
+  await publishCheckpoint(stale, {}, false)
+  stale.state.rows.push(native("c1", "a cut that bypassed the hook"))
+  assert.match(await stale.controller.checkpointNow({}, callAt(2)), /^Prepared:/)
+  assert.equal(removed.length, 1, "the outlived record is removed before the new staging is written")
+  assert.equal((await stagedRecord(stale)).boundary, "assistant-2")
+
+  // Nothing to cut: a round that closed without new durable work.
+  const empty = harness({ idle: 1 }), gone = removals(empty)
+  empty.state.rows = [user("u1", "")]
+  await publishCheckpoint(empty, {}, false)
+  assert.ok(await stagedRecord(empty))
+  empty.state.rows = [user("u1", "")]
+  await empty.controller.onIdle("s")
+  await setImmediate()
+  assert.equal(gone.length, 1, "a staging with nothing to cut is cleared, record and all")
+  assert.equal(await stagedRecord(empty), undefined)
+
+  // A later call of the same round replaces it.
+  const again = harness({ idle: 1 })
+  again.state.rows = [user("u1", "work")]
+  assert.match((await publishCheckpoint(again, withNext(again, ["First"]), true, callAt(1))).output, /edit staged/)
+  assert.match((await publishCheckpoint(again, withNext(again, ["Second"]), true, callAt(2))).output, /^Prepared:.*Re-staged over the earlier call of this round.*edit staged/)
+  assert.equal((await stagedRecord(again)).boundary, "assistant-2", "the record names the boundary that stands")
+  again.state.rows.push(continuation("step-next"))
+  await nextBuild(again)
+  assert.equal(again.state.compact, 1)
+  again.state.rows.push(running("c1"))
+  await compactRows(again, again.state.rows)
+  assert.deepEqual((await again.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant-1", "assistant-2"], "the episode ends at the boundary that stands")
+  assert.deepEqual((await again.store.getCheckpoint("c1")).working.next, ["Second"])
+
+  // A refused apply spends the staging.
+  const refused = harness({ idle: false, budget: false }), spent = removals(refused)
+  refused.state.rows = [user("u1", "work so far")]
+  await publishCheckpoint(refused, {}, false)
+  refused.state.failAdmission = true
+  refused.state.rows.push(continuation("step-next"))
+  await nextBuild(refused)
+  assert.equal(spent.length, 1, "a refused apply is explicit: the record goes with the hold")
+  assert.equal(await stagedRecord(refused), undefined)
+
+  // The one refusal that keeps it: an instance unloading mid-apply hands the staging to the next.
+  const unloading = harness({ idle: false, budget: false }), kept = removals(unloading)
+  unloading.state.rows = [user("u1", "work so far")]
+  await publishCheckpoint(unloading, {}, false)
+  const compact = unloading.ctx.session.compact
+  unloading.ctx.session.compact = (_input, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }))
+  unloading.state.rows.push(continuation("step-next"))
+  await unloading.controller.onContext({ ...event(), messages: projectHistory(unloading.state.rows).messages })
+  await unloading.controller.dispose()
+  await setImmediate()
+  assert.equal(kept.length, 0, "an unloading instance removes nothing")
+  assert.ok(await stagedRecord(unloading), "the record outlives the instance that could not apply it")
+  assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("once nextdcp has reloaded; do not stage it again")),
+    "the model is told the cut lands after the reload, and not to stage it again")
+  unloading.ctx.session.compact = compact
+  unloading.controller = createController(unloading.ctx)
+  await nextBuild(unloading)
+  assert.equal(unloading.state.compact, 1, "the next instance applies it at its first build")
+})
+
+test("a record that is not a staging is dropped once and the build proceeds; the record is read once per instance, and a failed read is read again", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {})
+  const readsOf = (h) => h.storage.reads.filter((key) => key === STAGED_CUT).length
+  const malformed = harness({ idle: 1, budget: false })
+  malformed.storage.values.set(STAGED_CUT, "not json")
+  malformed.state.rows = [user("u1", "work")]
+  await nextBuild(malformed)
+  await malformed.controller.onRoundEnded("s")
+  await malformed.controller.onIdle("s")
+  await malformed.controller.onPrompt(prompt())
+  assert.ok((await malformed.controller.memoryStatus("s")).request, "the build ran as if no record existed")
+  const reads = readsOf(malformed)
+  assert.equal(warnings.mock.calls.filter((call) => String(call.arguments[0]).includes("a malformed staged cut's record was removed")).length, 1, "said once, whatever hook finds the record next")
+  assert.equal(await stagedRecord(malformed), undefined, "removed and forgotten")
+  assert.equal(malformed.storage.values.has(STAGED_CUT), false)
+  assert.equal(reads, 1, "read once")
+  await malformed.controller.onCompactionFinished("s")
+  malformed.state.rows.push(continuation("step-next")) // New work: the build's own request still covers the growth it measured.
+  assert.match(await malformed.controller.checkpointNow({}, toolContext), /^Prepared:/, "and a call stages as usual")
+  assert.ok(await stagedRecord(malformed), "its record replacing the malformed one")
+
+  // Read once per session per instance, whatever hook asks.
+  const once = harness({ idle: 1 })
+  once.state.rows = [user("u1", "work")]
+  await publishCheckpoint(once, {}, false)
+  await reload(once)
+  const before = readsOf(once)
+  await nextBuild(once)
+  await once.controller.onIdle("s")
+  await once.controller.onPrompt(prompt())
+  await setImmediate()
+  await once.controller.memoryStatus("s")
+  assert.equal(readsOf(once) - before, 1, "the new instance reads the record once")
+
+  // A read that fails is no verdict: the next hook reads the record again.
+  const retry = harness({ idle: 1 })
+  retry.state.rows = [user("u1", "work behind the main edit")]
+  await publishCheckpoint(retry, withNext(retry, ["Verify the staged edit"]))
+  await reload(retry)
+  const get = retry.storage.get.bind(retry.storage)
+  let attempts = 0
+  retry.storage.get = async (key) => {
+    if (key !== STAGED_CUT) return get(key)
+    if (++attempts === 1) throw new Error("disk unavailable")
+    return get(key)
+  }
+  await retry.controller.onRoundEnded("s")
+  await setImmediate()
+  assert.equal(retry.state.compact, 0, "nothing was restored of a record that could not be read")
+  assert.ok(warnings.mock.calls.some((call) => String(call.arguments[0]).includes("a staged cut's record could not be read; nothing was restored and the next hook reads it again")))
+  await retry.controller.onRoundEnded("s")
+  await setImmediate()
+  assert.equal(retry.state.compact, 1, "the next hook reads it again and applies the staging")
+  assert.equal(attempts, 2)
+})
+
+test("a record that cannot be written stages nothing: the session is left as the call found it, and an earlier staging stands", async (t) => {
+  t.mock.method(console, "warn", () => {})
+  const unsavable = (h) => { h.storage.fail = (key) => key === STAGED_CUT }
+  // Over nothing: no hold, and a later call stages as a first one would.
+  const h = harness({ idle: false, budget: false })
+  h.state.rows = [user("u1", "work so far")]
+  unsavable(h)
+  const input = edit({ ...h.state.handoff.working, objective: "UNSAVED_EDIT" })
+  assert.equal((await publishCheckpoint(h, input, true, callAt(1))).output, "Failed: the staged cut could not be saved, so this call staged nothing; call checkpoint_now again.")
+  assert.equal(await stagedRecord(h), undefined)
+  h.state.rows.push(continuation("step-next"))
+  await nextBuild(h)
+  assert.equal(h.state.compact, 0, "no hold leaked: the continuation applies nothing")
+  h.storage.fail = () => false
+  assert.match((await publishCheckpoint(h, input, true, callAt(2))).output, /^Prepared:.*edit staged/, "the retry stages, as a first call would")
+  assert.ok(await stagedRecord(h))
+
+  // The gate open at the entry is still open: nothing of the call answered it.
+  const gate = harness({ budget: 40 })
+  gate.state.rows = [user("u", "x".repeat(800))]
+  await armGate(gate)
+  unsavable(gate)
+  assert.match(await gate.controller.checkpointNow({}, toolContext), /^Failed: the staged cut could not be saved/)
+  assert.equal(await gate.store.getDeferredCompaction(), undefined, "the call wrote no marker of its own")
+  await gate.controller.onIdle("s")
+  await setImmediate()
+  assert.equal((await gate.store.getGateStats()).repaid, 1, "the gate's crossing is repaid as if no call had answered it")
+
+  // A base refused earlier this round is not spent by a call that staged nothing.
+  const base = harness({ idle: false, budget: false })
+  base.state.rows = [user("u1", "Ship Issue 2.")]
+  assert.match((await publishCheckpoint(base, oversized())).output, /^Not admitted: the merged state/)
+  unsavable(base)
+  assert.match((await publishCheckpoint(base, shrunk(), true, callAt(2))).output, /^Failed: the staged cut could not be saved/)
+  base.storage.fail = () => false
+  assert.match((await publishCheckpoint(base, shrunk(), true, callAt(3))).output, /^Prepared:.*Built over the refused edit of this round: the archive \(written \d+ steps? ago\) and the objective carry from it/,
+    "the refused base survived the failed call")
+
+  // An earlier staging stands, record and all.
+  const earlier = harness({ idle: 1 })
+  earlier.state.rows = [user("u1", "work")]
+  assert.match((await publishCheckpoint(earlier, withNext(earlier, ["First"]), true, callAt(1))).output, /edit staged/)
+  const record = await stagedRecord(earlier)
+  unsavable(earlier)
+  const second = await publishCheckpoint(earlier, withNext(earlier, ["Second"]), true, callAt(2))
+  assert.match(second.output, /^Failed: the staged cut could not be saved, so this call staged nothing; call checkpoint_now again\. The earlier staged edit stands and its cut lands at your next step\./)
+  assert.deepEqual(await stagedRecord(earlier), record, "the earlier record is untouched")
+  earlier.storage.fail = () => false
+  earlier.state.rows.push(continuation("step-next"))
+  await nextBuild(earlier)
+  assert.equal(earlier.state.compact, 1)
+  earlier.state.rows.push(running("c1"))
+  await compactRows(earlier, earlier.state.rows)
+  assert.deepEqual((await earlier.store.getCheckpoint("c1")).episode.rowIDs, ["u1", "assistant-1"], "the earlier staging's cut lands at its own boundary")
+  assert.deepEqual((await earlier.store.getCheckpoint("c1")).working.next, ["First"])
+})
+
+test("a fork's child restores nothing: the staged cut is its parent's alone", async () => {
+  const h = harness()
+  const first = await compactRows(h, [user("u1", "parent original"), running("c1")])
+  const checkpoint = completed("c1", first)
+  h.state.rows = [checkpoint, user("u2", "work behind the staged edit")]
+  assert.match((await publishCheckpoint(h, withNext(h, ["Verify the staged edit"]), true, callAt(1))).output, /edit staged/)
+  assert.ok(await stagedRecord(h))
+  // The host lists the parent's messages in the child; the archive import copies rows and calls, never the staging.
+  const child = [...h.state.rows, continuation("step-next")].map((row) => row.id === checkpoint.id ? { ...row, id: "copied-c1" } : row)
+  const context = h.ctx.session.context
+  h.ctx.session.context = async ({ sessionID }) => sessionID === "child" ? child : context({ sessionID })
+  h.ctx.session.get = async ({ sessionID }) => owned(sessionID === "child" ? { fork: { sessionID: "s", boundary: { type: "through", messageID: "c1" } } } : h.state.info)
+  await h.controller.onFork("child")
+  assert.equal(await createStore(h.storage, "child").getStagedCut(), undefined, "the import copies no staging")
+  assert.equal((await createStore(h.storage, "child").getCheckpoint("copied-c1")).episode.id, "E1", "the cut itself is inherited")
+  await h.controller.onContext({ ...event("child"), messages: projectHistory(child).messages })
+  await setImmediate()
+  assert.equal(h.state.compact, 0, "the child's continuation applies nothing: the parent's staging is not its own")
+  h.state.rows.push(continuation("step-next"))
+  await nextBuild(h)
+  assert.equal(h.state.compact, 1, "while the parent's own continuation lands it")
 })
 
 test("a concurrent duplicate cannot overwrite the proposal that owns admission", async () => {

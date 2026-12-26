@@ -209,7 +209,9 @@ remains to prevent stale instances from recreating the archive. A plugin unload
 (a reload or a shutdown) closes admission without a tombstone: a checkpoint or
 recall call that reaches the unloading instance is refused as `nextdcp is
 unloading` and told to call again once the plugin has reloaded, where a
-deleted session's is refused as a closed archive.
+deleted session's is refused as a closed archive. A staged cut already made
+survives the unload: its record (`staged-cut`) is restored at the reloaded
+plugin's next hook and judged there, a stale one removed.
 
 Forks copy their inherited checkpoint chain and original rows/tool calls
 into independent storage. Copied checkpoint IDs are matched against the

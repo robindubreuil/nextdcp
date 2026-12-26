@@ -501,4 +501,8 @@ through host outcomes and `/memory`; the tool never waits for the cut that needs
 its own step to finish. A plugin reload is not a refusal of the edit either: the
 call that reaches the unloading instance is told `nextdcp is unloading —
 nothing was staged; call again once it has reloaded`, where a deleted session's
-is told its archive is closed.
+is told its archive is closed. A staging already made survives the reload: its
+record is restored at the reloaded plugin's next hook and judged there — a
+revert, a cut landed since or an ended round makes it stale and nothing is
+restored — and its cut then lands at the next step boundary or round end as it
+would have, with the edit. Do not stage it again.
