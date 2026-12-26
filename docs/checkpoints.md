@@ -291,7 +291,9 @@ checkpoint_now({
   — never a native cut for a label.
 - There is **no arbitrary edit-payload cap**, and nothing is ever truncated. The
   state its author writes is measured as rendered — the kept rules apart, by
-  their own weight, since they ride every cut whole and are no author's to cut —
+  their own weight, since they ride every cut whole and are no author's to cut;
+  the archive note apart too, since 0.65.0, a second document under the same
+  ceiling (below) —
   and no size under `memory.budget` (default 2k)
   is a finding: the result states it and the edit commits whole. Above the budget
   an edit whose weight is its `state` **spills** first: the fewest of its longest
@@ -310,23 +312,44 @@ checkpoint_now({
   the edit as sent and where to cut —
   `the merged state is ~2160 tokens (kept rules ~540, counted apart), above the
   2000 ceiling by ~160: cut at least ~160, more rather than less; heaviest:
-  state ~1500 (31 items), archive note ~400, next ~260` — the size the author's
-  own, the rules named apart so its count reconciles; every section of at least
+  state ~1500 (31 items), next ~260` — the size the author's own, the rules
+  named apart so its count reconciles; every section of at least
   a twentieth of the ceiling (~100 tokens at the default), heaviest first, at
   most three, and never the rules: no lever here, their levers are the result's
   to name (below) — then the repair:
-  move the detail, then send the heaviest of `state`, `next`, `lanes` and the
-  archive note alone at the size it lands — `send state alone at ~1140 tokens or
+  move the detail, then send the heaviest of `state`, `next` and `lanes` alone
+  at the size it lands — `send state alone at ~1140 tokens or
   less (now ~1500), leaving the other fields out — they carry from this edit:
   {"working":{"state":[…]}}`: the overshoot out, then 200 tokens or half the
   overshoot more, whichever is larger, rounded down to tens, for the author's
   count against the tool's; never the rules, since the kept ones shrink nothing.
-  A list lands at no less than 100 tokens, the note at no less than its
-  200-token target: under that the heavy ones are named to shorten together,
+  A list lands at no less than 100
+  tokens: under that the heavy ones are named to shorten together,
   with the call that sends them and no second count; when even together they
   would leave under 100, or no field is heavy, the repair stays the plain
   re-send of the changed fields, shorter or empty — or send `{}` for compactor
-  generation. A refused edit stays the round's base: the next call of the same
+  generation. **The archive note** (since 0.65.0) is a second document under
+  the same `memory.budget`, judged on its own rendered block, heading included
+  — never a lever of the state's, and never a reason to spill or not to spill.
+  Over the ceiling alone, the state fitting, the edit is **not admitted**:
+  `the archive note is ~2100 tokens, above the 2000 ceiling on its own by ~100 —
+  the working state fits (~900 tokens): keep the cut's conclusions — what you
+  concluded and why, what is ruled out, what is still unsure — at its 150-word
+  target, then send the archive alone at ~1800 tokens or less (now ~2100),
+  leaving the other fields out — they carry from this edit:
+  {"archive":"Title: <name>\n…"} — or send {} for compactor generation`:
+  the state's rule for a landing, on the note's own overshoot, and the same
+  three tails — over a staged edit the earlier staging stands, over a bare
+  boundary the retry is the next step's only call. Over both, one refusal
+  names both overshoots — `above the 2000 ceiling by ~160, and the archive note
+  ~2400, above it on its own by ~400` — carries the note to its target in the
+  state's clause, and one call repairs both: `send state and the archive alone
+  — state at ~1140 tokens or less (now ~1500), the archive at ~1800 tokens or
+  less (now ~2400) — leaving the other fields out — they carry from this edit:
+  {"working":{"state":[…]},"archive":"Title: <name>\n…"}`; with no lever,
+  `re-send the changed fields and the archive alone, both shorter`. The
+  150-word target is not this ceiling: a note between the two is kept as sent
+  and told its count (above). A refused edit stays the round's base: the next call of the same
   round over the same checkpoint sends only what it shortened — the archive and
   the fields it leaves out carry from the refused edit, and a field it does send
   replaces its list, empty included, which is how the state shrinks. That
@@ -349,7 +372,8 @@ checkpoint_now({
   reports what the edit became — item counts, estimated size (past three quarters
   of the ceiling with its headroom: `~1873 tokens, ~127 under the 2000 ceiling`),
   the kept rules by their own weight, apart from that size (`; kept rules ~540,
-  counted apart`),
+  counted apart`), the archive note's too (`; archive note ~300, counted
+  apart`, its own headroom past three quarters of the ceiling),
   its lanes by status (`Lanes: 3 (1 done,
   1 active, 1 pending).`), what it did to the objective and the lanes, a spill
   when one landed, as above, each
@@ -424,17 +448,30 @@ E<n>` opens one objective's episodes, `catalog E<n>` one note, `catalog all` eve
 note. A cut that found something ends its summary
 with **`Last cut: …`**: a state past three quarters of the ceiling, whichever
 author wrote it — its distance to the ceiling on the author's own size, the
-kept rules by their weight (`The working state is ~1873 tokens, ~127 under the
-2000 ceiling, the kept rules ~540 counted apart; heaviest: …`) and the heavy
+kept rules by their weight, and since 0.65.0 the archive note by its own weight
+(`The working state is ~1873 tokens, ~127 under the
+2000 ceiling, the kept rules ~540 counted apart, the archive note ~300 counted
+apart; heaviest: …`) and the heavy
 sections its next
-author can shorten, by weight alone — the rules left out of `heaviest`, being
+author can shorten, by weight alone — the rules and the archive note left out
+of `heaviest`, being
 no lever to aim: a retire is the user's act, and a gather needs a pair only the
 digest's nudge names — and the cut clause when a generated state stands over
 the ceiling; kept rules alone over the ceiling are their own entry, at any
 state size (`The kept rules alone are ~2140 tokens, over the 2000 ceiling, and
 ride whole: gather near-duplicates with replaces; retire only what the user
 withdrew, quoting their words.`), and the user is warned by a notice row, since
-only their words retire a rule — entries dropped at the cut (an unproven
+only their words retire a rule; since 0.65.0 the archive note alone over the
+ceiling is its own entry too, at any state size, with its one lever (`The
+working state is ~900 tokens, the archive note ~2100 counted apart, ~100 over
+the 2000 ceiling on its own: keep the cut's conclusions — what you concluded
+and why, what is ruled out, what is still unsure — at its 150-word target`) —
+the shape an over-long note lands in: a compactor's handoff stands over it, and
+the next edit is the one to shorten it; over both, the state's clause carries
+the note to its target (`~160 over the 2000 ceiling, the archive note ~2400
+counted apart, ~400 over the 2000 ceiling on its own: cut at least ~160, more
+rather than less, and the archive note to its 150-word target; heaviest: …`) —
+entries dropped at the cut (an unproven
 rule or retirement, an unknown reference, an unreadable lane), what the cut did
 to the objective and the lanes (`Objective reworded — was: "…"`, or `Objective
 reworded — edits: "old" → "new"` for a near reword, open lanes that

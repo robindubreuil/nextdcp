@@ -11,17 +11,19 @@ import { tokens } from "./tokens.ts"
 import { measureWorking, SPILL_KEPT, type Handoff, type Section, type SpillBatch, type WorkingMemory } from "./working.ts"
 
 /** A landed spill: the handoff as it stands after it and its measure, the items that moved and
- *  the batch naming them — and the state as it stood before, for the refusal when the write fails. */
+ *  the batch naming them — and the state as it stood before, for the refusal when the write fails.
+ *  The archive note is the same before and after: a spill moves state items alone. */
 export type Spill = {
   readonly file: string
   readonly handoff: Handoff
   readonly size: number
   readonly rules: number
+  readonly note: number
   readonly sections: readonly Section[]
   /** The items moved, in the batch's order: longest first. */
   readonly moved: readonly string[]
   readonly batch: SpillBatch
-  readonly before: { readonly size: number; readonly rules: number; readonly sections: readonly Section[] }
+  readonly before: { readonly size: number; readonly rules: number; readonly note: number; readonly sections: readonly Section[] }
 }
 /** Room under the ceiling the plan insists on: the estimate is not exact, and the cut
  *  re-judges the same state under its own headings. */
@@ -62,7 +64,7 @@ export function planSpill(handoff: Handoff, budget: number, through: string, gap
       spilled: { file, batches: [...(working.spilled?.file === file ? working.spilled.batches : []), batch].slice(-SPILL_KEPT) } }
     const { size, sections, rules } = measureWorking(trial, through, gap, conclusions)
     if (size <= budget - MARGIN && (sections.find((section) => section.name === "state")?.size ?? 0) >= FLOOR)
-      return { file, handoff: { ...handoff, working: trial }, size, rules, sections, moved: moved.map(({ item }) => item), batch, before: { size: before.size, rules: before.rules, sections: before.sections } }
+      return { file, handoff: { ...handoff, working: trial }, size, rules, note: before.note, sections, moved: moved.map(({ item }) => item), batch, before: { size: before.size, rules: before.rules, note: before.note, sections: before.sections } }
   }
   return undefined
 }

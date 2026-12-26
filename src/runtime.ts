@@ -5,7 +5,7 @@ import { tokens, type ArchivedCall, type Part } from "./tokens.ts"
 import { adoptNative, BUILD, episodeRows, noted, planCut, renderCarried, renderHandoff, resolveMemory, type Checkpoint, type Episode, type Pending, type Row } from "./memory.ts"
 import { budgetGateNotice, carriedNotice, checkpointReminder, CHECKPOINT_NOW_DESCRIPTION, METHOD_NOTICE, RECALL_DESCRIPTION, RECALL_INPUT, RESUME_NOTICE, workingPrompt } from "./prompts.ts"
 import { minute, planSpill, spillFile, writeSpill, type Spill } from "./spill.ts"
-import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, heaviestLine, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, RULES_FIELD, RULES_FIELD_ALIAS, RULE_LEVERS, rulesOver, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
+import { anchored, asRule, batchKey, budgetFailure, cutClause, DEFAULT_MEMORY_BUDGET, drifting, episodeNote, HandoffError, handoffShell, heaviestLine, laneBoundary, laneFindings, LANGUAGE_FAILURE, languageFailure, lanesOf, LostRules, measureWorking, nearDuplicates, needsArchive, NOTE_LEVER, noteFailure, noteRetry, parseHandoff, readAsNote, refusedNote, resentNote, retryClause, RULES_FIELD, RULES_FIELD_ALIAS, RULE_LEVERS, rulesOver, sectionAdvice, withRefusalsOf, type Handoff, type HandoffBase, type Rule, type Section } from "./working.ts"
 import { userSources, type UserSource } from "./user-sources.ts"
 import { OPEN, TEXT } from "./outcome.ts"
 import { catalogLine, eraAt, formatCatalog, formatCatalogEntry, formatObjective, type CatalogEntry } from "./catalog.ts"
@@ -62,9 +62,9 @@ type Proposal = { readonly checkpoint: string | null; readonly evidence: Evidenc
  *  `checkpoint` is the active checkpoint at the staging, what tells a restored staging from one
  *  a cut has outlived. */
 type Hold = { readonly boundary: string; readonly round: Round; readonly at: number; readonly checkpoint: string | null; readonly proposal?: Proposal; resumed?: boolean }
-/** A handoff measured as the cut would store it: its summary, size, the sections
- *  that size is made of, and its generator. */
-type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly rules: number; readonly sections: readonly Section[]; readonly generator?: string }
+/** A handoff measured as the cut would store it: its summary, size, the archive
+ *  note's weight apart, the sections that size is made of, and its generator. */
+type Settled = { readonly handoff: Handoff; readonly summary: string; readonly size: number; readonly rules: number; readonly note: number; readonly sections: readonly Section[]; readonly generator?: string }
 type Memory = ReturnType<typeof resolveMemory>
 /** Standing rules alone past this are mostly task steps and restatements: said
  *  once, in the tool result, where the author can gather them. */
@@ -156,7 +156,7 @@ const carry = (carries: readonly string[]): string => {
   return alone !== undefined ? `${alone} ${/rules|retirements|lanes|references$/.test(alone) ? "carry" : "carries"} from it`
     : `${carries.slice(0, -1).join(", ")} and ${carries.at(-1)} carry from it`
 }
-const digest = (handoff: Handoff, size: number, rules: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"], sent = 0): string => {
+const digest = (handoff: Handoff, size: number, rules: number, budget: number, previous: readonly (string | Rule)[], was?: HandoffBase["working"], sent = 0, note = 0): string => {
   const { state, next, constraints } = handoff.working
   const before = ruleTexts(previous), admitted = constraints.filter((rule) => !before.includes(rule.rule))
   const lanes = lanesOf(handoff.working)
@@ -172,7 +172,11 @@ const digest = (handoff: Handoff, size: number, rules: number, budget: number, p
   const apart = !rules ? "" : `; kept rules ~${rules}, counted apart${rules > budget
     ? `, over the ${budget} ceiling and riding whole: ${RULE_LEVERS}${pairs.length ? ` (${pairs.join("; ")})` : ""}`
     : rules > RULE_TARGET ? `: add only rules that outlive this task, and gather near-duplicates with replaces${pairs.length ? ` (${pairs.join("; ")})` : ""}` : ""}`
-  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} kept rules${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : sent === 0 ? " (none new)" : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}${apart}.` +
+  // The archive note is its own document under the same ceiling: named whenever it rides, as the
+  // rules are, with its distance past three quarters. Over it, an edit was refused; a generated
+  // handoff rides whole, and the cut's note says so (sizeFinding).
+  const archive = note > 0 ? `; archive note ~${note}, counted apart${headroom(note, budget) ? `, ${headroom(note, budget)}` : ""}` : ""
+  return `Merged state: ${state.length} state, ${next.length} next, ${constraints.length} kept rules${admitted.length ? ` (admitted: ${admitted.map((rule) => `"${rule.rule}"`).join("; ")})` : sent === 0 ? " (none new)" : ""}, ~${size} tokens${headroom(size, budget) ? `, ${headroom(size, budget)}` : ""}${apart}${archive}.` +
     (lanes.length ? ` Lanes: ${lanes.length} (${spread.join(", ")}).` : "") +
     (findings.length ? ` ${findings.join(" ")}` : "") +
     (atCut ? ` State at the cut: ${atCut}.` : "") +
@@ -185,13 +189,21 @@ const digest = (handoff: Handoff, size: number, rules: number, budget: number, p
  *  the next edit's author reads the summary, never the result a staging digest
  *  lived in — a digest's distance was shown before 14 of 16 near misses and
  *  stopped none. Past three quarters of the ceiling it names the distance — on
- *  the author's own size, the kept rules apart — and where the weight sits that
- *  the next edit's author can move; over it, what to cut. Nothing below the zone. */
-const sizeFinding = (size: number, budget: number, sections: readonly Section[], rules: number): string => {
-  const distance = headroom(size, budget)
-  if (!distance) return ""
+ *  the author's own size, the kept rules and the archive note apart — and where
+ *  the weight sits that the next edit's author can move; over it, what to cut.
+ *  The note's distance rides with it whenever the state is in the zone, and
+ *  over the ceiling on its own it is named with its one lever — alone when the
+ *  state is small, since that is the shape an over-long note lands in: a
+ *  compactor's handoff can stand over it, and the next edit is the one to
+ *  shorten it. Over both, the state's clause carries the note to its target,
+ *  as the refusal does: one colon, one clause. */
+const sizeFinding = (size: number, budget: number, sections: readonly Section[], rules: number, note: number): string => {
+  const distance = headroom(size, budget), over = note > budget, both = size > budget
+  if (!distance && !over) return ""
   const weights = heaviestLine(sections, budget)
-  return `The working state is ~${size} tokens, ${distance}${rules ? `, the kept rules ~${rules} counted apart` : ""}${size > budget ? `: ${cutClause(size, budget)}` : ""}${weights ? `; ${weights}` : ""}.`
+  const distanceOf = headroom(note, budget)
+  const archive = note > 0 ? `, the archive note ~${note} counted apart${over ? `, ${distanceOf} on its own${both ? "" : `: ${NOTE_LEVER}`}` : distanceOf ? `, ${distanceOf}` : ""}` : ""
+  return `The working state is ~${size} tokens${distance ? `, ${distance}` : ""}${rules ? `, the kept rules ~${rules} counted apart` : ""}${archive}${both ? `: ${cutClause(size, budget)}${over ? ", and the archive note to its 150-word target" : ""}` : ""}${weights ? `; ${weights}` : ""}.`
 }
 // The working state covers the whole cut and originals stay recallable, so no
 // verbatim host tail rides beside it: a non-ID keepID tells OpenCode to keep none.
@@ -1117,8 +1129,8 @@ export function createController(context: Plugin.Context) {
       let chosen: Settled | undefined
       const prior: HandoffBase = existing // a checkpoint's shape already: its working state, or only its constraints
       const settle = (handoff: Handoff, generator?: string): Settled => {
-        const { rendered, size, rules, sections } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
-        return { handoff, summary: rendered, size, rules, sections, ...(generator ? { generator } : {}) }
+        const { rendered, size, rules, note, sections } = measureWorking(handoff.working, id, gap, episodeNote(handoff.archive).body)
+        return { handoff, summary: rendered, size, rules, note, sections, ...(generator ? { generator } : {}) }
       }
       let author: Checkpoint["author"] = "compactor"
       const proposal = staged?.proposal
@@ -1138,13 +1150,14 @@ export function createController(context: Plugin.Context) {
           if (stale) throw new HandoffError(stale)
           const handoff = await parseArchived(event.sessionID, existing,
             (archived) => parseHandoff(handoffShell(proposal.handoff), prior, transcriptRows, ids, archived, true))
-          // Re-judged at the cut under the cut's own limits. The staged edit is a
-          // main model's: a drifting note or an oversized state refuses it outright.
-          // Bare, without the sections: the text reaches the next context beside a
-          // state generated in its place, where its advice would be stale.
+          // Re-judged at the cut under the cut's own limits, each document alone. The staged edit
+          // is a main model's: a drifting note, an oversized state or an oversized archive note
+          // refuses it outright. Bare, without the sections: the text reaches the next context
+          // beside a state generated in its place, where its advice would be stale.
           // Re-read from canonical keys, it reads nothing itself: the reads its author was told of ride with it.
           const settled = settle(proposal.handoff.readAs ? { ...anchored(handoff), readAs: proposal.handoff.readAs } : anchored(handoff))
           if (settled.size > memoryBudget) throw new HandoffError(budgetFailure(settled.size, memoryBudget))
+          if (settled.note > memoryBudget) throw new HandoffError(noteFailure(settled.note, memoryBudget))
           if (handoff.refused.length) await warnCycle(`The staged checkpoint edit lost entries at the cut: ${refusedNote(handoff.refused)}.`)
           chosen = settled
           author = "main"
@@ -1163,11 +1176,14 @@ export function createController(context: Plugin.Context) {
           candidates.push(settled)
           throw new LostRules(`the handoff dropped ${lost.length} proposed constraint${lost.length === 1 ? "" : "s"} that no user message proves and no standing rule repeats: ${refusedNote(lost)}. Prove each from the user's words — a quote copied verbatim from one message — or leave it out`)
         }
-        // Prose not in English or a state over budget leaves a valid state: keep it, and
-        // spend the repair on the defect when the lost rules left one.
-        if (drifting(result) || settled.size > memoryBudget) {
+        // Prose not in English, a state over budget or an archive note over its own ceiling
+        // leaves a valid state: keep it, and spend the repair on the defect when the lost
+        // rules left one. The state's refusal is the first: the one refusal names both when
+        // both are over, and the note's alone only when the state fits.
+        if (drifting(result) || settled.size > memoryBudget || settled.note > memoryBudget) {
           candidates.push(settled)
-          throw new HandoffError(drifting(result) ? languageFailure(result.noteDrift === true, result.proseDrift ?? []) : budgetFailure(settled.size, memoryBudget, settled.sections))
+          throw new HandoffError(drifting(result) ? languageFailure(result.noteDrift === true, result.proseDrift ?? [])
+            : settled.size > memoryBudget ? budgetFailure(settled.size, memoryBudget, settled.sections, settled.note) : noteFailure(settled.note, memoryBudget))
         }
         chosen = settled
       }
@@ -1215,19 +1231,21 @@ export function createController(context: Plugin.Context) {
         if (!candidates.length) throw new Error("No bounded handoff")
         // The candidate with the least defect stands: in budget and in English before
         // one that dropped fewer rules, then the one that dropped fewer, then the
-        // shortest. A note not in English is reduced to the episode's name: never
-        // native compaction for a label; prose not in English is kept and named.
+        // shortest. Each document is judged alone against the ceiling — the state,
+        // the archive note — and the shortest by both together. A note not in
+        // English is reduced to the episode's name: never native compaction for a
+        // label; prose not in English is kept and named.
         const lostBy = (item: Settled) => item.handoff.refused.filter((one) => one.lost).length
-        const defect = (item: Settled) => [drifting(item.handoff) || item.size > memoryBudget, lostBy(item), item.size]
+        const defect = (item: Settled) => [drifting(item.handoff) || item.size > memoryBudget || item.note > memoryBudget, lostBy(item), item.size + item.note]
         const before = (one: readonly (boolean | number)[], other: readonly (boolean | number)[]) =>
           one[0] !== other[0] ? !one[0] : Number(one[1]) !== Number(other[1]) ? Number(one[1]) < Number(other[1]) : Number(one[2]) < Number(other[2])
         const best = candidates.reduce((best, item) => before(defect(item), defect(best)) ? item : best)
-        const shortest = candidates.reduce((shortest, item) => (item.size < shortest.size ? item : shortest))
+        const shortest = candidates.reduce((shortest, item) => (item.size + item.note < shortest.size + shortest.note ? item : shortest))
         reduced = best.handoff.noteDrift === true
         chosen = settle(reduced ? { ...best.handoff, archive: `Title: ${id}` } : best.handoff, best.generator)
         const why = defect(best)[0] !== defect(shortest)[0] ? "the valid handoff in budget and in English over a shorter defective one"
           : `the valid handoff that dropped the fewest proposed constraints (${lostBy(best)}; the shortest dropped ${lostBy(shortest)})`
-        await warnCycle(`${chosen.size > memoryBudget ? `Working state exceeded its budget (${chosen.size} > ${memoryBudget} estimated tokens); ` : ""}accepted ${best === shortest ? "the shortest valid handoff" : why} rather than falling back to unbounded native compaction${reduced ? `; its archive note was reduced to "Title: ${id}" (${LANGUAGE_FAILURE})` : ""}.`)
+        await warnCycle(`${chosen.size > memoryBudget ? `Working state exceeded its budget (${chosen.size} > ${memoryBudget} estimated tokens); ` : ""}${chosen.note > memoryBudget ? `The archive note exceeded its ceiling (${chosen.note} > ${memoryBudget} estimated tokens, counted apart); ` : ""}accepted ${best === shortest ? "the shortest valid handoff" : why} rather than falling back to unbounded native compaction${reduced ? `; its archive note was reduced to "Title: ${id}" (${LANGUAGE_FAILURE})` : ""}.`)
       }
       // Said once, by the handoff that stands, for every attempt: a rule the compactor
       // proposed without proof is dropped, not kept on trust — a user instruction may be
@@ -1235,7 +1253,7 @@ export function createController(context: Plugin.Context) {
       // One an earlier attempt dropped stays named unless the repair proved it. An entry
       // quoting the prompt being admitted (`queued`) is no such loss: the user's message
       // enters the context beside the summary, and the next cut holds it as a row.
-      const { handoff: stood, summary, size, rules, sections, generator } = chosen
+      const { handoff: stood, summary, size, rules, note: archiveNote, sections, generator } = chosen
       const handoff = withRefusalsOf(stood, candidates.map((item) => item.handoff).filter((one) => one !== stood))
       if (author === "compactor") {
         const dropped = handoff.refused.filter((item) => item.kind === "constraint" && !item.queued)
@@ -1260,7 +1278,7 @@ export function createController(context: Plugin.Context) {
       const unreferenced = !stagedFailure || !stagedSpill || !orphaned.length ? ""
         : `; its batch${orphaned.length === 1 ? ` ${orphaned[0].at} in ${stagedSpill.file} is` : `es ${orphaned.map((batch) => batch.at).join(", ")} in ${stagedSpill.file} are`} unreferenced`
       const note = [
-        sizeFinding(size, memoryBudget, sections, rules),
+        sizeFinding(size, memoryBudget, sections, rules, archiveNote),
         // For either author, at any size: the cut lands, and the finding rides every context until the next cut.
         rulesOver(rules, memoryBudget) ? `${rulesOver(rules, memoryBudget)}.` : "",
         handoff.refused.length ? `Dropped at the cut: ${refusedNote(handoff.refused)}.` : "",
@@ -2192,9 +2210,13 @@ export function createController(context: Plugin.Context) {
       const whole = carriedHandoff ? withRefusalsOf(parsed, [carriedHandoff]) : parsed
       // The ceiling is the one hard limit, refused with its repair: the model is
       // here to make it. Under it, size is a fact about the edit, never a failure.
-      // The size is the author's own — the kept rules ride apart and are no lever
-      // here — and it names the edit as sent, whatever a spill has moved out of it since.
-      const refuse = ({ size, rules, sections }: { readonly size: number; readonly rules: number; readonly sections: readonly Section[] }): never => {
+      // Two documents ride under it, each judged on its own: the working state —
+      // the author's own, the kept rules and the archive note apart, neither a lever
+      // here — and the archive note. The state's refusal names the note only when it
+      // is over on its own, in the same refusal, with the one call repairing both; the
+      // note's alone is said only where the state fits. The sizes name the edit as sent,
+      // whatever a spill has moved out of it since.
+      const refuse = ({ size, rules, note, sections }: { readonly size: number; readonly rules: number; readonly note: number; readonly sections: readonly Section[] }): never => {
         const advice = sectionAdvice(size, memoryBudget, sections)
         // Size keeps a base only from a step that can carry a cut — one that cannot keeps its
         // edit as a base at the regenerate path, below —: this handoff passed every check but its
@@ -2208,14 +2230,22 @@ export function createController(context: Plugin.Context) {
         const baseKept = typeof record !== "string"
         if (!staged?.proposal) entry.refused = baseKept ? { round, checkpoint, handoff: whole, steps: record, archiveStep } : undefined
         const stands = staged ? `. The earlier staged ${staged.proposal ? "edit" : "boundary"} stands and its cut lands at your next step` : ""
-        throw new HandoffError(`${TEXT.size}${size} tokens${rules ? ` (kept rules ~${rules}, counted apart)` : ""}, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${advice ? `: ${advice}` : ""}; ${DETAIL}${typeof record === "string"
+        const over = size > memoryBudget, noteOver = note > memoryBudget
+        // The repair, by what is over: the state's clause with the note riding it, or the note alone.
+        const retry = over ? retryClause(size, memoryBudget, sections, noteOver ? note : undefined) : noteRetry(note, memoryBudget)
+        const tails = typeof record === "string"
           ? `: ${record} Nothing carries from this edit: send it whole and shorter${stands}`
           : staged?.proposal ? stands
-          : `, then ${retryClause(size, memoryBudget, sections)} — or send {} for compactor generation${staged ? ", either as the only call of your next step: any other tool call lands the cut at the staged boundary, the compactor generating" : ""}`}`)
+          : `, then ${retry} — or send {} for compactor generation${staged ? ", either as the only call of your next step: any other tool call lands the cut at the staged boundary, the compactor generating" : ""}`
+        if (!over) throw new HandoffError(`${TEXT.note}${note} tokens, above the ${memoryBudget} ceiling on its own by ~${note - memoryBudget} — the working state fits (~${size} tokens): ${NOTE_LEVER}${tails}`)
+        throw new HandoffError(`${TEXT.size}${size} tokens${rules ? ` (kept rules ~${rules}, counted apart)` : ""}, above the ${memoryBudget} ceiling by ~${size - memoryBudget}${noteOver ? `, and the archive note ~${note}, above it on its own by ~${note - memoryBudget}` : ""}${advice ? `: ${advice}` : ""}; ${DETAIL}${noteOver ? ", and the archive note to its 150-word target" : ""}${tails}`)
       }
       let handoff = whole
       const gap = existing.episodes.some((item) => item.gap), conclusions = episodeNote(handoff.archive).body
       const measured = measureWorking(handoff.working, "next", gap, conclusions)
+      // The archive note is judged first, alone: over, the edit is refused whatever a spill
+      // could do for the state — and no spill is written for an edit refused.
+      if (measured.note > memoryBudget) refuse(measured)
       // An edit whose weight is its state moves its longest items, verbatim, to the session's
       // spill file and points at them, when the fewest that land under the ceiling leave a
       // state worth carrying. No plan lands, and the refusal stands as ever.
@@ -2225,11 +2255,11 @@ export function createController(context: Plugin.Context) {
         if (!spill) refuse(measured)
         else handoff = spill.handoff
       }
-      const { size, rules, sections } = spill ?? measured
+      const { size, rules, note, sections } = spill ?? measured
       // A refused edit is the parse base alone: the retry takes the committed state's
       // place, so its digest compares against that, as the refused edit's own would have.
       const committed = carriedHandoff ? existing : undefined
-      notes = ` ${digest(handoff, size, rules, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working, sentRules(composed))}`
+      notes = ` ${digest(handoff, size, rules, memoryBudget, committed?.constraints ?? base?.working?.constraints ?? existing.constraints, committed?.working ?? base?.working ?? existing.working, sentRules(composed), note)}`
       if (handoff.readAs?.length) notes += `${TEXT.readAs}${readAsNote(handoff.readAs)}.`
       if (decoded.reads.length) notes += `${TEXT.listsFromText}${decoded.reads.join(", ")}.`
       if (handoff.refused.length) notes += `${TEXT.dropped}${refusedNote(handoff.refused)}.`

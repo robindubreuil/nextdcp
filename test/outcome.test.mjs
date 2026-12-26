@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { CLASSES, dropped, dropReason, head, read, reasons, refusal, REFUSALS } from "../src/outcome.ts"
-import { LANGUAGE_FAILURE } from "../src/working.ts"
+import { LANGUAGE_FAILURE, NOTE_LEVER } from "../src/working.ts"
 
 // A staged result as the runtime writes it: its opening, the edit's validation,
 // the digest of the merged state, the notes, and how to go on.
@@ -234,6 +234,10 @@ test("refusal: the class a call refused, failed or staged no edit under — once
   assert.equal(classOf("", "error", "tool.execution", 'Invalid arguments for tool "checkpoint_now":\n- working: Expected object'), "host schema")
   assert.equal(classOf("", "error", "provider.transport", "Connection lost while reading the response"), "not reached")
   // A call that staged, waits its turn, was refused for size or cannot be read is of no class.
+  // Size covers both documents: a note refused alone opens with the note, as 0.65.0 writes it.
   for (const [text, status] of [[`${VALIDATED} Merged state: 1 state, 0 next, 0 kept rules, ~100 tokens.${NEXT}`, "completed"], ["Already pending: a compaction is running.", "completed"],
-    ["Not admitted: the merged state is ~4100 tokens.", "completed"], ["Anything", "completed"]]) assert.equal(classOf(text, status), undefined, text)
+    ["Not admitted: the merged state is ~4100 tokens.", "completed"],
+    [`Not admitted: the archive note is ~3000 tokens, above the 2000 ceiling on its own by ~1000 — the working state fits (~900 tokens): ${NOTE_LEVER}, then send the archive alone at ~1800 tokens or less (now ~3000), leaving the other fields out — they carry from this edit: {"archive":"Title: <name>\\n…"}`, "completed"],
+    ["Not admitted: the merged state is ~2500 tokens, above the 2000 ceiling by ~500, and the archive note ~2300, above it on its own by ~300: cut at least ~600; move reference detail (tables, payloads, geometry) into a file and keep its path, and the archive note to its 150-word target, then re-send the changed fields alone", "completed"],
+    ["Anything", "completed"]]) assert.equal(classOf(text, status), undefined, text)
 })

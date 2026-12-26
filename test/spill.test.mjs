@@ -31,7 +31,7 @@ test("the plan moves the longest items first, the fewest that land the real rend
   assert.equal(landed.size, measure(landed.handoff.working), "sized as the next context reads it, the pointer included")
   assert.ok(landed.size <= 2000 - 100, "with room under the ceiling")
   assert.ok(landed.size > measure({ ...whole.working, state: [middle, light] }), "the pointer has weight of its own")
-  assert.deepEqual(landed.before, { size: measure(whole.working), rules: measureWorking(whole.working, "next").rules, sections: measureWorking(whole.working, "next").sections }, "the state as sent, for a refusal")
+  assert.deepEqual(landed.before, { size: measure(whole.working), rules: measureWorking(whole.working, "next").rules, note: 0, sections: measureWorking(whole.working, "next").sections }, "the state as sent, for a refusal")
   assert.deepEqual(landed.batch, { at: AT, gists: [gist(heavy)] })
 })
 
@@ -61,9 +61,12 @@ test("no plan empties the state to save an edit whose weight sits elsewhere, and
   assert.ok(measure(handoff(heavy, light).working) > 2000)
   assert.equal(plan(handoff(heavy, light)), undefined, "the State block left behind would weigh under the floor")
   assert.equal(plan(handoff(heavy)), undefined, "one item: the pointer would outlive the state pointing at it")
-  const elsewhere = plan(handoff(light, "Fact: another"), 2000, `${"conclusion ".repeat(900)}`)
-  assert.ok(measureWorking(handoff(light, "Fact: another").working, "next", false, `${"conclusion ".repeat(900)}`).size > 2000)
-  assert.equal(elsewhere, undefined, "the weight is the archive note's: no item moved brings it under")
+  // The archive note is its own document under the ceiling (0.65.0): over on its own, it adds nothing to the
+  // state — and no item moves for it. A spill is planned on the state's size alone.
+  const note = `${"conclusion ".repeat(900)}`, small = handoff(light, "Fact: another")
+  const weighed = measureWorking(small.working, "next", false, note)
+  assert.ok(weighed.note > 2000 && weighed.size < 2000, `the note over on its own (~${weighed.note}), the state under the ceiling (~${weighed.size})`)
+  assert.equal(plan(small, 2000, note), undefined, "the weight is the archive note's: no item moved brings it under")
 })
 
 test("the kept rules ride whole: the plan sizes the author's state alone and weighs the rules apart", () => {
@@ -80,6 +83,19 @@ test("the kept rules ride whole: the plan sizes the author's state alone and wei
   assert.ok(landed.size <= 2000 - 100, `the author's state lands: ${landed.size}`)
   assert.ok(tokens(after.rendered) > 2000, `the whole block would have been refused under a ceiling over it: ${tokens(after.rendered)}`)
   assert.ok(after.sections.every((section) => section.name !== "constraints"), "no lever to an author: the rules are no section of a refusal")
+})
+
+test("a spill is planned on the state alone: an archive note, however heavy, neither moves an item nor keeps one, and rides apart to the refusal and the digest alike", () => {
+  const heavy = item(1900), middle = item(300), light = "Fact: the cut re-judges the state under its own headings."
+  const note = `${"conclusion ".repeat(900)}`, whole = handoff(middle, heavy, light)
+  const weighed = measureWorking(whole.working, "next", false, note)
+  assert.ok(weighed.note > 2000, `the fixture: the note is over its own ceiling (~${weighed.note})`)
+  const bare = plan(whole), withNote = plan(whole, 2000, note)
+  assert.ok(bare, "the fixture: the state spills")
+  assert.deepEqual({ ...withNote, note: 0, before: { ...withNote.before, note: 0 } }, bare, "the same plan, item for item, the note out of the comparison")
+  assert.equal(withNote.note, weighed.note, "the note rides apart with the landed state, for the digest")
+  assert.equal(withNote.before.note, weighed.note, "and with the state as sent, for a refusal when the write fails")
+  assert.deepEqual(weighed.sections, measureWorking(whole.working, "next").sections, "no section of a heaviest line is the note's")
 })
 
 test("the pointer keeps the latest three batches of its file, and none of another file's", () => {

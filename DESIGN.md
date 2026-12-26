@@ -299,14 +299,22 @@ session's spill file, and the state points at the batch (section 4); when no
 plan lands the edit
 is not admitted, and the refusal names the overshoot and where to cut:
 at least the overshoot, more rather than less — out of the heaviest sections, each of at least a twentieth of the
-ceiling (lanes, state, next, references, the archive note), at most
-three, never the rules — then the repair: send the heaviest of the state, the steps, the
-lanes and the archive note alone at the size it lands — the overshoot out, then
+ceiling (lanes, state, next, references), at most
+three, never the rules — then the repair: send the heaviest of the state, the steps or the
+lanes alone at the size it lands — the overshoot out, then
 200 tokens or half the overshoot more, whichever is larger, rounded down to
 tens, since the author's count runs under the tool's; never the rules, since the
 kept ones shrink nothing; under 100 it would not cover the cut, and the heavy
 ones are named to shorten together, with the call that sends them — or send
-`{}` for compactor generation. A refusal for size alone keeps the refused edit
+`{}` for compactor generation. Since 0.65.0 the archive note is a second
+document under the same ceiling (section 4), no lever of the state's: a note
+over it alone, the state fitting, is refused by itself — `the archive note is
+~2100 tokens, above the 2000 ceiling on its own by ~100 — the working state
+fits (~900 tokens): keep the cut's conclusions — what you concluded and why,
+what is ruled out, what is still unsure — at its 150-word target`, then, where
+a base is kept, the archive alone at its landing
+(`{"archive":"Title: <name>\n…"}`), the rest carrying — and over both, one
+refusal and one call repairing both. A refusal for size alone keeps the refused edit
 as the round's base (under staging, below), and since 0.52.0 so does a
 regenerate: the retry's archive and omitted
 fields carry from it, and a field it sends replaces its list, empty included.
@@ -321,7 +329,8 @@ the rules kept whole and no retry clause: a second failure there is accepted ove
 the ceiling. The result carries a digest of what the edit became — item counts,
 estimated size (past three quarters of the ceiling, with the headroom: `~127
 under the 2000 ceiling`), the kept rules by their own weight, apart from that
-size (`; kept rules ~540, counted apart`), its lanes by status,
+size (`; kept rules ~540, counted apart`), the archive note's the same way
+(`; archive note ~300, counted apart`, its own headroom past three quarters), its lanes by status,
 what it did to the objective and the lanes and the lane boundary it leaves for the
 cut (section 4), a spill when one landed (`Spilled 2 state items to <file>:
 "<gist>"; "<gist>"`), each admitted
@@ -876,8 +885,9 @@ re-stage is a step — about 3.4K uncached input, 36K cache read, and the edit's
 cached: 233 words is some 300 tokens a step, 5K over a median round of 18
 steps and 17K over the longest of 57 — under 2K input-equivalents, at list
 prices, where the step costs about 12K. A re-stage would break even only for a
-note past 1,600 words in that longest round — at the state's ceiling, where
-the size refusal asks already — and only if the cut lost nothing, which
+note past 1,600 words in that longest round — at the ceiling, where the size
+refusal asks already (the note's own since 0.65.0, the state's with the note
+inside it before) — and only if the cut lost nothing, which
 nothing measured. The line names no act, either to ask or to forbid: naming a
 re-send has been over-read wherever copy did it, and the author's next tool
 call is the cut, so it has no later note of its own to write. What a note
@@ -1057,7 +1067,7 @@ A main-authored working state has no size target: `memory.budget`
 (default 2,000) is a ceiling, and the compactor's prompt asks it for at most
 about 1,000 estimated tokens — the lesser of 1,000 and 60% of the budget — as an
 aim, not a quota. Count all rendered
-headings, references, the riding conclusions, and gap disclosure — the state its
+headings, references and gap disclosure — the state its
 author writes. The kept rules are counted apart: their block, heading included,
 weighs on its own (`rulesWeight`), and the same ceiling holds over it as a
 finding, never a refusal, since only the user's words retire a rule. Before
@@ -1072,13 +1082,37 @@ budget for everyone (it loosens the author's discipline for no reason),
 spilling or truncating an authored edit (the author owns the state), a per-step
 injection of rules (the same per-step cost through a new path), and refusing an
 admission that would cross the ceiling (which rules stand is the user's call,
-and a refusal makes the author choose). The block's bound becomes `budget +
-rules` — twice the budget only for a user holding ~60 standing rules — written
-once per cut and read at cache-read price after. A working
+and a refusal makes the author choose). The block's bound became `2 × budget +
+rules` with 0.65.0 — 4,000 at the default, 6,000 only for a user holding ~60
+standing rules; `budget + rules` before, the note inside the state's ceiling —
+written once per cut and read at cache-read price after. A working
 state sets `metadata.keepID: null`, so OpenCode keeps no verbatim recent tail
 beside it; a staged cut applied at its call-time boundary instead names the row
 after it, keeping that newer work live, and archives it for the next episode. System instructions, tool schemas, and
 later conversation are **additional**.
+
+**The archive note is a second document under the same ceiling, counted apart
+since 0.65.0.** The note — the cut's conclusions, its heading included — is
+measured on the block it renders (`note`) and judged against the whole ceiling
+on its own, as the state is on its own (`size`); neither is subtracted from
+the other, and a note never triggers or blocks a spill. Through 0.64.0 it rode
+inside the state's size and stood among its sections, a lever of the state's
+overshoot: the ceiling restrains what the author writes, and the note is the
+author's text. Measured on the live store, what that refused was the state. Of
+101 size refusals of edits carrying a note since 12-20, 67 (66%) held a state
+that fit the ceiling on its own content; the refused edits were 2,150 tokens at
+the median, 150 over the ceiling, and 10 of the 11 notes past 500 words were
+among them. A refusal costs a round and half the note — the 56 whose repair
+named it cost 109K refused tokens and cut the note from 312 to 198 words on the
+retry (the 150-word paragraph above prices that re-send) — while the note on
+its own almost never reaches the ceiling: over 6,826 staged notes the median
+was 280 tokens, p99 867, p99.9 1,694, and one crossed 2,000. Ruled out: a lower
+ceiling for the note (a second number to reconcile, for one refusal in 6,826
+notes) and leaving the note as the state's lever (the loss above). The kept
+rules' precedent is not this: they ride apart because they are the user's
+words, which no author may cut; the note rides apart in the count only, and is
+judged — on its own block, by its author's one lever — against the same
+ceiling.
 
 Lanes live in that block and nowhere else, which is the whole of their cost. The
 working state rides the request as the checkpoint summary, first in the history,
@@ -1117,7 +1151,9 @@ For a **valid main-authored edit**, the result states the digest of counts,
 size and pinned rules whatever the size — a fact, never a finding — and the edit
 commits whole: no truncation and no generation merely to
 shrink it — with one exception, the **spill**. The ceiling is the author's own
-size, the kept rules apart (above). Past the ceiling, an edit whose
+size, the kept rules apart (above) — and, since 0.65.0, the archive note's on
+its own block: judged first, so a note over it refuses the edit whatever a
+spill could do for the state, and no spill is written for a refused edit. Past the ceiling, an edit whose
 weight is its `state` moves the fewest of its longest items that land the
 rendered state, pointer included, under the ceiling less 100 — room for the
 estimate and for the cut's own measure — while its State block keeps 150, so a
@@ -1143,19 +1179,39 @@ cut — at least that much, more rather than less — its heaviest sections, at
 most three, each of at least a
 twentieth of the ceiling, never the rules — and the repair named (move
 reference detail into a file, then send the one field the refusal names — the
-heaviest of the state, the steps, the lanes and the archive note — alone at the
-size it lands, no less than 100 tokens for a list and 200 for the note, or
-the heavy ones together when no one lands there, or the changed fields shorter
+heaviest of the state, the steps or the lanes — alone at the
+size it lands, no less than 100 tokens for a list, or the
+heavy ones together when no one lands there, or the changed fields shorter
 or empty when no lever covers it, over the
 refused edit, or send `{}` for compactor generation; a refused re-stage over
 a staged edit says instead that the earlier staging stands and its cut lands at
 the next step, and over a bare boundary it offers the retry as the next
-step's only call, which lands no bare boundary's cut);
+step's only call, which lands no bare boundary's cut). The archive note is no
+lever of the state's: its weight is its own, under the same ceiling. Over that
+ceiling alone — the state fitting — the edit is refused by its own refusal,
+which names the note's overshoot and that the state fits (`the archive note is
+~2100 tokens, above the 2000 ceiling on its own by ~100 — the working state
+fits (~900 tokens)`), its one lever (`keep the cut's conclusions — what you
+concluded and why, what is ruled out, what is still unsure — at its 150-word
+target`) and the same three tails; where a base is kept, the repair is the
+archive alone at its landing, by the state's rule on the note's own overshoot
+(`send the archive alone at ~1800 tokens or less (now ~2100), leaving the other
+fields out — they carry from this edit: {"archive":"Title: <name>\n…"}`).
+Over both, one refusal: the state's, with the note's overshoot beside its own
+(`above the 2000 ceiling by ~160, and the archive note ~2400, above it on its
+own by ~400`), the note carried to its target in the state's clause, and one
+call repairing both — `send state and the archive alone — state at ~1140
+tokens or less (now ~1500), the archive at ~1800 tokens or less (now ~2400) —
+leaving the other fields out — they carry from this edit:
+{"working":{"state":[…]},"archive":"Title: <name>\n…"}`; with no lever, both
+re-sent shorter (`re-send the changed fields and the archive alone, both
+shorter`);
 a staged edit that revalidates over the ceiling at the cut is
-refused with the overshoot alone — its text reaches the next context beside a
+refused with the overshoot alone — the state's, or the archive note's — its text reaches the next context beside a
 state generated in its place, where section advice would be stale — and the
 compactor regenerates once, its repair prompt naming the same sections with the
-rules kept whole and no retry clause: a second failure there is accepted over
+rules kept whole and no retry clause, or the note with its one lever: a second
+failure there is accepted over
 the ceiling. A staged edit that gave way may have written a spill batch no state
 points at: the cut's note then ends `this state was generated at the cut; its
 batch <minute> in <file> is unreferenced`, since the file holds the items
@@ -1171,13 +1227,31 @@ cut before it overshoots; the rules' own weight rides both apart (`; kept rules
 ~540, counted apart`, `, the kept rules ~540 counted apart`), and alone over the
 ceiling they are their own entry in the note, at any size and for either author,
 with the two levers and a warning row to the user — never a refusal, for the
-cut lands;
+cut lands; since 0.65.0 the archive note's weight rides both apart in the same
+way (`; archive note ~300, counted apart`, `, the archive note ~300 counted
+apart`), with its own headroom past three quarters, and alone over the ceiling
+it is its own entry at any state size — `The working state is ~900 tokens, the
+archive note ~2100 counted apart, ~100 over the 2000 ceiling on its own: keep
+the cut's conclusions — what you concluded and why, what is ruled out, what is
+still unsure — at its 150-word target` — since that is the shape an over-long
+note lands in: a compactor's handoff stands over it, and the next edit is the
+one to shorten it. Over both, one clause, the note riding the state's as in the
+refusal — `~160 over the 2000 ceiling, the archive note ~2400 counted apart,
+~400 over the 2000 ceiling on its own: cut at least ~160, more rather than
+less, and the archive note to its 150-word target; heaviest: …`;
 a generated state that stands over the ceiling carries the cut clause there as
 well. For **compactor
 generation**, when neither attempt stands the valid candidates are ranked — in
 budget and in English before one that is not, then the one that
 dropped the fewest lost rules, then the shortest — and the best commits, with a
-warning that names the choice. Never slice
+warning that names the choice. Since 0.65.0 a candidate is in budget when each
+of its two documents is, and the shortest by both together; an attempt's
+failure is the state's (`Working state exceeds its budget (…)`) or the note's
+own (`Archive note exceeds its ceiling (~2400 > 2000 estimated tokens, counted
+apart from the working state): keep the cut's conclusions … ; nothing was
+truncated`), the state's first when both are over — and the warning names
+either that stands over (`The archive note exceeded its ceiling (2400 > 2000
+estimated tokens, counted apart); accepted …`). Never slice
 constraints to meet the budget. When no valid handoff exists, or essential
 checkpoint saving fails, leave `event.result` unset and disclose native fallback
 as an unbounded exception.
@@ -1189,10 +1263,12 @@ the record carries it as `generator`. `build` names the nextdcp build that
 wrote the record, and the record carries it too, since `ocq state` reads
 records and a row's metadata dies with its row; `version` is the record format,
 not the build. A record without `build` predates 0.35.0. The record also carries `note`, what the
-cut itself found — the state's size (its author's own, the kept rules apart),
+cut itself found — the state's size (its author's own, the kept rules and the
+archive note apart),
 its distance to the ceiling and its
 heaviest sections the author can shorten once past three quarters of it,
-whichever author wrote it, the kept rules' weight with theirs, and kept rules
+whichever author wrote it, the kept rules' weight with theirs, the archive
+note's with its own distance, and kept rules or the archive note
 alone over the ceiling,
 entries dropped at the cut, what the cut
 did to the objective and the lanes and the lane boundary it left (section 4), a

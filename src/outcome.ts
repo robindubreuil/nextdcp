@@ -17,6 +17,8 @@ export const OPEN = {
 export const TEXT = {
   /** A refusal for size alone, which goes on with its ceiling and advice. */
   size: "the merged state is ~",
+  /** A refusal for the archive note's size alone — the working state fits: one of size too, in health. */
+  note: "the archive note is ~",
   untouched: ". Nothing was truncated or requested.",
   /** A refusal for what the edit says — its schema, language or proof: no base is kept. */
   editRefused: ". Nothing of this edit was kept: send it whole again.",
@@ -279,8 +281,9 @@ export function read(result: unknown, status: unknown, errorType: unknown = null
     return [TEXT.keptNothing, TEXT.untouched, TEXT.editRefusedOver, TEXT.editRefused, TEXT.stands, TEXT.dead, TEXT.asideSpent, TEXT.asideDropped, ...(EARLIER.asideSpent ?? [])].reduce((left, tail) => left.replace(tail, ""), body)
   }
   if (text.startsWith(OPEN.refused)) {
-    return rest(OPEN.refused).includes(TEXT.size) ? { class: "size", notes, why: [] }
-      : { class: "refused", notes, why: [`refused: ${head(rest(OPEN.refused)) || "no reason given"}`] }
+    const said = rest(OPEN.refused)
+    return said.includes(TEXT.size) || said.includes(TEXT.note) ? { class: "size", notes, why: [] }
+      : { class: "refused", notes, why: [`refused: ${head(said) || "no reason given"}`] }
   }
   for (const class_ of ["pending", "failed"] as const) {
     if (text.startsWith(OPEN[class_])) return { class: class_, notes, why: [`${class_}: ${head(rest(OPEN[class_])) || "no reason given"}`] }

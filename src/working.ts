@@ -560,13 +560,15 @@ const settleSpilled = (sent: Spilled | undefined, prior: Spilled | undefined, re
   }
   return { file: sent.file, batches: batches.slice(-SPILL_KEPT) }
 }
+/** The last cut's conclusions as the handoff renders them, under their own heading: nothing when there are none. */
+const noteBlock = (through: string, conclusions?: string): string =>
+  conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : ""
 export function renderWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string): string {
   // Objective first, the lanes second: the broader objective and the current lane are the first lines read.
   // Its line says omit-to-carry where the copying starts: the state is read as a form to resubmit
   // (DESIGN.md, "Either author sends it only to change it").
   return `## Current working state\nObjective (omit to carry): ${working.objective}` + (working.replyLanguage ? `\nReply language: ${working.replyLanguage} — reply and query recall in it` : "") +
-    LISTS.map(({ heading, items }) => block(heading, items(working))).join("") + spillBlock(working.spilled) +
-    (conclusions?.trim() ? `\n\nConclusions of the last cut (${through}):\n${conclusions.trim()}` : "") +
+    LISTS.map(({ heading, items }) => block(heading, items(working))).join("") + spillBlock(working.spilled) + noteBlock(through, conclusions) +
     `\n\nOlder episodes and exact evidence: recall id=catalog; search: recall(query).` +
     (gap ? " Some original history was not archived; recall reports these gaps." : "")
 }
@@ -575,16 +577,18 @@ export function renderWorking(working: WorkingMemory, through: string, gap = fal
  *  ceiling reads it: the field's name, its weight, and how many items it holds. */
 export type Section = { readonly name: string; readonly size: number; readonly holds: string }
 /** The weight of every non-empty section, on the bytes the next context reads.
- *  The kept rules are apart (`rulesWeight`): no lever to an author over the
- *  ceiling. Chrome — the objective, kept verbatim, the tail line, the headings
- *  around the note — is attributed to none: an overshoot is measured on the
- *  whole, never as a sum of sections, and none of it is a lever. */
-export function sectionsOf(working: WorkingMemory, conclusions?: string): readonly Section[] {
+ *  The kept rules are apart (`rulesWeight`) and the archive note is its own
+ *  document under the ceiling (`measureWorking`'s `note`): neither is a lever
+ *  to an author of a state over it. Chrome — the objective, kept verbatim, the
+ *  tail line, the headings — is attributed to none: an overshoot is measured
+ *  on the whole, never as a sum of sections, and none of it is a lever. */
+export function sectionsOf(working: WorkingMemory): readonly Section[] {
   const counted = (size: number, item: string) => `${size} ${item}${size === 1 ? "" : "s"}`
-  return [
-    ...LISTS.flatMap(({ heading, name, item, items }) => { if (name === "constraints") return []; const lines = items(working), size = tokens(block(heading, lines)); return size ? [{ name, size, holds: counted(lines.length, item) }] : [] }),
-    ...(conclusions?.trim() ? [{ name: "archive note", size: tokens(conclusions.trim()), holds: "" }] : []),
-  ]
+  return LISTS.flatMap(({ heading, name, item, items }) => {
+    if (name === "constraints") return []
+    const lines = items(working), size = tokens(block(heading, lines))
+    return size ? [{ name, size, holds: counted(lines.length, item) }] : []
+  })
 }
 /** The kept rules as rendered, heading and bullets included: what rides every
  *  cut whole, outside the ceiling the author writes under. */
@@ -626,21 +630,22 @@ export const rulesOver = (rules: number, budget: number): string => rules > budg
  *  every field it had changed, and re-sent them all — 955 tokens written at the
  *  median, ~640 of them avoidable. */
 export const RESEND = "re-send the changed fields alone — the archive and the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink it"
+/** Its twin when the archive note is over on its own too: both are re-sent, both shorter. */
+export const RESEND_NOTE = "re-send the changed fields and the archive alone, both shorter — the fields you leave out carry from this edit, so send a field, shorter or empty, to shrink the state"
 /** The fields a retry may send alone, with the call that sends one: the lists
- *  the author rewrites, and the note. Never the rules: the kept ones shrink
- *  nothing, and a merge is a small edit. */
+ *  the author rewrites. Never the rules: the kept ones shrink nothing, and a
+ *  merge is a small edit. */
 const ALONE: Readonly<Record<string, string>> = {
-  state: '{"working":{"state":[…]}}', next: '{"working":{"next":[…]}}', lanes: '{"working":{"lanes":[…]}}', "archive note": '{"archive":"Title: <name>\\n…"}',
+  state: '{"working":{"state":[…]}}', next: '{"working":{"next":[…]}}', lanes: '{"working":{"lanes":[…]}}',
 }
+/** The call that sends the archive alone: the note under its own key. */
+const ARCHIVE_ALONE = '{"archive":"Title: <name>\\n…"}'
 const joined = (names: readonly string[]): string => names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
-/** The call that sends these sections alone: the lists under working, in reading order, and the note beside them. */
-const aloneCall = (sections: readonly Section[]): string =>
-  `{"working":{${sections.filter((section) => section.name !== "archive note").map((section) => `"${section.name}":[…]`).join(",")}}${sections.some((section) => section.name === "archive note") ? ',"archive":"Title: <name>\\n…"' : ""}}`
-/** The least a field lands at to carry a cut alone: a list keeps 100 tokens,
- *  the note its 150-word target — a note named under it would be written
- *  below the target its own description sets. */
-const FLOOR: Readonly<Record<string, number>> = { "archive note": 200 }
-const floor = (section: Section): number => FLOOR[section.name] ?? 100
+/** The call that sends these sections alone: the lists under working, in reading order, and the archive beside them when it rides the retry. */
+const aloneCall = (sections: readonly Section[], note = false): string =>
+  `{"working":{${sections.map((section) => `"${section.name}":[…]`).join(",")}}${note ? "," + ARCHIVE_ALONE.slice(1, -1) : ""}}`
+/** The least a field lands at to carry a cut alone. */
+const FLOOR = 100
 /** What the retry of a size-refused edit sends, so that it cannot overshoot
  *  again: the heaviest field the author shrinks alone, with the size it lands
  *  at — the overshoot out, then a margin of 200 tokens or half the overshoot,
@@ -649,18 +654,26 @@ const floor = (section: Section): number => FLOOR[section.name] ?? 100
  *  alone; then the heavy ones are named to shorten together, with no share
  *  among them and no second count — unless together they cannot cover it
  *  either, when naming them would outlaw a field that could: the sentence
- *  stays what it was. No field heavy, and the sentence stays what it was. */
-export const retryClause = (size: number, budget: number, sections: readonly Section[]): string => {
+ *  stays what it was. No field heavy, and the sentence stays what it was.
+ *  `note` is passed only when the archive note is over on its own: it rides
+ *  every branch then, to its own landing (`noteLanding`), never as a lever of
+ *  the state's overshoot. */
+export const retryClause = (size: number, budget: number, sections: readonly Section[], note?: number): string => {
   const levers = heavySections(sections.filter((section) => section.name in ALONE), budget)
-  if (!levers.length) return RESEND
+  const archive = note === undefined ? undefined : { now: note, landing: noteLanding(note, budget) }
+  if (!levers.length) return archive ? RESEND_NOTE : RESEND
   const overshoot = size - budget, rest = overshoot + Math.max(200, overshoot / 2)
   const landing = (section: Section): number => section.size - rest
   const [field] = levers
-  if (landing(field) >= floor(field))
-    return `send ${field.name} alone at ~${Math.floor(landing(field) / 10) * 10} tokens or less (now ~${field.size}), leaving the other fields out — they carry from this edit: ${ALONE[field.name]!}`
-  return levers.reduce((sum, section) => sum + section.size, 0) - rest < 100
-    ? RESEND
-    : `no one field covers it: shorten ${joined(levers.map((section) => section.name))} and send only those — the rest carry from this edit: ${aloneCall(levers)}`
+  if (landing(field) >= FLOOR) {
+    const list = `${field.name} at ~${tens(landing(field))} tokens or less (now ~${field.size})`
+    return archive
+      ? `send ${field.name} and the archive alone — ${list}, the archive at ~${archive.landing} tokens or less (now ~${archive.now}) — leaving the other fields out — they carry from this edit: {"working":{"${field.name}":[…]},${ARCHIVE_ALONE.slice(1)}`
+      : `send ${field.name} alone at ~${tens(landing(field))} tokens or less (now ~${field.size}), leaving the other fields out — they carry from this edit: ${ALONE[field.name]!}`
+  }
+  return levers.reduce((sum, section) => sum + section.size, 0) - rest < FLOOR
+    ? archive ? RESEND_NOTE : RESEND
+    : `no one field covers it: shorten ${joined([...levers.map((section) => section.name), ...(archive ? ["the archive"] : [])])} and send only those — the rest carry from this edit: ${aloneCall(levers, !!archive)}`
 }
 
 /** Detect prose drift, not an identifier or punctuation in an otherwise English
@@ -1179,24 +1192,43 @@ export const handoffShell = (handoff: Handoff): string =>
 
 /** The measure of a working state against its ceiling, in budget units. `rendered`
  *  is the whole block, kept rules and all. `size` is the author's — everything
- *  but the kept rules' block, headings, references, the last cut's conclusions
- *  and gap notices included — because the rules are not the author's to cut: a
+ *  but the kept rules' block and the archive note — headings, references and
+ *  gap notices included — because neither is an author of the state's to cut: a
  *  ceiling over the whole block refused a state whose own content fit, by
- *  roughly the rules' weight, every time. `rules` is that block's weight, the
- *  same ceiling holding over it alone as a finding. Rendered apart rather than
- *  subtracted: the estimate rounds, and the author's count must reconcile.
- *  `sections` are the author's, weighed for a refusal. */
+ *  roughly the rules' weight, every time. `rules` is that block's weight and
+ *  `note` the archive note's, heading included: each its own document under the
+ *  same ceiling, judged alone. Rendered apart rather than subtracted: the
+ *  estimate rounds, and the author's count must reconcile. `sections` are the
+ *  author's, weighed for a refusal. */
 export function measureWorking(working: WorkingMemory, through: string, gap = false, conclusions?: string):
-  { readonly rendered: string; readonly size: number; readonly rules: number; readonly sections: readonly Section[] } {
+  { readonly rendered: string; readonly size: number; readonly rules: number; readonly note: number; readonly sections: readonly Section[] } {
   const rendered = renderWorking(working, through, gap, conclusions)
   const bare: WorkingMemory = { ...working, constraints: [] }
-  return { rendered, size: tokens(renderWorking(bare, through, gap, conclusions)), rules: rulesWeight(working), sections: sectionsOf(working, conclusions) }
+  return { rendered, size: tokens(renderWorking(bare, through, gap)), rules: rulesWeight(working), note: tokens(noteBlock(through, conclusions)), sections: sectionsOf(working) }
 }
 
 /** The canonical over-budget failure, carried verbatim into the repair prompt.
- *  The size is the generator's own, the kept rules apart; no sections are named
- *  when none is heavy (`sections` is the settled state's). */
-export const budgetFailure = (size: number, budget: number, sections: readonly Section[] = []): string => {
+ *  The size is the generator's own, the kept rules apart — and the archive note
+ *  with them when one rides (`note` is its weight); over on its own, it is named
+ *  in the same refusal, the one call repairing both. No sections are named when
+ *  none is heavy (`sections` is the settled state's). */
+export const budgetFailure = (size: number, budget: number, sections: readonly Section[] = [], note = 0): string => {
   const advice = sectionAdvice(size, budget, sections)
-  return `Working state exceeds its budget (your content ~${size} > ${budget} estimated tokens, the kept rules counted apart)${advice ? `: ${advice}` : ""}; active rules were not truncated`
+  const apart = note > 0 ? "the kept rules and the archive note counted apart" : "the kept rules counted apart"
+  return `Working state exceeds its budget (your content ~${size} > ${budget} estimated tokens, ${apart})${advice ? `: ${advice}` : ""}` +
+    `${note > budget ? `; the archive note too, over on its own (~${note} > ${budget})` : ""}; active rules were not truncated`
 }
+/** How an over-long archive note shrinks — the one lever: the cut's conclusions
+ *  back to the length their own description sets. */
+export const NOTE_LEVER = "keep the cut's conclusions — what you concluded and why, what is ruled out, what is still unsure — at its 150-word target"
+/** The refusal when the archive note alone is over the ceiling: the state fits,
+ *  and the note is not the compactor's to cut — its conclusions are the record. */
+export const noteFailure = (note: number, budget: number): string =>
+  `Archive note exceeds its ceiling (~${note} > ${budget} estimated tokens, counted apart from the working state): ${NOTE_LEVER}; nothing was truncated`
+const tens = (value: number): number => Math.floor(value / 10) * 10
+/** Where a retry sends an over-long note: the overshoot out, then a margin of
+ *  200 tokens or half the overshoot, whichever is larger — the state's margin. */
+export const noteLanding = (note: number, budget: number): number => tens(note - ((note - budget) + Math.max(200, (note - budget) / 2)))
+/** What the retry of a note-refused edit sends: the archive alone, shorter. */
+export const noteRetry = (note: number, budget: number): string =>
+  `send the archive alone at ~${noteLanding(note, budget)} tokens or less (now ~${note}), leaving the other fields out — they carry from this edit: ${ARCHIVE_ALONE}`

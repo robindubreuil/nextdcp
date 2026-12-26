@@ -220,7 +220,8 @@ test("the compactor is asked for continuation state and written conclusions, nev
   const value = workingPrompt({ through: "E2", budget: 2000, archives: ["E1", "E2"] }, undefined, true)
   assert.match(value, /not a quota/)
   // 0.56.0: the ceiling measures the author's state alone; the kept rules ride every cut whole.
-  assert.match(value, /not a quota; ceiling: 2000 for all you write, headings and references included; the kept rules are counted apart and kept whole\.\nCompaction context/)
+  // 0.65.0: one ceiling, two documents — the working state and the archive note, each judged apart.
+  assert.match(value, /not a quota; ceiling: 2000 for the working state you write, headings and references included, and the same 2000 for the archive note on its own; the kept rules are counted apart and kept whole\.\nCompaction context/)
   assert.doesNotMatch(value, /"users"|"previous"/)
 })
 
