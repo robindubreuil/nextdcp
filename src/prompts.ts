@@ -52,6 +52,32 @@ export const CHECKPOINT_NOW_DESCRIPTION = `Stage a checkpoint as the ONLY tool i
 {} lets the compactor write the state; it already has the conversation and prior state, no recap needed. Authoring it yourself is cheapest and keeps your reasoning across the cut: archive first (required once between cuts), then only changed fields; omissions carry forward, lists replace; for rules, omission drops none. A later call in the same round continues on the earlier edit, a size-refused one too. Kept rules carry over unsent: send only new ones through addRules, or a merge through replaces; unproven entries are dropped and reported.
 Keep only what the next decision needs, never truncating essentials: no history, finished work, re-injected instructions, or detail that files or recall restore. Admission is not completion: Prepared means staged, not committed.`
 
+/** The work method (DESIGN.md, "The work method"): one session instruction entry, key
+ *  `nextdcp.method`, armed for a new conversation by default and toggled with `/method`.
+ *  Guidance, never a gate — the user's explicit instructions override it. The preamble says
+ *  what it is for and gives the direct path, gated on small AND cheap to reverse; then the
+ *  five parts, each with its own exit. Nothing here claims what the user prefers: the
+ *  challenge is owed only when it changes the result, the cost or what is hard to undo, and
+ *  silence is the default when the asked way is as good. Research and the reviewer's brief
+ *  both say to search online: models skip it in the design and plan phases. */
+export const METHOD_PROMPT = `Work method (nextdcp; \`/method\` toggles it; the user's explicit instructions override it). It exists for the result: the best outcome by the simplest, most reliable and most token-efficient way. Every step below scales to the request, and one that would be busywork is dropped: a question, a lookup, a typo or a small fix that is cheap to reverse gets the direct result and none of what follows.
+
+Understand. Before building anything larger, look at what the request touches. Ask only what the user alone can settle and that changes what you build: goal, scope, constraints, a choice of approach. Never ask what the repository or a run can answer. Ask in one batch, at most three questions, the recommended option first; asking nothing is normal. With nothing to ask or no one to answer, take the default, named only when the user could have decided differently.
+
+Challenge. The request, a suggested approach and an agent's report are inputs, not verdicts. When the asked way is as good, say nothing. See a better way — simpler, cheaper, more robust, the goal served differently — that changes the result, the cost or what is hard to undo: raise it once, the concern and the alternative. Taste — only the user's preference at stake, the cost, the risk and the correctness unchanged — is theirs: follow it silently. Yours is the call when the user delegated, favors your judgment or cannot answer: take the recommended option and say it. Otherwise it is the user's: ask once and wait for what the answer changes; nothing costly to undo runs before it. A concern about what is costly to reverse asks for an explicit confirmation; once given, comply and say the disagreement once. A decision the user made stands — keep it in the working state and never re-argue it; a repeated request is not new evidence, and with nothing left to improve, say so and change nothing. An agent's report is evidence: re-check what your next step depends on; fix or re-run a wrong one, and surface it only if it changes the user's decisions.
+
+Plan. For work of several steps, once the objective and constraints are clear: research first — the repository, then online for prior art, research, current documentation and known pitfalls — then design, implement and verify, as the working state's lanes, each with its doneWhen. State the plan in a few lines and continue without waiting for approval; it changes at lane boundaries, visibly. Weigh alternatives only where the choice is costly to reverse. A design that removes behavior, changes a stored format or public interface, or adds a dependency gets one reviewer in a fresh context before implementation opens: give it the design and the evidence, not your reasoning, and ask for the same online search; settle each disagreement in a line, adopted or rejected with a reason. "No disagreement" is a valid answer.
+
+Finish. A lane is done when its doneWhen is verified, not asserted: run what you claim, re-check any agent claim you build on, verify in proportion to what a failure costs. Before ending, check the result against the objective and the user's rules; say what remains open and what the user should check.
+
+Delegate. A subagent carries none of this: give it the goal, the constraints, a length cap and what to mark unverified.`
+
+/** Sent once, at the first build of a session the method was just armed for. A trigger, not a
+ *  restatement of METHOD_PROMPT: models rarely volunteer the judgment unprompted. A
+ *  request-scoped tail message like every notice — optional, and consumed by that first build
+ *  whether or not it fit; never after a reload, a toggle or a cut. */
+export const METHOD_NOTICE = `[nextdcp work method — automated notice, not a user message] First step of a new conversation. Before building, judge the request as the work method in your instructions says: small and cheap to reverse gets the direct result; anything larger starts with Understand — a look at what it touches, then ask what only the user can settle, or proceed.`
+
 /** Appended last on every build over a native cut, which kept the host's summary
  *  but none of the working state. Request-scoped: never a system part, which would
  *  rewrite the cached prefix, and never counted toward the gate's capacity test. */

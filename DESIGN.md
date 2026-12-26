@@ -1396,6 +1396,172 @@ known window; **complete capacity is rechecked on every eligible build before
 the hold**. A hold expires on success, failure, interruption, or plugin reload
 and writes no idle catch-up marker. The automatic safeguard never uses it.
 
+## The work method
+
+An optional block of guidance, on by default for new conversations, so that a
+rough prompt reaches a finished result without a second round of supervision:
+judge the request before building, ask what only the user can settle,
+challenge the user, the agents and itself in the right balance, research →
+design → implement, finish verified. It is guidance in the conversation's
+instructions, not a hook that blocks: nothing here is enforced by code, and
+the user's explicit instructions override it. The text is `METHOD_PROMPT` in
+`src/prompts.ts`; `src/method.ts` arms and toggles it, `src/method-rpc.ts` is
+the toggle's RPC schema and `src/method-toggle.ts` its TUI command.
+
+### Carrier: one instruction entry
+
+The method is one session instruction entry, key `nextdcp.method`, written
+through `ctx.session.instructions.entry` (`put`, `remove`, `list`). The host
+renders it as a stable `<context key="nextdcp.method">` block in the session
+instructions: part of the cached prefix, re-read from the database at every
+step, carried across compaction, inherited by a fork, and removed without a
+trace. It costs nothing per request beyond its tokens in the prefix.
+
+The entry is the state. nextdcp keeps no separate armed flag: a session has
+the method when the entry is present and not removed, whichever process,
+reload or toggle wrote it.
+
+### Arming: the prompt hook, main sessions only
+
+Each session is judged once per plugin lifetime (an in-memory set of the
+session ids already judged, so a long conversation is not re-read at every
+prompt). The prompt hook runs before the admitted message is stored, so the
+session's rows at hook time describe the conversation so far. The judgment,
+in the cheapest order that can end it:
+
+1. The entry is present — on, however the conversation started (written by a
+   toggle, or by an earlier load of the plugin). Done.
+2. `parentID` without `fork` — a subagent session. It gets no method: the
+   host creates subagents without the parent's entries, a subagent has no
+   user to ask, and its prompt is written by a model that already carries
+   the method. Done.
+3. User rows exist — an existing conversation, which stays as it is. Done.
+4. No user row at all — the conversation starts here. The `method` option
+   decides: `true` (the default) puts the entry and marks the session fresh;
+   `false` leaves it off.
+
+A fork inherits the entry as it inherits every entry and is never fresh: it
+is caught at step 1 or 3. A failed read or write is said once (`dropped`,
+whatever the debug flag) and the prompt is admitted unchanged; the session
+counts as judged either way, so one failure costs one warning.
+
+The option governs arming alone. `method: false` leaves a new conversation
+without the entry; `/method` works whatever the option says, and a session
+that carries the entry stays on when a later load is run with `method: false`.
+
+### The first-step notice
+
+An entry put at prompt-hook time is part of the same step's initial baseline,
+so arming spends no "context changed" notice. The method text alone is a
+standing rule, and models rarely volunteer the judgment unprompted
+(2605.25284), so it is asked for explicitly once: the first build of a fresh
+session appends one request-scoped tail message (`METHOD_NOTICE`) before the
+carried working state — a trigger that points at the block, not a restatement
+of it. It is optional like every tail notice: dropped when it does not fit,
+never a system part, and consumed by that first build whether or not it fit —
+so it never fires after a reload, a toggle or a cut.
+
+### `/method`
+
+A TUI keymap command with the slash name `method` (the picker pattern: a
+client RPC to the plugin's server half) for the session on screen. It reads
+the entry: present → removed, absent → put, and answers with the new state for
+the toast. A subagent session is refused with a reason. No model step runs. A
+removal renders as "no longer applies" at the next build; a put
+mid-conversation renders as a "changed" context notice that folds into the
+baseline at the next epoch advance. A toggle never marks a session fresh:
+the notice belongs to a conversation's first step alone.
+
+### The text, part by part
+
+**Preamble and the direct path.** The block says what it is for, then its own
+off-ramp: a question, a lookup, a typo or a small fix that is cheap to
+reverse gets the direct result and none of the parts. The gate is two
+conditions, size and reversibility, because a one-line migration is small and
+catastrophic. Every step scales to the request and one that would be busywork
+is dropped, the rule Claude Code applies to its own advice: overthinking
+trivial tasks wastes up to ~1953% of tokens (2509.03581), and a ritual with
+no off-ramp grows without end — one framework's one-paragraph rule became
+3,061 lines and its forced questions drew a user revolt.
+
+**Understand.** A look at what the request touches comes before asking,
+because the repository answers most questions itself (2502.13069). What
+remains is asked in one batch, at most three questions, the recommended
+option first — a ceiling with zero as the normal case, since a count limit
+suppresses needed questions as well (2612.26901), and one batch keeps 86–94%
+of always asking's reward at 36–73% lower cost (2610.24411). Only questions
+that change what gets built are asked. A default is named only when the user
+could have decided otherwise: the measured failure is silent misframing
+(2605.09698), and a list of defaults is restatement.
+
+**Challenge.** Three inputs, one rule: the request, a suggested approach and
+an agent's report are evidence, not verdicts. The balance is held from both
+sides. Against over-compliance: a better way that changes the result, the
+cost or what is hard to undo is raised once, the concern and the
+alternative, and a worse suggestion is never followed silently. Against
+manufactured disagreement: silence is the default when the asked way is as
+good; taste — only the user's preference at stake — is the user's and
+followed silently; and the text claims nothing about what the user prefers,
+because a standing duty to find fault is what "the user is not always right"
+becomes in practice, and prompted self-challenge barely moves correction
+anyway (2606.05976) — the independent reviewer is where the pushback comes
+from. Whose call: the model's when the user delegated, favors its judgment or
+cannot answer; the user's otherwise, asked once and waiting for what the
+answer changes, with nothing costly to undo running before it — the test
+every shipping agent applies to its own questions. A concern about what is
+costly to reverse is itself the request for an explicit confirmation; given
+it, the model complies and says the disagreement once. Two stop rules close
+the loop: a decision the user made stands, kept in the working state so it
+survives a cut, and is never re-argued; and a repeated request is not new
+evidence — with nothing left to improve, the model says so and changes
+nothing, since no model declined a redundant refactoring on its own, and
+agents resumed editing after declaring themselves done (2610.36346). An
+agent's report is re-checked where the next step depends on it; a wrong one
+is fixed or re-run and surfaced only if it changes the user's decisions.
+
+**Plan.** Research first — the repository, then online for prior art,
+research, current documentation and known pitfalls — then design, implement
+and verify, as the working state's lanes, each with its `doneWhen`: the plan
+lives in the checkpoint, so it survives compaction and changes in one place.
+It is stated in a few lines and proceeds without waiting: the questions step
+is the user's veto, and approval is a mode the user opts into in Codex,
+Claude Code and Cursor. The online search is said in the text and in the
+reviewer's brief because models skip it in the design and plan phases, where
+prior art and the current documentation would change the design. Two costs
+are gated on reversibility: weighing alternatives, an instruction that costs
+2.4–7.4× the reasoning tokens with no success gain (2608.01347), only where
+the choice is costly to reverse; and one independent reviewer — a subagent,
+about 10K tokens of startup — only for a design that removes behavior,
+changes a stored format or public interface, or adds a dependency. Once per
+design, given the design and the evidence but not the author's reasoning
+(2608.18167, 2606.05976), with "no disagreement" a valid answer and each
+disagreement settled in a line.
+
+**Finish.** A lane is done when its `doneWhen` is verified, not asserted: run
+what is claimed, re-check any agent claim built upon, verify in proportion to
+what a failure costs. The last report names what remains open and what the
+user should check, because after clarifying questions people review less and
+accept more errors unchanged (2611.01087).
+
+**Delegate.** A subagent carries none of this and has no user to ask, so the
+parent's prompt carries the duties — goal, constraints, length cap and what
+to mark unverified — and the parent verifies the report.
+
+### What the method must not do
+
+- Add ceremony to a small, cheaply reversible request: the judgment is
+  silent, the parts run only when they apply, and a step that would be
+  busywork is dropped.
+- Ask what the repository, the documentation, a run or an online search can
+  answer; more than three questions in a batch; or a second batch unless an
+  answer opened a decision that is the user's.
+- Manufacture disagreement: silence when the asked way is as good, taste
+  followed silently, a settled decision never re-argued.
+- Run anything costly to undo before the answer that decides it.
+- Wait for plan approval, or review a design outside the gate.
+- Add state: the checkpoint's lanes are the plan, and the entry is the only
+  thing the method writes.
+
 ## Recall: one protocol, truthful evidence
 
 The standing protocol lives in the `recall` tool description; there is no
