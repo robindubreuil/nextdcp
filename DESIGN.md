@@ -556,9 +556,9 @@ it encodes — `state: "[\"fact one\", \"fact two\"]"`, which through 0.59.0 was
 refused `state must be a string list` after the root read took it under
 `working` — and reported (`Lists read from text: state (3), next (2)`) with the
 reads, where a staged result shows them. Since the 0.59.0 release 28 calls, in
-four MiMo pro sessions (11, 7, 6 and 4), each sending 1.1–1.3 KB that way —
-twice-encoded by the client or the model — were refused, a round each, every
-one a working list sent at the root. That is the only way a text list reaches
+five MiMo pro sessions (9, 7, 6, 4 and 2) — twice-encoded by the client or the
+model, `state` and `next` as text in 25 calls each and `references` in 6 — were
+refused, a round each, every one a working list sent at the root. That is the only way a text list reaches
 the plugin on a host that repairs its input (OpenCode 2.6.7: a built-in hook
 runs before every tool call and reads a string as the JSON array or object its
 schema names, in place and silently, and refuses what will not parse —

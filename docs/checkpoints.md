@@ -58,7 +58,7 @@ checkpoint_now({
   for the refusal that names both places (below).
 - **A list field sent as the JSON text of its list is read as the list, and the
   read is reported** (since 0.60.0): `state: "[\"fact one\", \"fact two\"]"` —
-  twice-encoded by the client or the model, as 28 calls in four sessions on
+  twice-encoded by the client or the model, as 28 calls in five sessions on
   0.59.0 were — is the two-item list `state`, and the result says `Lists read
   from text: state (2)`. The same read holds for every list field — `next`,
   `lanes`, `references`, the rules under either name — at the root or under
