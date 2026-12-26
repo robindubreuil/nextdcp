@@ -4116,6 +4116,17 @@ test("memory exposes unknown bounds honestly and does not persist observations a
   await assert.rejects(h.controller.memoryStatus("s"), /archive is closed/)
 })
 
+test("an unload's refusal names the unload where a deleted session's names its closed archive", async () => {
+  const h = harness()
+  await h.controller.dispose()
+  assert.equal(await h.controller.checkpointNow({}, toolContext), "Not admitted: nextdcp is unloading — nothing was staged; call again once it has reloaded.")
+  assert.match(await h.controller.recall("s", { id: "E1" }), /^Recall unavailable: nextdcp is unloading — call again once it has reloaded\.$/)
+  const deleted = harness()
+  await deleted.controller.onDeleted("s")
+  assert.equal(await deleted.controller.checkpointNow({}, toolContext), "Not admitted: session archive is closed.")
+  assert.match(await deleted.controller.recall("s", { id: "E1" }), /^Recall unavailable: session archive is closed\.$/)
+})
+
 test("memory RPC is read-only and the installed model-visible surface remains two tools", async () => {
   const h = harness(), controller = await install(h.ctx)
   assert.deepEqual([...h.state.rpcs.keys()], ["nextdcp.model", "nextdcp.memory", "nextdcp.method"])

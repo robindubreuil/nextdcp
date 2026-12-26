@@ -216,6 +216,7 @@ test("refusal: the class a call refused, failed or staged no edit under — once
     ["staged stands", "refused: {} asks the compactor to generate"],
     ["guard", "refused: A failed cut is cooling down"],
     ["guard", "refused: session archive is closed"],
+    ["guard", "refused: nextdcp is unloading — nothing was staged; call again once it has reloaded"],
   ]
   assert.deepEqual(REFUSALS, ["host schema", "host input", "not reached", "beside", "no archive", "edit schema", "staged stands", "guard", "other"])
   for (const [class_, why] of live) assert.equal(under(why), class_, why)

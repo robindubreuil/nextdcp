@@ -48,14 +48,23 @@ export function createLifecycle(raw: Storage) {
       return track(mutations, encoded === undefined ? raw.remove(key) : exclusive(writeKey(decodeURIComponent(encoded)), () => raw.remove(key)))
     },
   }
-  const run = <T>(id: string, work: (signal: AbortSignal) => Promise<T>, unavailable: T): Promise<T> => {
-    if (disposed) return Promise.resolve(unavailable)
+  /** `unavailable` answers a session closed for good — deleted, its tombstone durable. The plugin's
+   *  own unload answers `unloading` where the caller names one: a reload puts a new instance in its
+   *  place, so that caller may ask for the call again. */
+  const run = <T>(id: string, work: (signal: AbortSignal) => Promise<T>, unavailable: T, unloading: T = unavailable): Promise<T> => {
+    if (disposed) return Promise.resolve(unloading)
     const tasks = state(id)
     if (tasks.closed) return Promise.resolve(unavailable)
     return track(tasks.pending, Promise.resolve().then(async () => {
-      if (tasks.closed || disposed || await raw.get(deletedKey(id)) !== undefined || tasks.closed || disposed) return unavailable
+      // An unload marks every task closed too, so it is read first.
+      if (disposed) return unloading
+      if (tasks.closed) return unavailable
+      if (await raw.get(deletedKey(id)) !== undefined) return unavailable
+      // Closing can race the asynchronous tombstone read.
+      if (disposed) return unloading
+      if (tasks.closed) return unavailable
       try { return await work(tasks.abort.signal) }
-      catch (error) { if (tasks.abort.signal.aborted) return unavailable; throw error }
+      catch (error) { if (tasks.abort.signal.aborted) return disposed ? unloading : unavailable; throw error }
     }))
   }
   const stop = (tasks: Tasks) => { tasks.closed = true; tasks.abort.abort() }

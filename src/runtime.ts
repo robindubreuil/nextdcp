@@ -569,7 +569,7 @@ export function createController(context: Plugin.Context) {
       await lifecycle.assertOpen(sessionID)
       await ctx.session.compact({ sessionID }, { signal })
       return outcome("requested", reason)
-    }, { status: "not-admitted", reason: "Session archive is closed." }).catch((error): Admission => {
+    }, { status: "not-admitted", reason: "Session archive is closed." }, { status: "not-admitted", reason: "nextdcp is unloading; nothing was requested." }).catch((error): Admission => {
       log("compact admission", error)
       return outcome("failed", "Compaction admission failed; no checkpoint was confirmed.")
     }).then((result) => {
@@ -2308,8 +2308,8 @@ export function createController(context: Plugin.Context) {
     /** Resolves once every sweep queued so far has run or been voided. */
     settled: () => sweepTail,
     onFork: (id: SessionID) => lifecycle.run(id, () => onFork(id), undefined),
-    recall: (id: SessionID, input: RecallInput) => lifecycle.run<RecallContent>(id, () => recall(id, input), "Recall unavailable: session archive is closed."),
-    checkpointNow: (input: CheckpointInput, tool: ToolContext) => lifecycle.run(tool.sessionID, () => checkpointNow(input, tool), "Not admitted: session archive is closed."),
+    recall: (id: SessionID, input: RecallInput) => lifecycle.run<RecallContent>(id, () => recall(id, input), "Recall unavailable: session archive is closed.", "Recall unavailable: nextdcp is unloading — call again once it has reloaded."),
+    checkpointNow: (input: CheckpointInput, tool: ToolContext) => lifecycle.run(tool.sessionID, () => checkpointNow(input, tool), "Not admitted: session archive is closed.", "Not admitted: nextdcp is unloading — nothing was staged; call again once it has reloaded."),
     memoryStatus,
     registerMemory: () => ctx.rpc.register(memoryRpc, { get: (input) => memoryStatus((input as { sessionID: SessionID }).sessionID) }),
     registerMethod: () => registerMethod(ctx),

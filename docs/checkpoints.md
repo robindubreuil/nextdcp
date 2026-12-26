@@ -495,4 +495,7 @@ it with the composed edit, and `{}`, the round's end or a landed cut ends it.
 Only a concurrent duplicate of the same call shares the staging.
 A refused edit cannot leak into a later cut. Completion is observed separately
 through host outcomes and `/memory`; the tool never waits for the cut that needs
-its own step to finish.
+its own step to finish. A plugin reload is not a refusal of the edit either: the
+call that reaches the unloading instance is told `nextdcp is unloading —
+nothing was staged; call again once it has reloaded`, where a deleted session's
+is told its archive is closed.

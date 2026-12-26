@@ -205,7 +205,11 @@ pending. Failed clears remain journaled and retry on startup/reconnect and after
 failures, with capped backoff independent of the event stream; one failing
 session does not prevent other pending cleanups. Failures warn even without
 debug logging. Only a successful clear marks cleanup complete, and its tombstone
-remains to prevent stale instances from recreating the archive.
+remains to prevent stale instances from recreating the archive. A plugin unload
+(a reload or a shutdown) closes admission without a tombstone: a checkpoint or
+recall call that reaches the unloading instance is refused as `nextdcp is
+unloading` and told to call again once the plugin has reloaded, where a
+deleted session's is refused as a closed archive.
 
 Forks copy their inherited checkpoint chain and original rows/tool calls
 into independent storage. Copied checkpoint IDs are matched against the

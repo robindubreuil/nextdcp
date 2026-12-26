@@ -1925,7 +1925,14 @@ admitted, non-cancellable writes before final clearing. Other plugin instances
 check that tombstone under the same fence and cannot repopulate the namespace.
 Owned hook/tool/model-RPC work, telemetry, and relevant writes are tracked; closed
 model RPCs reject rather than report a successful no-op. Unload aborts/drains
-owned work and clears caches without deleting saved data. Event cleanup rechecks
+owned work and clears caches without deleting saved data — and refuses the call
+that reaches the unloading instance as unloaded, not as a closed archive:
+`Not admitted: nextdcp is unloading — nothing was staged; call again once it
+has reloaded`, for recall `Recall unavailable: nextdcp is unloading — call
+again once it has reloaded`, for a prompt hook's admission `nextdcp is
+unloading; nothing was requested`. A deleted session's archive is closed for
+good; an unload is a reload away from the next admitted call, and the refusal
+says which. Event cleanup rechecks
 cancellation after asynchronous ownership resolution.
 
 After draining, read final ownership, intentionally graduate committed notes,

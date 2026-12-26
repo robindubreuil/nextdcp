@@ -218,7 +218,7 @@ const REFUSAL_OPENINGS: readonly (readonly [string, RegExp])[] = [
   ["no archive", /^(?:refused|edit not staged): (?:an authored edit needs archive conclusions|Archive note (?:must begin with|is required))/],
   ["edit schema", /^(?:refused|edit not staged): (?:Invalid checkpoint edit schema|Handoff has an invalid handoff schema|Handoff references an unavailable archive|Invalid constraint retirement|New standing constraints must be verbatim quotes|provide a working-state edit object)/],
   ["staged stands", /^refused: (?:another checkpoint call of this step holds the staging|\{\} asks the compactor to generate)/],
-  ["guard", /^refused: (?:A failed cut is cooling down|A recent request covered|checkpointing needs an active round|session archive is closed)/],
+  ["guard", /^refused: (?:A failed cut is cooling down|A recent request covered|checkpointing needs an active round|session archive is closed|nextdcp is unloading)/],
 ]
 /** The why of a call that refused, failed or staged no edit: its reason follows this opening. */
 const REFUSED_WHY = /^(?:failed|refused|edit not staged): /

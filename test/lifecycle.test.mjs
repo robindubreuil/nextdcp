@@ -60,6 +60,29 @@ test("unload fences every mutation already admitted but preserves other live ins
   assert.equal(raw.values.has("deleted/s"), false)
 })
 
+const untilAborted = (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))))
+
+test("run tells an unload from a close: the plugin's own unload answers the caller's unloading value, a deleted session its unavailable one", { timeout: 5_000 }, async () => {
+  const raw = storage(), lifecycle = createLifecycle(raw)
+  const closed = "closed", unloading = "unloading"
+  assert.equal(await lifecycle.run("s", async () => "entered", closed, unloading), "entered")
+  const entered = deferred()
+  const running = lifecycle.run("s", async (signal) => { entered.resolve(); await untilAborted(signal) }, closed, unloading)
+  await entered.promise
+  await lifecycle.deleteSession("s")
+  assert.equal(await running, closed, "a deletion's cancellation is the session's close")
+  assert.equal(await lifecycle.run("s", async () => "entered", closed, unloading), closed)
+  assert.equal(await lifecycle.run("t", async () => "entered", closed, unloading), "entered", "another session of the same instance stays open")
+  const exiting = createLifecycle(raw), begun = deferred()
+  const inFlight = exiting.run("u", async (signal) => { begun.resolve(); await untilAborted(signal) }, closed, unloading)
+  await begun.promise
+  await exiting.dispose()
+  assert.equal(await inFlight, unloading, "an unload's cancellation is named as one")
+  assert.equal(await exiting.run("u", async () => "entered", closed, unloading), unloading)
+  assert.equal(await exiting.run("u", async () => "entered", closed), closed, "a caller that names no unloading value is answered the one it gave")
+  assert.equal(raw.values.has("deleted/u"), false, "an unload is no deletion")
+})
+
 test("a close racing an asynchronous tombstone read still refuses the write", { timeout: 5_000 }, async () => {
   const raw = storage(), lifecycle = createLifecycle(raw), entered = deferred(), release = deferred(), get = raw.get
   raw.get = async (key) => {
